@@ -7008,6 +7008,10 @@ runbooks and reports live there, and work across the projects or on running them
                 if member_rules {
                     blocked.extend(guard::deny_rules(self.config.equipe_binary.as_deref()));
                 }
+                // The PM routes Google to the building member; it never runs the setup itself.
+                if session.is_pm() {
+                    blocked.extend(crate::build_ahead::PM_BLOCKED.iter().map(|t| (*t).to_owned()));
+                }
                 // A reviewer verifies — tests, builds, the browser, qa_check, the product's pages — and never
                 // publishes, pushes, commits or touches secrets (`review_gate::reviewer_blocked`).
                 if reviewer {

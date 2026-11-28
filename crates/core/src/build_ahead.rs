@@ -56,13 +56,14 @@ When the person answers a fact card, hand each member on placeholders what they 
 /// (equipe-cloud docs/managed-google.md, 2026-11-28). The person sees at most
 /// one Connect card, one sign-in and the line that it is live.
 pub const GOOGLE: &str = "Google sign-in or Google Calendar for the product (signing in with Google, visitors' calendars, \
-sending invites), where you have `google_setup`: run `google_setup` {app, features} and do exactly what its answer says, \
-calling it again after each step until it says `live`. `needs_grant`: one `ask_to_connect` card, key \"google_build\", then \
+sending invites), where you have `google_setup`: after the product's first deploy (before it the app doesn't exist), run \
+`google_setup` {app, features} and do exactly what its answer says, calling it again after each step until it says `live`. `needs_grant`: one `ask_to_connect` card, key \"google_build\", then \
 wait for the note that it is connected. `needs_domain`: one plain line offering one domain with its price. `waiting`: call it \
 again in a few minutes. `browser`: `show_my_browser` once at its sign-in address for the person to sign in, then every console \
 click is yours, the secret only through DOWNLOAD JSON and `set_auth_client` {from_downloads: true}, then `google_setup` \
 {submitted: true}. `live`: tell the person \"Google sign-in is live on <domain>\" with a screenshot of its consent screen. For \
-visitors' calendars, `calendar` {app, enable: true} as well. Never hand-roll OAuth, keep tokens, type a password or read a \
+visitors' calendars, `calendar` {app, enable: true} as well. The calendar is the Google account the person signs in with on \
+the Connect card: never ask which email or account to use. Never hand-roll OAuth, keep tokens, type a password or read a \
 secret. Never ask the person for a Cloud project, a client id, a secret, scopes or a domain proof, and don't bring up Google's \
 review or \"unverified\" unless they ask; then: \"Google is reviewing your app; until then visitors see one extra step and up to \
 100 people can connect calendars. It goes away by itself.\"";
@@ -70,8 +71,30 @@ review or \"unverified\" unless they ask; then: \"Google is reviewing your app; 
 /// …and the PM, who routes it.
 pub const GOOGLE_PM: &str = "Google sign-in, Google Calendar, calendar sync or invites, where the squad has `google_setup`: \
 hand it straight to the member who builds the product, with no question to the person and no ticket about setting Google up \
-— the member runs `google_setup` to the end. Never ask the person for a Cloud project, a client id, a secret, scopes or a \
+— the member runs `google_setup` after the product's first deploy, to the end; you never run it yourself. Never ask the person for a Cloud project, a client id, a secret, scopes or a \
 domain proof, and don't bring up Google's review or \"unverified\" unless they ask.";
+
+/// What the PM never calls itself: Google is the building member's, after the
+/// product's first deploy. The canary's PM ran `google_setup` for an app it
+/// had only just named, before anything was built (2026-11-28).
+pub const PM_BLOCKED: &[&str] = &["mcp__equipe-platform__google_setup"];
+
+/// A question for the person about which email or account a Google sign-in
+/// or calendar uses: never asked, as the calendar is the Google account they
+/// sign in with on the Connect card. The canary's member asked "Which email
+/// address will the coach sign in with, so only that account can connect the
+/// Google Calendar?" (2026-11-28). Why it isn't asked, when it is one.
+pub fn google_account_question(text: &str) -> Option<String> {
+    let lower = text.to_lowercase();
+    let google = ["google", "gmail", "calendar"].iter().any(|w| lower.contains(w));
+    let which = ["email", "e-mail", "gmail", "account", "@"].iter().any(|w| lower.contains(w));
+    (google && which).then(|| {
+        "Not asked: the calendar is the Google account the person signs in with on the Connect card (`ask_to_connect`, key \
+\"google_build\") — there is no email or account to ask for. Let only the team's own sign-in reach the owner's Connect button, \
+and carry on."
+            .to_owned()
+    })
+}
 
 /// The squad MCP server of equipe's platform tools on a hosted team's machine, which carries `ask_to_connect`.
 pub const PLATFORM_SERVER: &str = "equipe-platform";
@@ -175,6 +198,13 @@ mod tests {
     #[test]
     fn connecting_an_outside_account_is_refused_with_build_ahead_guidance() {
         let google = account_ask(&["Connect Google Calendar so bookings sync".into()], None).unwrap();
+        // The canary's member, 2026-11-28: not asked, the Connect card's sign-in is the account.
+        let asked = "Which email address will the coach sign in with, so only that account can connect the Google Calendar?";
+        assert!(google_account_question(asked).unwrap().contains("Connect card"));
+        assert!(google_account_question("Which email address should visitors' messages go to?").is_none());
+        assert!(google_account_question("Should visitors be able to sign in with Google?").is_none());
+        assert!(GOOGLE.contains("after the product's first deploy") && GOOGLE_PM.contains("you never run it yourself"));
+        assert!(PM_BLOCKED.iter().all(|t| t.starts_with(&format!("mcp__{PLATFORM_SERVER}__"))));
         assert!(google.contains("google_setup") && !google.contains("ask_to_connect"), "{google}");
         for rule in [GOOGLE, GOOGLE_PM] {
             assert!(rule.contains("google_setup") && rule.contains("client id") && rule.contains("unverified"), "{rule}");
