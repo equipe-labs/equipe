@@ -5743,7 +5743,7 @@ runbooks and reports live there, and work across the projects or on running them
         let mut parts: Vec<turn_context::Part> = Vec::new();
         let whole = about.is_none() && overview.is_some();
         if let Some(project) = &about {
-            parts.push(turn_context::Part::every_time("scope", format!("[equipe: the person is looking at the project {project} — new work is for it unless they say otherwise]")));
+            parts.push(turn_context::Part::every_time("scope", format!("[equipe: the person is looking at the project {project} — new work is for it unless they say otherwise. Your answer shows in its chat only: say only its part there — another project's news reaches that project's chat with its work]")));
         } else if whole {
             parts.push(turn_context::Part::every_time("scope", turn_context::WHOLE_SQUAD_FRAMING.to_owned()));
         }
@@ -7011,6 +7011,10 @@ runbooks and reports live there, and work across the projects or on running them
                 // A window that holds the turn until it is closed: the guard says why first.
                 if member_rules {
                     blocked.extend(guard::deny_rules(self.config.equipe_binary.as_deref()));
+                }
+                // The PM routes Google to the building member; it never runs the setup itself.
+                if session.is_pm() {
+                    blocked.extend(crate::build_ahead::PM_BLOCKED.iter().map(|t| (*t).to_owned()));
                 }
                 // A reviewer verifies — tests, builds, the browser, qa_check, the product's pages — and never
                 // publishes, pushes, commits or touches secrets (`review_gate::reviewer_blocked`).
@@ -11581,6 +11585,11 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 let steps = crate::flow::steps_arg(&args, "steps")?;
                 if let Some((text, other)) = crate::flow::shared_step(0, &steps, tickets.iter()) {
                     return Err(crate::flow::shared_step_refusal(0, &text, other).replace("T-0", "this ticket"));
+                }
+                // English is part of the building ticket, never a ticket of its own (the owner, 2026-11-28).
+                if !idea && let Some(why) = crate::build_ahead::english_ticket(title) {
+                    crate::daemon_log!("equipe: {squad}: {member}'s ticket “{title}” turned away: English goes in the building ticket");
+                    return Err(why);
                 }
                 if !idea {
                     let working = self.sessions.get(&id).and_then(|s| s.work.as_ref().map(|w| w.ticket));

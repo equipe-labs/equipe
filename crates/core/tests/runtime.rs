@@ -3359,6 +3359,7 @@ async fn at_its_desk_the_projects_are_only_read_and_other_squads_folders_not_at_
     // `equipe browser` is refused by the engine's own rules too, by name and by path.
     let refused: Vec<&str> = call.iter().skip_while(|a| *a != "--disallowedTools").skip(1).take_while(|a| !a.starts_with("--")).map(String::as_str).collect();
     assert!(refused.contains(&"Bash(equipe browser:*)") && refused.contains(&"Bash(/opt/equipe browser:*)"), "{refused:?}");
+    assert!(!refused.contains(&"mcp__equipe-platform__google_setup"), "the building member runs Google's setup: {refused:?}");
     // Its commands know they are a member's, and its charter needn't say what the guard refuses.
     assert_eq!(std::fs::read_to_string(seen.join("member")).unwrap(), "frontend");
     assert_eq!(std::fs::read_to_string(seen.join("engine")).unwrap(), "claude", "and the engine they run on, outside its sandbox too");
@@ -3386,6 +3387,13 @@ async fn at_its_desk_the_projects_are_only_read_and_other_squads_folders_not_at_
     assert_eq!(peek["behavior"], "deny");
     assert!(peek["message"].as_str().unwrap().contains("private"), "{peek}");
     assert!(handle.snapshot("acme").await.approvals.is_empty(), "nothing was put to the person");
+
+    // The PM never runs Google's setup itself: the canary's PM did, for an app not built yet (2026-11-28).
+    handle.send(Command::Submit { session: 1, text: "Add Google sign-in".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::TurnEnded { session: 1, .. })).await;
+    let pm = calls(&recorded).pop().unwrap();
+    let refused: Vec<&str> = pm.iter().skip_while(|a| *a != "--disallowedTools").skip(1).take_while(|a| !a.starts_with("--")).map(String::as_str).collect();
+    assert!(refused.contains(&"mcp__equipe-platform__google_setup"), "{refused:?}");
 }
 
 #[tokio::test]

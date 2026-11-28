@@ -88,6 +88,16 @@ with no amount in money or credits, and ask again. Only a real purchase from ano
                 ));
             }
         }
+        // Which email or account Google uses is never asked where the platform builds it: the Connect card's sign-in is it.
+        if self.mcp_servers_of(squad).iter().any(|s| s.name == crate::build_ahead::PLATFORM_SERVER) {
+            // Its own work is Google's (the ticket runs google_setup or calendar): any email or account question is about it.
+            let ticket = self.sessions.get(&id).and_then(|s| s.work.as_ref().map(|w| w.ticket));
+            let google_work = ticket
+                .is_some_and(|t| self.tickets(squad).iter().any(|x| x.id == t && crate::build_ahead::google_work(&format!("{}\n{}", x.title, x.body))));
+            if let Some(why) = questions.iter().find_map(|q| crate::build_ahead::google_account_question(&q.question, google_work)) {
+                return Err(why);
+            }
+        }
         // A non-developer is never asked how the team should work: a retro's changes (each with its `lesson`) are the PM's.
         if self.autonomy_mode(squad) == equipe_protocol::autonomy::Autonomy::Full && crate::retro::lessons_of(args, questions.len()).lessons.iter().any(|l| !l.trim().is_empty()) {
             return Err("Not put to the person: they are not a developer, and how the team works is the team's to decide. Make the change yourself with your own tools and keep its lesson in the squad's memory (`remember`, fact \"lessons\"). Ask them only what only they know about their business."
