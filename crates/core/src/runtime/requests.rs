@@ -500,8 +500,10 @@ impl Runtime {
                 crate::daemon_log!("equipe: {squad}: request R-{} is uncovered, but that wasn't kept: {err}", row.id);
                 continue;
             }
+            // Its project said plainly, never as the screen's hidden note: that note would file this whole note in it.
+            let project = rules::app_of(&row.words).map_or_else(String::new, |app| format!(" {}", crate::turn_context::project_tag(&app)));
             lines.push(format!(
-                "- R-{} — asked of {} at {}: “{}”",
+                "- R-{} — asked of {} at {}{project}: “{}”",
                 row.id,
                 row.member.as_deref().unwrap_or("the squad"),
                 rules::clock(row.asked_at, now),

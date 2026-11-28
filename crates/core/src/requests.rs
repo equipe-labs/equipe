@@ -113,8 +113,14 @@ pub fn mentioned(text: &str) -> Vec<TicketId> {
 
 /// The person's words in one line, cut short: what tells two requests
 /// asked minutes apart from each other.
+///
+/// A hidden note equipe added under their words (`[equipe: project …]`) and
+/// all after it are not theirs, so never quoted: quoted in equipe's own note
+/// to the PM, a project note filed that whole note, and the PM's answer, in
+/// that project's chat (Team Aman, 2026-11-28).
 pub fn words_line(words: &str) -> String {
-    cut(&words.split_whitespace().collect::<Vec<_>>().join(" "), WORDS_CHARS)
+    let theirs = words.find("[equipe:").map_or(words, |at| &words[..at]);
+    cut(&theirs.split_whitespace().collect::<Vec<_>>().join(" "), WORDS_CHARS)
 }
 
 /// `text`, at most `max` characters, `…` where it was cut.

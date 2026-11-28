@@ -5739,7 +5739,7 @@ runbooks and reports live there, and work across the projects or on running them
         let mut parts: Vec<turn_context::Part> = Vec::new();
         let whole = about.is_none() && overview.is_some();
         if let Some(project) = &about {
-            parts.push(turn_context::Part::every_time("scope", format!("[equipe: the person is looking at the project {project} — new work is for it unless they say otherwise]")));
+            parts.push(turn_context::Part::every_time("scope", format!("[equipe: the person is looking at the project {project} — new work is for it unless they say otherwise. Your answer shows in its chat only: say only its part there — another project's news reaches that project's chat with its work]")));
         } else if whole {
             parts.push(turn_context::Part::every_time("scope", turn_context::WHOLE_SQUAD_FRAMING.to_owned()));
         }
