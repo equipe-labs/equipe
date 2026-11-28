@@ -13378,6 +13378,12 @@ Keep a short log of what you did, step by step, and hand it in as your summary."
                 sandbox.branch
             ));
         }
+        let builds = ticket.assignee.as_deref().or(ticket.owner.as_deref()).is_some_and(|a| crate::roles::builds(board::role_of(a)));
+        let tree = sandbox.map_or(project, |s| s.path.as_path());
+        if builds && tree.join(crate::design_qa::reference::SIGNATURE).is_file() {
+            out.push(' ');
+            out.push_str(crate::design_qa::reference::BUILDER_LINE);
+        }
     }
     out.push('\n');
     if let Some(note) = reopened.filter(|n| n.starts_with(crate::flow::BATON_FROM)) {

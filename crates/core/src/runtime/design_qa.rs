@@ -1165,6 +1165,12 @@ truncation with the whole text available), hand in again with `waive_findings` s
         let own: Vec<String> = shown.iter().filter(|s| !checked.images.contains(s)).cloned().collect();
         let proof = crate::design_qa::Proof::read(args, own.len()).with_own_pictures(own);
         let reference = checked.worktree.as_deref().and_then(crate::design_qa::reference::Reference::find);
+        if passed && reference.is_some() && builder_changed_signature(&checked) {
+            return Err(format!(
+                "Not a pass: {}. Send it back (verdict changes) with that as an S1 blocker: the change to design/reference/signature.json comes out of the branch.",
+                crate::design_qa::reference::SIGNATURE_CHANGED_BLOCKER
+            ));
+        }
         if let Some(why) = if passed { proof.refuses_pass_against(reference.as_ref()) } else { proof.refuses_changes() } {
             return Err(why);
         }
@@ -1180,6 +1186,13 @@ truncation with the whole text available), hand in again with `waive_findings` s
             format!("T-{} goes back to its engineer with your findings when this turn ends. End your turn now with a short summary.", checked.id)
         })
     }
+}
+
+/// A builder's branch (not the designer's or PM's) that changed the list of
+/// the person's design's signature items it is judged by.
+fn builder_changed_signature(checked: &equipe_protocol::Ticket) -> bool {
+    let builder = checked.assignee.as_deref().or(checked.owner.as_deref()).is_some_and(|a| crate::roles::builds(board::role_of(a)));
+    builder && checked.worktree.as_deref().is_some_and(crate::design_qa::reference::signature_changed)
 }
 
 /// A precheck's folder moved from `from` to `to`, the paths its report

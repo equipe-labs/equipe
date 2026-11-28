@@ -132,8 +132,21 @@ hand-in alone, and nothing written as \"not confirmed\" or \"didn't render\": wh
 longer feels like the reference (its structure, motion, mood or signature element replaced by a generic look or a kit component) is a blocker. \
 Check the other half too: every equipe ui piece used for what the reference does not have (new screens, menus, selects, inputs, dialogs, \
 toasts) restyled to the reference's tokens and at the quality bar: accessible, its states (hover, focus, empty, error, loading), no native \
-select or date input.{items}",
+select or date input.{items}{coarse}",
             src = if self.source.is_empty() { "prototype/index.html" } else { self.source.as_str() },
+            coarse = {
+                let c = coarse(self);
+                if c.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "\n\nToo coarse to check one by one: {}. Before you judge, split each into the visible elements it bundles and \
+judge each one (list them in `signature` as `<id>: <element>`), and say in findings that the PM should split them in signature.json \
+(the builder may not edit it). {WRITING}",
+                        c.join(", ")
+                    )
+                }
+            },
             first = match &self.first_screen {
                 Some(f) => format!(
                     " The design opens on `{f}`: open the built site at its root (https://…/, not a deep link) at 1280 and 390 and put \
@@ -252,8 +265,58 @@ pub fn is_site_root(url: &str) -> bool {
     !u.is_empty() && path.trim_matches('/').is_empty()
 }
 
+/// The S1 blocker when the builder edited the checklist it is judged by.
+pub const SIGNATURE_CHANGED_BLOCKER: &str = "The build changed the design's signature list; only the designer or PM edits it";
+
+/// Whether the branch checked out at `worktree` changed [`SIGNATURE`]: in its
+/// commits since it left the main line, or not yet committed.
+pub fn signature_changed(worktree: &Path) -> bool {
+    let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(worktree).args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+    if git(&["status", "--porcelain", "--", SIGNATURE]).is_some_and(|s| !s.is_empty()) {
+        return true;
+    }
+    let Some(base) = ["main", "origin/main", "master", "origin/master"].iter().find_map(|b| git(&["merge-base", "HEAD", b]).filter(|s| !s.is_empty())) else {
+        return false;
+    };
+    git(&["diff", "--name-only", &base, "HEAD", "--", SIGNATURE]).is_some_and(|s| !s.is_empty())
+}
+
+/// What a builder is told when its ticket's product has a signature list.
+pub const BUILDER_LINE: &str = "This product is built from the person's own design: design/reference/signature.json is the list it is \
+judged by. Don't change it, not even to add items: only the designer or PM edits it, and a change to it from your branch sends the \
+work back. Rebuild what it lists from the design's own markup, CSS and canvas code.";
+
 /// The S1 blocker when the built site doesn't open on the design's first screen.
 pub const FIRST_SCREEN_BLOCKER: &str = "Opening the site doesn't show the same first screen as the person's design";
+
+/// Signature items too coarse to check one by one: a name that bundles three
+/// or more things (`stars, result card and why`), or that names a whole
+/// screen. Each item is one visible element: a node type, a panel, a line
+/// style, a color state, a field.
+pub fn coarse(reference: &Reference) -> Vec<String> {
+    let screens: Vec<String> = reference.screens.iter().map(|s| norm(s)).filter(|s| !s.is_empty()).collect();
+    reference
+        .items
+        .iter()
+        .filter(|i| {
+            let name = if i.name.is_empty() { i.id.as_str() } else { i.name.as_str() };
+            let parts = name.split([',', ';', ':']).flat_map(|p| p.split(" and ")).flat_map(|p| p.split(" with ")).filter(|p| !p.trim().is_empty()).count();
+            let bundle = parts >= 3;
+            let whole = |s: &str| {
+                let n = norm(s);
+                screens.iter().any(|sc| n == *sc || format!("-{n}-").contains(&format!("-{sc}-")) && n.split('-').count() > sc.split('-').count() + 2)
+            };
+            bundle || whole(&i.id) || whole(name)
+        })
+        .map(|i| i.id.clone())
+        .collect()
+}
+
+/// How the signature list is written, for whoever writes it (designer or PM).
+pub const WRITING: &str = "Write design/reference/signature.json as {\"source\": \"prototype/index.html\", \"first_screen\": \"<the screen the \
+design opens on>\", \"screens\": [...], \"items\": [{\"id\": \"…\", \"name\": \"…\"}]}: one item per visible element — a node type, a panel, \
+a line style, a color state, a field — never a whole screen or a bundle (not \"constellation\", but \"lines from the time node to each person\", \
+\"gold glow around the time node when locked\", \"city circles\", \"artifacts panel\"…).";
 
 fn base_name(p: &str) -> String {
     p.rsplit(['/', '\\']).next().unwrap_or(p).trim().to_ascii_lowercase()
@@ -438,5 +501,57 @@ mod tests {
         // Opened at the root but it doesn't feel the same: blocked.
         assert!(judged("https://evolved-spec.equipe.page/", false).iter().any(|w| w.contains(FIRST_SCREEN_BLOCKER)));
         assert!(is_site_root("http://localhost:5173") && !is_site_root("http://localhost:5173/meeting"));
+    }
+
+    #[test]
+    fn a_builders_branch_that_changes_the_signature_list_is_seen() {
+        let dir = tmp("sigchange");
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.email", "t@e"]);
+        git(&["config", "user.name", "t"]);
+        std::fs::create_dir_all(dir.join("design/reference")).unwrap();
+        std::fs::write(dir.join(SIGNATURE), r#"{"items":[{"id":"orb"}]}"#).unwrap();
+        std::fs::write(dir.join("app.css"), "a{}").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        git(&["checkout", "-qb", "build"]);
+        // Other files changed: not the list.
+        std::fs::write(dir.join("app.css"), "a{color:red}").unwrap();
+        git(&["commit", "-qam", "style"]);
+        assert!(!signature_changed(&dir));
+        // Not yet committed: seen.
+        std::fs::write(dir.join(SIGNATURE), r#"{"items":[{"id":"orb"},{"id":"new"}]}"#).unwrap();
+        assert!(signature_changed(&dir));
+        // Committed on the branch: seen.
+        git(&["commit", "-qam", "items"]);
+        assert!(signature_changed(&dir));
+        assert!(BUILDER_LINE.contains("Don't change it") && SIGNATURE_CHANGED_BLOCKER.contains("only the designer or PM"));
+    }
+
+    #[test]
+    fn signature_items_that_bundle_things_or_name_a_whole_screen_are_too_coarse() {
+        let item = |id: &str, name: &str| Item { id: id.into(), name: name.into() };
+        let r = Reference {
+            source: "prototype/index.html".into(),
+            screens: vec!["scheduling".into(), "meeting-space".into(), "lock".into()],
+            items: vec![
+                item("lock", "Full-screen lock moment with stars, result card and why"),
+                item("constellation", "Constellation meeting space with drag to same room"),
+                item("space", "Meeting space"),
+                item("time-lines", "Lines from the time node to each person"),
+                item("gold-glow", "Gold glow around the time node when locked"),
+                item("city-circles", "City circles"),
+                item("artifacts", "Artifacts panel"),
+            ],
+            first_screen: Some("scheduling".into()),
+        };
+        assert_eq!(coarse(&r), vec!["lock", "constellation", "space"]);
+        let brief = r.brief();
+        assert!(brief.contains("Too coarse to check one by one: lock, constellation, space") && brief.contains("one item per visible element"), "{brief}");
+        // Fine-grained: nothing flagged, nothing said.
+        let fine = Reference { items: r.items[3..].to_vec(), ..r.clone() };
+        assert!(coarse(&fine).is_empty() && !fine.brief().contains("Too coarse"));
+        assert!(WRITING.contains("first_screen"));
     }
 }
