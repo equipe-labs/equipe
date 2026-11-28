@@ -4388,6 +4388,17 @@ pub struct WorkInfo {
     pub workspace: Option<Workspace>,
 }
 
+/// How often a ticket's work came back, counted from its record, by what
+/// sent it back: `design QA: changes`, `review: changes`, `review failed`,
+/// `sent back by <role>`, `reopened by <you|pm|role>`, `handed back`,
+/// `precheck`, `not merged`, `model raised`, `guard` (a member's number
+/// dropped: `frontend-2` counts as `frontend`). For measuring rework; no text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketReturns {
+    pub ticket: TicketId,
+    pub returns: std::collections::BTreeMap<String, u32>,
+}
+
 /// Everything a squad has going, sent to a screen when it attaches.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -4413,6 +4424,11 @@ pub struct Snapshot {
     /// What the PM decided for the person in the last day without a card.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<requests::Decided>,
+    /// How often each listed ticket's work came back, and what sent it back
+    /// ([`TicketReturns`]); left out when none did, and from a daemon that
+    /// predates it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub returns: Vec<TicketReturns>,
     /// How much members may do on their own, unless one has its own mode.
     #[serde(default)]
     pub mode: Mode,
@@ -5043,6 +5059,7 @@ mod tests {
             requests: Vec::new(),
             stops: Vec::new(),
             decided: Vec::new(),
+            returns: Vec::new(),
             deploys: Vec::new(),
             resting: vec!["qa".into()],
             put_away: vec![PutAway { session: 51, project: Some("web".into()), title: Some("the pricing page".into()), at: 1_760_000_000, auto: false }],

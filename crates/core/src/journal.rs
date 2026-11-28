@@ -575,6 +575,21 @@ fn access_str(access: Access) -> &'static str {
     }
 }
 
+/// What a ticket's record says when its work came back (counted by
+/// [`Journal::ticket_returns`]).
+pub const RETURN_KINDS: [&str; 10] = ["design QA: changes", "review: changes", "review failed", "sent back", "reopened", "handed back", "precheck", "not merged", "model raised", "guard"];
+
+/// The key a return is counted under: a send-back or reopening says by whom,
+/// a member by its role (`frontend-2` is `frontend`).
+pub fn return_key(kind: &str, by: &str) -> String {
+    if matches!(kind, "sent back" | "reopened") {
+        let role = by.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('-');
+        format!("{kind} by {}", if role.is_empty() { by } else { role })
+    } else {
+        kind.to_owned()
+    }
+}
+
 impl Journal {
     /// Open (or create) the journal of `squad` under `home`.
     pub fn for_squad(home: &Path, squad: &str) -> Result<Self> {
@@ -3300,6 +3315,29 @@ impl Journal {
         rows.collect()
     }
 
+    /// How often each of `ids` came back, by what sent it back
+    /// ([`crate::protocol::TicketReturns`]): its record's [`RETURN_KINDS`]
+    /// lines counted, a send-back or reopening by who did it.
+    pub fn ticket_returns(&self, ids: &[TicketId]) -> Result<Vec<crate::protocol::TicketReturns>> {
+        let mut out: Vec<crate::protocol::TicketReturns> = Vec::new();
+        if ids.is_empty() {
+            return Ok(out);
+        }
+        let list = ids.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+        let kinds = RETURN_KINDS.iter().map(|k| format!("'{}'", k.replace('\'', "''"))).collect::<Vec<_>>().join(",");
+        let mut stmt = self.conn.prepare(&format!("SELECT ticket, kind, by, COUNT(*) FROM ticket_events WHERE ticket IN ({list}) AND kind IN ({kinds}) GROUP BY ticket, kind, by ORDER BY ticket"))?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, TicketId>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?.max(0) as u32)))?;
+        for row in rows {
+            let (ticket, kind, by, n) = row?;
+            let key = return_key(&kind, &by);
+            match out.last_mut() {
+                Some(t) if t.ticket == ticket => *t.returns.entry(key).or_default() += n,
+                _ => out.push(crate::protocol::TicketReturns { ticket, returns: [(key, n)].into_iter().collect() }),
+            }
+        }
+        Ok(out)
+    }
+
     /// Every ticket's record since `since`, oldest first, each with its ticket.
     pub fn ticket_events_since(&self, since: u64) -> Result<Vec<(TicketId, TicketEntry)>> {
         let mut stmt = self.conn.prepare("SELECT ticket, at, by, kind, text FROM ticket_events WHERE at >= ?1 ORDER BY at, ticket, seq")?;
@@ -3849,6 +3887,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_tickets_returns_are_counted_by_what_sent_it_back_and_a_member_by_its_role() {
+        let j = Journal::for_squad(&temp_home(), "acme").unwrap();
+        for (by, kind) in [("designer", "design QA: changes"), ("designer-2", "design QA: changes"), ("pm", "sent back"), ("you", "reopened"), ("frontend-2", "sent back"), ("frontend", "handed in"), ("equipe", "guard")] {
+            j.ticket_event(7, by, kind, "why").unwrap();
+        }
+        j.ticket_event(8, "qa", "review: changes", "").unwrap();
+        j.ticket_event(9, "pm", "sent back", "").unwrap();
+        let got = j.ticket_returns(&[7, 8]).unwrap();
+        assert_eq!(got.len(), 2, "only the tickets asked for");
+        let seven: Vec<(&str, u32)> = got[0].returns.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        assert_eq!(seven, [("design QA: changes", 2), ("guard", 1), ("reopened by you", 1), ("sent back by frontend", 1), ("sent back by pm", 1)]);
+        assert_eq!(got[1].returns.get("review: changes"), Some(&1));
+        assert!(j.ticket_returns(&[]).unwrap().is_empty());
     }
 
     #[test]

@@ -661,6 +661,7 @@ impl Model {
             requests: Vec::new(),
             stops: Vec::new(),
             decided: Vec::new(),
+            returns: Vec::new(),
             deploys: Vec::new(),
             logins: Vec::new(),
             autopilot: Default::default(),
