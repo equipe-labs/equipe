@@ -1056,6 +1056,8 @@
   "guard.claim_nothing_waiting": "rien ne vous attend|rien ne vous est demandé|rien à faire de votre côté|aucune action de votre part",
   "guard.claim_credits_out": "plus de crédits|crédits épuisés|crédits sont épuisés|ajoutez des crédits|à court de crédits",
   "guard.claim_live": "est en ligne|est maintenant en ligne|mis en ligne|est en production|site en ligne|déjà en ligne|renommé en",
+  "guard.google_words": "gmail",
+  "guard.email_account_words": "e-mail|courriel|adresse mail|adresse e-mail|compte|@",
   "guard.promise": "la prochaine fois|je corrigerai|nous corrigerons|on corrigera|lors de la prochaine modification",
   "guard.money_units": "crédits|crédit|dollars",
   "guard.cost_words": "coût|coûtera|coûterait|environ|estim|à peu près",

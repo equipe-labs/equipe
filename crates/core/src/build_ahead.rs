@@ -83,17 +83,37 @@ pub const PM_BLOCKED: &[&str] = &["mcp__equipe-platform__google_setup"];
 /// or calendar uses: never asked, as the calendar is the Google account they
 /// sign in with on the Connect card. The canary's member asked "Which email
 /// address will the coach sign in with, so only that account can connect the
-/// Google Calendar?" (2026-11-28). Why it isn't asked, when it is one.
-pub fn google_account_question(text: &str) -> Option<String> {
-    let lower = text.to_lowercase();
-    let google = ["google", "gmail", "calendar"].iter().any(|w| lower.contains(w));
-    let which = ["email", "e-mail", "gmail", "account", "@"].iter().any(|w| lower.contains(w));
-    (google && which).then(|| {
+/// Google Calendar?" (2026-11-28). In any of equipe's languages: a question
+/// asks for an email or account (`guard.email_account_words`, every locale's)
+/// and is about Google — it names Google by its name in any of them
+/// (`guard.google_words`; a calendar alone may be the product's own), or the asker's work is Google's (`google_work`:
+/// its ticket runs `google_setup` or `calendar`). Why it isn't asked, when it
+/// is one.
+pub fn google_account_question(text: &str, google_work: bool) -> Option<String> {
+    let google = google_work || says_any(text, "guard.google_words");
+    (google && says_any(text, "guard.email_account_words")).then(|| {
         "Not asked: the calendar is the Google account the person signs in with on the Connect card (`ask_to_connect`, key \
 \"google_build\") — there is no email or account to ask for. Let only the team's own sign-in reach the owner's Connect button, \
 and carry on."
             .to_owned()
     })
+}
+
+/// Whether a ticket's words make it Google's setup work: they name
+/// `google_setup` or Google, in any language.
+pub fn google_work(ticket: &str) -> bool {
+    let lower = ticket.to_lowercase();
+    lower.contains("google_setup") || says_any(ticket, "guard.google_words")
+}
+
+/// Whether `text` holds one of the phrases any locale lists under `key`.
+fn says_any(text: &str, key: &str) -> bool {
+    let lower = text.to_lowercase();
+    crate::i18n::Lang::ALL
+        .iter()
+        .flat_map(|lang| crate::i18n::core(*lang).get(key).split('|'))
+        .map(str::trim)
+        .any(|p| !p.is_empty() && lower.contains(&p.to_lowercase()))
 }
 
 /// The squad MCP server of equipe's platform tools on a hosted team's machine, which carries `ask_to_connect`.
@@ -200,9 +220,30 @@ mod tests {
         let google = account_ask(&["Connect Google Calendar so bookings sync".into()], None).unwrap();
         // The canary's member, 2026-11-28: not asked, the Connect card's sign-in is the account.
         let asked = "Which email address will the coach sign in with, so only that account can connect the Google Calendar?";
-        assert!(google_account_question(asked).unwrap().contains("Connect card"));
-        assert!(google_account_question("Which email address should visitors' messages go to?").is_none());
-        assert!(google_account_question("Should visitors be able to sign in with Google?").is_none());
+        assert!(google_account_question(asked, false).unwrap().contains("Connect card"));
+        assert!(google_account_question("Which email address should visitors' messages go to?", false).is_none());
+        assert!(google_account_question("Should visitors be able to sign in with Google?", false).is_none());
+        // In any of equipe's languages.
+        for asked in [
+            "코치가 구글 캘린더를 연결할 때 어떤 이메일로 로그인하나요?",
+            "コーチはどのメールアドレスでGoogleカレンダーに接続しますか？",
+            "¿Con qué cuenta de correo conectará el coach su calendario de Google?",
+            "Mit welcher E-Mail-Adresse verbindet der Coach seinen Google Kalender?",
+            "Avec quelle adresse e-mail le coach connecte-t-il son agenda Google ?",
+            "教练用哪个邮箱连接谷歌日历？",
+            "教練用哪個郵箱連接谷歌日曆？",
+        ] {
+            assert!(google_account_question(asked, false).is_some(), "{asked}");
+        }
+        // While the work is Google's, an email or account question is refused even when it names neither.
+        assert!(google_account_question("어떤 이메일 주소를 쓰실 건가요?", true).is_some());
+        assert!(google_account_question("どのアカウントを使いますか？", true).is_some());
+        assert!(google_account_question("¿Qué correo usará el coach?", true).is_some());
+        assert!(google_account_question("어떤 이메일 주소를 쓰실 건가요?", false).is_none(), "not Google's work: a fact the person may own");
+        assert!(google_account_question("영업시간은 언제인가요?", true).is_none(), "no email or account asked");
+        assert!(google_work("Finish Google sign-in, calendar and invites: run google_setup {app, features}"));
+        assert!(!google_work("Build the booking page with a calendar of free slots"));
+        assert!(google_account_question("Which email should get each new booking on the calendar?", false).is_none(), "the product's own calendar");
         assert!(GOOGLE.contains("after the product's first deploy") && GOOGLE_PM.contains("you never run it yourself"));
         assert!(PM_BLOCKED.iter().all(|t| t.starts_with(&format!("mcp__{PLATFORM_SERVER}__"))));
         assert!(google.contains("google_setup") && !google.contains("ask_to_connect"), "{google}");

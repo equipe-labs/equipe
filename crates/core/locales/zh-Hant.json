@@ -1044,6 +1044,8 @@
   "guard.claim_nothing_waiting": "沒有需要您|沒有等您|無需您|不需要您處理",
   "guard.claim_credits_out": "額度用完|點數用完|餘額不足|請儲值|請加值",
   "guard.claim_live": "已上線|已經上線|已發布到正式|已部署上線|線上網站|正式網站已|已改名為",
+  "guard.google_words": "谷歌",
+  "guard.email_account_words": "郵箱|電子郵件|郵件地址|帳號|賬號|帳戶|@",
   "guard.promise": "下次|之後再修|稍後修復|下次修改時",
   "guard.money_units": "點數|積分|美元",
   "guard.cost_words": "費用|花費|預計|大約|左右",

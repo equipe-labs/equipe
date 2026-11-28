@@ -1056,6 +1056,8 @@
   "guard.claim_nothing_waiting": "nichts wartet auf sie|nichts wartet auf dich|nichts zu tun für sie|keine aktion von ihnen|von ihnen wird nichts gebraucht",
   "guard.claim_credits_out": "guthaben ist aufgebraucht|keine credits mehr|credits aufgebraucht|credits sind aufgebraucht|credits aufladen",
   "guard.claim_live": "ist jetzt live|ist live|ging live|ist jetzt online|Live-Seite|bereits live|umbenannt in",
+  "guard.google_words": "gmail",
+  "guard.email_account_words": "e-mail|mail-adresse|e-mail-adresse|konto|@",
   "guard.promise": "beim nächsten|nächstes mal|ich behebe das später|werde ich beheben|später beheben",
   "guard.money_units": "credits|dollar",
   "guard.cost_words": "kosten|kostet|etwa|ungefähr|schätz|rund",
