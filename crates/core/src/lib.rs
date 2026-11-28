@@ -75,6 +75,7 @@ pub mod pacing;
 pub mod logins;
 pub mod usage;
 pub mod scope_gate;
+pub mod loop_guard;
 pub mod spend;
 pub mod health;
 pub mod verify;

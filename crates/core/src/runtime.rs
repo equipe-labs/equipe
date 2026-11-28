@@ -1357,6 +1357,8 @@ enum Internal {
     /// Every token a turn's requests processed so far (its running total,
     /// said each [`SPENT_STEP`] or so): a ticket's budget is held mid-turn.
     TurnSpent { session: SessionId, tokens: u64 },
+    /// A member's turn was told to stop guessing or to checkpoint (`loop_guard`): kept on its ticket's record.
+    Guarded { session: SessionId, ticket: TicketId, kind: crate::loop_guard::Kind, count: u32 },
     /// Every process, as a look at members' commands found them (`None`: `ps` couldn't say).
     Processes(Option<Vec<crate::command_watch::Proc>>),
     Done(TurnDone),
@@ -2053,6 +2055,7 @@ impl Wake {
             Wake::Internal(Internal::EngineStarted { .. }) => Borrowed("an engine's start"),
             Wake::Internal(Internal::TurnSettled { .. }) => Borrowed("a settled turn ended"),
             Wake::Internal(Internal::TurnSpent { .. }) => Borrowed("a turn's spend"),
+            Wake::Internal(Internal::Guarded { .. }) => Borrowed("a turn's loop guard"),
             Wake::Internal(Internal::Processes(_)) => Borrowed("what members' commands run"),
             Wake::Internal(Internal::Done(_)) => Borrowed("a turn's end"),
             Wake::Internal(Internal::ConversationTitle(_)) => Borrowed("a conversation's title"),
@@ -2368,6 +2371,7 @@ impl Runtime {
                 Internal::EngineStarted { session, pid } => self.engine_started(session, pid),
                 Internal::TurnSettled { session, why } => self.turn_settled(session, &why),
                 Internal::TurnSpent { session, tokens } => self.turn_spent(session, tokens),
+                Internal::Guarded { session, ticket, kind, count } => self.turn_guarded(session, ticket, kind, count),
                 Internal::Processes(procs) => self.on_processes(procs),
                 Internal::Done(done) => self.on_turn_done(done).await,
                 Internal::ConversationTitle(done) => self.on_conversation_title(done),
@@ -7023,6 +7027,8 @@ runbooks and reports live there, and work across the projects or on running them
                 // Who its engine works for, noted off the loop as it starts (`crate::engine_bind`).
                 let bind_as = session.member.as_ref().and(session_member(session));
                 let (steer_tx, steer_rx) = mpsc::unbounded_channel::<String>();
+                // A member's turn on a ticket is watched for guessing loops and long stretches without progress (`loop_guard`).
+                let nudge = session.work.as_ref().filter(|_| session.member.is_some()).map(|w| (steer_tx.clone(), w.ticket));
                 steer = Some(steer_tx);
                 let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 work_over = Some(over.clone());
@@ -7082,6 +7088,7 @@ runbooks and reports live there, and work across the projects or on running them
                     let mut plan = engines::ToldPlan::default();
                     let mut bound: Option<crate::engine_bind::Bound> = None;
                     let mut spent_told = 0u64;
+                    let mut guard = crate::loop_guard::Guard::default();
                     let controls = claude_code::Controls { steering: Some(steer_rx), work_over: Some(over), wind_down: Some(wind_rx), ..Default::default() };
                     let outcome = claude_code::run_turn_with(&binary, &cwd, request, controls, |activity| {
                         if matches!(activity, Activity::Text(_)) {
@@ -7105,6 +7112,12 @@ runbooks and reports live there, and work across the projects or on running them
                                 let _ = internal.send(Internal::TurnSpent { session: id, tokens });
                             }
                             return;
+                        }
+                        if let (Activity::Tool { name, target, .. }, Some((tx, ticket))) = (&activity, &nudge)
+                            && let Some(said) = guard.heard(name, target.as_deref().unwrap_or(""))
+                        {
+                            let _ = tx.send(said.text.clone());
+                            let _ = internal.send(Internal::Guarded { session: id, ticket: *ticket, kind: said.kind, count: said.count });
                         }
                         if let Some(event) = plan.heard(&activity, std::time::Instant::now()).and_then(|again| activity_event(id, again)) {
                             emit(event);
@@ -8028,7 +8041,21 @@ runbooks and reports live there, and work across the projects or on running them
         // changed since its last lane starts a fresh conversation, with a
         // handoff note in place of the one before; branch and worktree stay.
         let mut handoff = None;
-        if let Some(choice) = self.choose_model(&squad, id, &ticket) {
+        if let Some(mut choice) = self.choose_model(&squad, id, &ticket) {
+            // A small self-check refusal — one or two measured findings — is fixed on the standard tier: blind-judged on
+            // gogaegi's T-3, the standard tier with the measured list scored 8.0 and 7.5 against the strong tier's 3.5
+            // (which hid the label behind an ellipsis). Not where the person pinned a tier or chose the model.
+            let engine = self.sessions.get(&id).map(|s| s.engine);
+            if engine == Some(Engine::Claude)
+                && !choice.ticket.pinned
+                && choice.ticket.by != equipe_protocol::tiers::TierBy::Person
+                && self_check_findings(ticket.note.as_deref()).is_some_and(|n| n <= 2)
+                && choice.ticket.tier.is_some_and(|t| t > equipe_protocol::tiers::ModelTier::Standard)
+            {
+                choice.ticket.tier = Some(equipe_protocol::tiers::ModelTier::Standard);
+                choice.ticket.model = Some("sonnet".to_owned());
+                choice.ticket.effort = Some("medium".to_owned());
+            }
             // On Claude Code a stronger model carries on in the same conversation: the 11/26 A/B saw a
             // resumed conversation beat a fresh one with a handoff note 4 times of 4 (and the fresh one
             // paid to read everything again). Elsewhere, or with no conversation kept, it starts fresh.
@@ -8058,6 +8085,13 @@ built is on its branch — and finish it; don't start over or read everything ag
                 let _ = journal.record_model_choice(ticket_id, "lane", Some((name.as_str(), role.as_str())), &choice.ticket);
             }
             ticket.model = Some(choice.ticket);
+        }
+        // A hand-in equipe's self-check refused comes back as a short measured list: fixed in a lean, fresh conversation
+        // from it, not by re-reading the whole build (gogaegi's T-3: resumed at ~125K a call, 76 calls and $3.55; the same
+        // fix fresh, 11 calls and $0.68, as well judged).
+        if handoff.is_none() && saved.engine_session.is_some() && refused_by_self_check(ticket.note.as_deref()) {
+            saved.engine_session = None;
+            handoff = Some(SELF_CHECK_FRESH.to_owned());
         }
 
         // Placeholder items from before equipe stopped writing them ("Make the change"): gone, so its holder writes the
@@ -14069,6 +14103,35 @@ fn suggestion_context(member: &str, entries: &[Entry]) -> Option<String> {
     Some(lines.join("\n\n"))
 }
 
+impl Runtime {
+    /// Session `id`'s turn on `ticket` was told to stop guessing (`loop_guard`): on the ticket's record and in the log,
+    /// where the team's efficiency page and the health watch read it.
+    fn turn_guarded(&mut self, id: SessionId, ticket: TicketId, kind: crate::loop_guard::Kind, count: u32) {
+        let Some((squad, member)) = self.sessions.get(&id).and_then(|s| Some((s.squad.clone()?, s.member.as_ref()?.name.clone()))) else { return };
+        crate::daemon_log!("equipe: {squad}: T-{ticket}: {member} told {} at {count}", kind.code());
+        if let Some(journal) = self.journal(&squad) {
+            let _ = journal.ticket_event(ticket, "equipe", "guard", &format!("{} {count}", kind.code()));
+        }
+    }
+}
+
+/// What a member is told when its fix of a self-check refusal starts fresh.
+const SELF_CHECK_FRESH: &str = "Your hand-in came back from equipe's self-check with a measured list to fix (in this ticket's note). You start \
+in a fresh, lean conversation for it: what you built is on this branch, so read only the files the list points at, fix the whole list in \
+one pass, build once, measure once with `equipe design layout-check`, and hand in again.";
+
+/// How many S1/S2 findings equipe's self-check refused a ticket's last hand-in for, from its note; `None` when it didn't.
+fn self_check_findings(note: Option<&str>) -> Option<u32> {
+    let note = note.filter(|n| refused_by_self_check(Some(n)))?;
+    let at = note.find(" S1/S2 finding")?;
+    note[..at].rsplit(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// Whether a ticket's note is equipe's self-check refusing its last hand-in (`runtime::design_qa`).
+fn refused_by_self_check(note: Option<&str>) -> bool {
+    note.is_some_and(|n| n.starts_with("Design QA by equipe") && n.contains("Refused back to the engineer by its self-check"))
+}
+
 /// Whether a ticket's model was raised because its turns ran out — its
 /// member handed it back as beyond it (a budget stop does), or its turns
 /// ended without an end — rather than because its work came back wrong.
@@ -14682,6 +14745,18 @@ mod tests {
 
     /// A turn that ends — done, failed or stopped mid-way by a credit or spending stop — leaves what its member
     /// made committed on the ticket's branch, so a resume starts from it and nothing is paid for twice.
+    #[test]
+    fn a_self_check_refusal_is_fixed_in_a_fresh_lean_conversation_and_nothing_else_is() {
+        assert!(refused_by_self_check(Some("Design QA by equipe: **Refused back to the engineer by its self-check, without a designer turn.** 2 S1/S2 finding(s)")));
+        assert!(!refused_by_self_check(Some("Design QA by designer (T-4): the hero is off-brand")));
+        assert!(!refused_by_self_check(None));
+        assert!(SELF_CHECK_FRESH.contains("layout-check"));
+        let two = "Design QA by equipe: **Refused back to the engineer by its self-check, without a designer turn.** 2 S1/S2 finding(s) this change brought: reflow, text-clipped.";
+        assert_eq!(self_check_findings(Some(two)), Some(2));
+        assert_eq!(self_check_findings(Some(&two.replace("2 S1/S2", "11 S1/S2"))), Some(11));
+        assert_eq!(self_check_findings(Some("Design QA by designer (T-4): 2 S1/S2 finding(s)")), None, "a designer's word isn't the self-check's");
+    }
+
     #[test]
     fn a_ticket_raised_for_running_out_carries_on_and_one_sent_back_as_wrong_starts_fresh() {
         // The texts `escalate` writes on the record (runtime::turn_end and the send-back path).

@@ -181,6 +181,8 @@ pub enum DesignAction {
     },
     /// Design QA's deterministic precheck of a ticket's screens: rendered from its worktree at each width, light and dark, normal, text 200% and zoom 200%, measured, and compared with the UI map's pictures at the base — a report and what the gate makes of it
     Precheck(crate::design_qa::PrecheckArgs),
+    /// One headless pass over a running page at every width and text size: what scrolls sideways, is cut off or drawn over text — each with its px, where, and the computed styles to fix — so a fix is one edit from a list, not a rebuild per guess
+    LayoutCheck(crate::layout_check::LayoutCheckArgs),
     /// What design QA costs and decides in a squad: tickets, pass rate, the gate's agreement with designers, tokens by model tier
     QaStats(crate::design_qa::QaStatsArgs),
     /// A squad's design QA settings: whether the precheck's gate is off, in shadow or on, and which model tiers design QA runs on
@@ -364,6 +366,7 @@ pub async fn command(action: DesignAction) -> Result<(), String> {
         DesignAction::Direction { action } => crate::design_lint::direction(action),
         DesignAction::Kept { action } => crate::design_lint::kept(action).await,
         DesignAction::Precheck(args) => crate::design_qa::precheck_command(args).await,
+        DesignAction::LayoutCheck(args) => crate::layout_check::layout_check_command(args).await,
         DesignAction::QaStats(args) => crate::design_qa::qa_stats_command(args),
         DesignAction::QaConfig(args) => crate::design_qa::qa_config_command(args),
         DesignAction::QaReplay(args) => crate::design_qa::qa_replay_command(args).await,

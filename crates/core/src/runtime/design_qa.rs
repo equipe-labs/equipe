@@ -832,7 +832,9 @@ screen_checks value; missing: {}. Once your screenshots cover them: {}.",
                 (Some(Route::Refused), _, Some(r)) => (
                     GateEnd::Refused,
                     format!(
-                        "{headline}\n{}\nFix each, then hand in again. If one isn't a real problem for the person (a decorative label, a deliberate \
+                        "{headline}\n{}\nEach is measured: its px and the computed styles that decide its box. Fix them all in one pass, build \
+once, and measure again with `equipe design layout-check --url <your preview>` — every width and text size in one run — \
+rather than a tweak, a rebuild and a look in the browser per guess. Then hand in again. If one isn't a real problem for the person (a decorative label, a deliberate \
 truncation with the whole text available), hand in again with `waive_findings` saying why — a designer then judges it.\n{report_line}",
                         blockers(r)
                     ),

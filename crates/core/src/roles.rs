@@ -724,7 +724,9 @@ const ENGINEER_MACHINE_CREDS: &str = "Use the credentials your briefing lists as
 const ENGINEER_SELF_CHECK: &str = "With a designer on the squad, equipe's design precheck then checks the changed screens on \
 your worktree; a new S1/S2 finding — content cut off, a WCAG AA failure, sideways scroll, text over text — sends the \
 hand-in back to you with the findings: fix each, or hand in again with `waive_findings` saying why one isn't a real \
-problem, and a designer judges it. You can run it yourself first: `equipe design precheck --worktree .`.";
+problem, and a designer judges it. You can run it yourself first: `equipe design precheck --worktree .`. For a layout fix, \
+`equipe design layout-check --url <your preview>` measures every width and text size in one run and lists each offender with \
+its px and computed styles: fix the whole list, build once, run it once more.";
 
 pub fn charter(role: &Role, name: &str, ctx: &Context<'_>) -> String {
     let base = charter_base(role, name, ctx);

@@ -818,6 +818,10 @@ pub struct Placed {
     pub selector: String,
     pub text: String,
     pub rect: Rect,
+    /// How far past the window's right edge, in CSS px (`wide` only).
+    pub over: f64,
+    /// The computed styles that decide its width (`white-space`, `flex-shrink`, its no-wrap flex parent…).
+    pub styles: BTreeMap<String, String>,
 }
 
 /// Text its box cuts off.
@@ -841,6 +845,19 @@ pub struct Clip {
     /// Hidden from assistive technology: decoration.
     pub decorative: bool,
     pub rect: Rect,
+    /// How much is cut off, in CSS px.
+    pub over: f64,
+    /// The computed styles that decide its box ([`Placed::styles`]).
+    pub styles: BTreeMap<String, String>,
+}
+
+/// `(white-space: nowrap; flex-shrink: 0)`: what a fix reads of an offender's
+/// box, said after the finding; nothing when nothing stands out.
+pub fn styles_said(styles: &BTreeMap<String, String>) -> String {
+    if styles.is_empty() {
+        return String::new();
+    }
+    format!(" ({})", styles.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("; "))
 }
 
 /// Two things drawn over each other.
@@ -1327,7 +1344,7 @@ fn judge(t: &Taken, condition: &Condition) -> Vec<Finding> {
     let css = condition.variant.css_width(condition.width);
     if dom.scroll_width > dom.client_width + 1. {
         let first = dom.wide.first();
-        let what = first.map(|w| format!(": {} reaches {:.0}px", w.selector, w.rect.x + w.rect.w)).unwrap_or_default();
+        let what = first.map(|w| format!(": {} reaches {:.0}px{}", w.selector, w.rect.x + w.rect.w, styles_said(&w.styles))).unwrap_or_default();
         let evidence = format!("the page scrolls sideways — {:.0}px wide in a {css}px viewport{what}", dom.scroll_width);
         push("reflow", scope, Class::Content, first.map_or("html", |w| w.selector.as_str()), "", evidence, first.map(|w| w.rect));
     }
@@ -1351,7 +1368,8 @@ fn judge(t: &Taken, condition: &Condition) -> Vec<Finding> {
             ""
         };
         let class = if content { Class::Content } else { Class::Cosmetic };
-        push("text-clipped", content && scope, class, &c.selector, &c.text, format!("{what}{role}"), Some(c.rect));
+        let by = if c.over > 0. { format!(" by {:.0}px", c.over) } else { String::new() };
+        push("text-clipped", content && scope, class, &c.selector, &c.text, format!("{what}{by}{role}{}", styles_said(&c.styles)), Some(c.rect));
     }
     for o in &dom.overlaps {
         let text = o.both_text && o.share >= OVERLAP_SHARE;
@@ -1831,7 +1849,7 @@ mod tests {
             frames: vec![Framed { selector: "div.kpi".into(), depth: 2, card_in_card: true, rect: Rect::default() }, Framed { selector: "div.badge".into(), depth: 3, card_in_card: false, rect: Rect::default() }],
             blocks: vec![TypeBlock { selector: "div.kpi".into(), sizes: vec![11, 12, 13, 28], rect: Rect::default() }],
             repeated: vec![Repeated { text: "Net asset value".into(), count: 2, selector: "h3".into(), rect: Rect::default() }],
-            primaries: vec![Placed { selector: "button".into(), text: "Export".into(), rect: Rect::default() }, Placed { selector: "button".into(), text: "Add fund".into(), rect: Rect::default() }],
+            primaries: vec![Placed { selector: "button".into(), text: "Export".into(), rect: Rect::default(), ..Placed::default() }, Placed { selector: "button".into(), text: "Add fund".into(), rect: Rect::default(), ..Placed::default() }],
         };
         let normal = Condition::new(1280, "light", Variant::Normal);
         let t = Taken { key: "funds/overview/default".into(), condition: normal.code(), dom: Some(Dom { scroll_width: 1280., client_width: 1280., taste: Some(taste), ..Dom::default() }), ..Taken::default() };

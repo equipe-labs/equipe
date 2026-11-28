@@ -77,7 +77,13 @@ pub struct Ask<'a> {
 
 /// Whether a new ticket waits for the person's yes.
 pub fn gated(a: &Ask<'_>) -> bool {
-    if !a.hands_off || a.serves_request || a.of_requested_work || a.from_plan || a.by_person {
+    if !a.hands_off || a.serves_request || a.from_plan || a.by_person {
+        return false;
+    }
+    // Made while working the person's request: its follow-ups and findings go on, but not a new feature of
+    // its own (gogaegi, 2026-11-28: one line asked for a Korean booking page; its engineer opened "the page
+    // in English too" from it and spent $7.17 of a first-version credit on it, never live).
+    if a.of_requested_work && a.label != Some(TicketLabel::Feature) {
         return false;
     }
     let fix = a.label == Some(TicketLabel::Fix) || a.severity.is_some();
@@ -179,6 +185,17 @@ mod tests {
         assert!(gated(&Ask { label: Some(TicketLabel::Fix), severity: Some("S3"), ..base }), "polish nobody asked for, at full price");
         // A developer's own squad runs as before.
         assert!(!gated(&Ask { hands_off: false, ..base }));
+    }
+
+    #[test]
+    fn a_new_feature_made_while_working_a_request_still_waits_for_a_yes() {
+        let english = Ask { hands_off: true, of_requested_work: true, label: Some(TicketLabel::Feature), estimate: 3.0, ..Ask::default() };
+        assert!(gated(&english), "the page in English too, nobody asked for it");
+        // Its follow-ups and fixes go on as before.
+        assert!(!gated(&Ask { label: Some(TicketLabel::Fix), ..english }));
+        assert!(!gated(&Ask { label: None, ..english }));
+        // The person asked for it: it goes on.
+        assert!(!gated(&Ask { serves_request: true, ..english }));
     }
 
     #[test]
