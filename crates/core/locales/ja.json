@@ -1048,6 +1048,8 @@
   "guard.email_account_words": "メールアドレス|メール|アカウント|@",
   "guard.english_words": "英語|英文",
   "guard.translation_words": "翻訳|版|ローカライズ",
+  "guard.internal_words": "スプリント|振り返り会",
+  "guard.speed_words": "高速化|速度|表示速度|パフォーマンス",
   "guard.promise": "次回|次の修正で|あとで直し|後で直し|直しておきます|修正しておきます",
   "guard.money_units": "クレジット|ドル",
   "guard.cost_words": "費用|かかり|見込み|約|程度|ほど",

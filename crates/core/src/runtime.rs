@@ -868,6 +868,7 @@ pub fn start(config: Config) -> (Handle, UnboundedReceiver<Event>) {
         pm_woken: HashSet::new(),
         unseen_told: HashMap::new(),
         pm_batch: None,
+        qa_heads: HashMap::new(),
         wake_gate: Default::default(),
         previews: crate::live_preview::Watched::default(),
         design_sessions: HashMap::new(),
@@ -1643,6 +1644,9 @@ struct Runtime {
     /// While the heartbeat's pass runs: what it hands each PM, kept to go in one wake
     /// when the pass ends (`runtime::heartbeat`).
     pm_batch: Option<Vec<(String, SessionId, String)>>,
+    /// The commit each ticket's screens were last sent to design QA at: the same commit handed in again is not
+    /// checked again (`design_qa::ask_design_qa`).
+    qa_heads: HashMap<(String, TicketId), String>,
     /// Status notes to the PM that repeat over an unchanged board, answered in code (`crate::wake_gate`).
     wake_gate: crate::wake_gate::Gate,
     /// The pages of members' the person's screens have open in a live preview.
@@ -4588,6 +4592,15 @@ runbooks and reports live there, and work across the projects or on running them
                 self.keep_routines(squad, all);
                 return true;
             }
+            // Nor before the person came back with a second request: a retro of a first version nobody followed up.
+            if retro && !self.person_engaged(squad) {
+                crate::daemon_log!("equipe: {squad}: the weekly retro waits for the person's second request");
+                if let Some(r) = all.iter_mut().find(|r| r.id == id) {
+                    r.next_run = Some(routines::next_run(r.when, now, &routines::Local));
+                }
+                self.keep_routines(squad, all);
+                return true;
+            }
             // A team younger than about a week has no week to look back on: its first retro waits for one.
             if retro && !crate::retro::old_enough(self.journal(squad).and_then(Journal::born), now) {
                 crate::daemon_log!("equipe: {squad}: the weekly retro waits until the team is a week old");
@@ -5693,7 +5706,14 @@ runbooks and reports live there, and work across the projects or on running them
         // founder's squad to English after every wake) nor equipe's hidden
         // note under a message.
         let persons: String = split_said(&text, &self.system_said).into_iter().filter(|(system, _)| !system).map(|(_, part)| part).collect::<Vec<_>>().join("\n\n");
-        if let (Some(squad), Some(language)) = (self.sessions.get(&id).and_then(|s| s.squad.clone()), crate::language::detect(&crate::language::persons_words(&persons)))
+        // Locked over their last messages (`language::locked`): one in another language doesn't move it.
+        let earlier: Vec<String> = self
+            .sessions
+            .get(&id)
+            .map(|s| s.transcript.entries().iter().rev().filter_map(|e| if let Entry::User { text, .. } = e { Some(text.clone()) } else { None }).take(12).collect())
+            .unwrap_or_default();
+        let language = crate::language::locked(std::iter::once(persons.as_str()).chain(earlier.iter().map(String::as_str)));
+        if let (Some(squad), Some(language)) = (self.sessions.get(&id).and_then(|s| s.squad.clone()), language)
             && let Some(journal) = self.journal(&squad)
             && journal.language().as_deref() != Some(language)
         {
@@ -11585,6 +11605,18 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 let steps = crate::flow::steps_arg(&args, "steps")?;
                 if let Some((text, other)) = crate::flow::shared_step(0, &steps, tickets.iter()) {
                     return Err(crate::flow::shared_step_refusal(0, &text, other).replace("T-0", "this ticket"));
+                }
+                // Nothing of the team's own before the person comes back (usage review 2026-11-29): a ticket that
+                // serves none of their requests, on a hosted team whose person made one request so far.
+                if !idea
+                    && serving.is_none()
+                    && named_request.is_none()
+                    && crate::autonomy::sandbox_machine()
+                    && !self.person_engaged(&squad)
+                    && let Some(why) = crate::build_ahead::unasked_before_engaged(label, title)
+                {
+                    crate::daemon_log!("equipe: {squad}: {member}'s ticket “{title}” turned away: work nobody asked for before the person came back");
+                    return Err(why);
                 }
                 // English is part of the building ticket, never a ticket of its own (the owner, 2026-11-28).
                 if !idea && let Some(why) = crate::build_ahead::english_ticket(title) {

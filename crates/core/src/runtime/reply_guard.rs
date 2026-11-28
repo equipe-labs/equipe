@@ -477,6 +477,13 @@ pub(super) fn check(text: &str, told: &[String], facts: &Facts) -> Checked {
         let how: Vec<String> = facts.not_live.iter().map(|(p, how)| format!("{p}: {how}")).collect();
         failed.push(format!("it says it is live, but not all of it is yet ({})", how.join("; ")));
     }
+    // The team's own words for how it plans: a non-developer never sees a sprint or a retro on their screen
+    // (the next sprint's target in a Korean reply, team-ch66; "I didn't plan a sprint", team-kjzb; "Weekly retro", better-i4c2).
+    if facts.codes_hidden
+        && let Some(word) = says(&text, "guard.internal_words")
+    {
+        failed.push(format!("it uses the team's own planning word (“{word}”): say what the team will do for them, and why, in plain words"));
+    }
     let codes = if facts.codes_hidden { work_codes(&text) } else { Vec::new() };
     if !codes.is_empty() {
         failed.push(format!(
@@ -602,8 +609,9 @@ impl Runtime {
         // The language of the person's latest message, their own words only; when it can't
         // tell (a few words, a tapped suggestion), the language the squad keeps for them. An
         // older message never decides: the language changes only when the person changes it.
+        // Locked: most of their last three messages that say one, so one odd message never flips it (ai-based-0k09).
         let said = self.sessions.get(&id).and_then(|s| {
-            s.transcript.entries().iter().rev().find_map(|e| if let Entry::User { text, .. } = e { Some(text) } else { None }).and_then(|text| crate::language::detect(&crate::language::persons_words(text)))
+            crate::language::locked(s.transcript.entries().iter().rev().filter_map(|e| if let Entry::User { text, .. } = e { Some(text.as_str()) } else { None }).take(12))
         });
         // A squad that kept the platform's language (English notes read as the person's, before 0.103.194) heals here.
         if let Some(name) = said
@@ -630,6 +638,15 @@ impl Runtime {
             })
             .collect();
         not_live.extend(never_live);
+        // A project whose live deploy fails now: nothing of it is newly live (usage review 2026-11-29).
+        for (project, why) in self.shipped(squad).by_deploy {
+            if let Some(why) = why {
+                let name = board::project_name(Path::new(&project));
+                if !not_live.iter().any(|(p, _)| *p == name) {
+                    not_live.push((name, format!("its live deploy isn't going through ({why})")));
+                }
+            }
+        }
         let codes_hidden = crate::autonomy::sandbox_machine() || self.autonomy_mode(squad) == equipe_protocol::autonomy::Autonomy::Full;
         Facts { language, waiting, paused, not_live, codes_hidden }
     }
@@ -1027,6 +1044,21 @@ mod tests {
         assert_eq!(promise(said).as_deref(), Some("다음 원패스 수정 때 함께 고칠게요."));
         assert!(promise("I'll fix the clipped word in the next update.").is_some());
         assert!(promise("The new logo is live on the site.").is_none());
+    }
+
+    #[test]
+    fn the_teams_planning_words_and_codes_are_asked_again_in_plain_words() {
+        // The real lines (2026-11-25..28): team-ch66, better-i4c2, team-kjzb.
+        let hidden = Facts { codes_hidden: true, ..Facts::default() };
+        for said in [
+            "고뢰자 님, 다음 스프린트가 이루려는 숫자를 정했어요. 그래서 S-1을 시작하면 전화하기와 문의가 늘어요.",
+            "**Weekly retro** 1. **Shipped:** nothing landed this week.",
+            "I didn't plan a sprint: nothing has been built or put live yet.",
+        ] {
+            assert!(!check(said, &[], &hidden).failed.is_empty(), "{said}");
+        }
+        assert!(check("The booking page is ready for you to try.", &[], &hidden).failed.is_empty());
+        assert!(check("Here's the sprint plan for this week.", &[], &Facts::default()).failed.is_empty(), "a developer's own squad keeps its words");
     }
 
     #[test]

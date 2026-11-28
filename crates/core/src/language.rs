@@ -33,6 +33,18 @@ pub fn persons_words(text: &str) -> String {
         .join("\n")
 }
 
+/// The person's language, locked: of their own messages, newest first, the
+/// language most of the last three that say one are in; a tie goes to the
+/// newest. One message in another language doesn't move it — a pasted quote,
+/// a product's name, a word the detector misread. An English-writing advisor
+/// got four French answers in a row (ai-based-0k09, 2026-11-27); two of their
+/// messages in a new language do move it. `None` when none says one.
+pub fn locked<'a>(newest_first: impl IntoIterator<Item = &'a str>) -> Option<&'static str> {
+    let said: Vec<&'static str> = newest_first.into_iter().filter_map(|t| detect(&persons_words(t))).take(3).collect();
+    let count = |l: &str| said.iter().filter(|x| **x == l).count();
+    said.iter().copied().max_by_key(|l| (count(l), std::cmp::Reverse(said.iter().position(|x| x == l))))
+}
+
 /// The language `text` is written in, by its English name: `Korean`, `French`.
 pub fn detect(text: &str) -> Option<&'static str> {
     // Scripts first, counted by hand: a message mixing Hangul with code or
@@ -195,5 +207,17 @@ mod tests {
     #[test]
     fn mixed_korean_and_code_is_still_korean() {
         assert_eq!(detect("T-2 승인할게. `npm run build` 돌려봤어?"), Some("Korean"));
+    }
+
+    #[test]
+    fn the_persons_language_is_locked_by_most_of_their_last_three_messages() {
+        let en = "Can you make the booking page show the price before the person signs in?";
+        let fr = "Est-ce que vous pouvez ajouter une page pour les questions les plus fréquentes, s'il vous plaît?";
+        assert_eq!(locked([fr, en, en]), Some("English"), "one message in another language doesn't move it");
+        assert_eq!(locked([fr, fr, en]), Some("French"), "two do");
+        assert_eq!(locked(["ok", en]), Some("English"), "a short one says nothing");
+        assert_eq!(locked([fr]), Some("French"));
+        assert_eq!(locked(["ok"]), None);
+        assert_eq!(locked(["사이트 색을 조금 더 밝게 바꿔 주세요", en, "로고도 크게요"]), Some("Korean"));
     }
 }

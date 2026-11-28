@@ -1048,6 +1048,8 @@
   "guard.email_account_words": "이메일|메일 주소|메일주소|계정|지메일|@",
   "guard.english_words": "영어|영문",
   "guard.translation_words": "번역|버전|현지화",
+  "guard.internal_words": "스프린트|회고",
+  "guard.speed_words": "속도|빠르게|성능|로딩",
   "guard.promise": "다음 수정 때|다음에 고칠|다음 작업에서|다음 번에|나중에 고칠|함께 고칠게요|고칠게요|손볼게요|고치겠습니다|반영할게요",
   "guard.money_units": "크레딧|달러|원 정도",
   "guard.cost_words": "예상 비용|예상돼|예상해요|예상됩니다|비용은 약|비용이 약|비용은 대략|들어요|들 거|들 것|소요돼|소요될|쓰게 돼|쓸 거|정도 들|정도 써",

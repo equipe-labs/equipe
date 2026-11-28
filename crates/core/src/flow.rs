@@ -375,6 +375,11 @@ pub fn evidence_of(tool: &str, ok: bool, output: &str) -> Option<Evidence> {
     }
     // Spaces and escapes aside: the answer may come as JSON inside a text.
     let compact: String = output.chars().filter(|c| !c.is_whitespace() && *c != '\\').collect();
+    // Done means live: the platform asked the live address after the deploy, and it did not serve this build
+    // (usage review 2026-11-29: seven tickets "done" with a failed or blocked deploy). No evidence of anything live.
+    if compact.contains("\"live_check\":{\"ok\":false") {
+        return None;
+    }
     match name {
         // Its answer says `ok` for the whole checklist; a failed one says what to fix next.
         "qa_check" => (compact.contains("\"ok\":true") && !compact.contains("\"ok\":false") && !output.contains("Fix every failed check")).then_some(Evidence::Passed),
@@ -1103,6 +1108,11 @@ mod tests {
         assert_eq!(evidence_of("mcp__equipe-platform__deploy_site", true, live), Some(Evidence::Live));
         assert_eq!(evidence_of("mcp__equipe-platform__deploy_site", true, "refused: this build is still the starter screen"), None, "a refusal is no deploy");
         assert_eq!(evidence_of("mcp__equipe-platform__deploy_site", false, live), None, "a failed call shows nothing");
+        // The live address didn't serve the new build: deployed, but not live (usage review 2026-11-29).
+        let unserved = r#"{"url":"https://gfa.equipe.page","live_check":{"ok":false,"status":200,"why":"the address still serves another build"}}"#;
+        assert_eq!(evidence_of("mcp__equipe-platform__deploy_site", true, unserved), None);
+        let served = r#"{"url":"https://gfa.equipe.page","live_check":{"ok":true,"status":200}}"#;
+        assert_eq!(evidence_of("mcp__equipe-platform__deploy_site", true, served), Some(Evidence::Live));
         assert_eq!(evidence_of("Bash", true, live), None, "only the platform's tools");
         assert_eq!(evidence_of("mcp__equipe-platform__deploy_main", true, r#"{"deployed":[{"app":"asap"}],"skipped":[]}"#), Some(Evidence::Live));
         assert_eq!(evidence_of("mcp__equipe-platform__deploy_main", true, r#"{"deployed":[],"skipped":[{"app":"asap","why":"no recorded commit"}]}"#), None, "nothing went live");

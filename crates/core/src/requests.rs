@@ -1074,6 +1074,11 @@ impl Store<'_> {
         self.rows("WHERE id = ?1", [request as i64]).into_iter().next()
     }
 
+    /// How many requests the person has made, all told (`said`: their own words, not equipe's).
+    pub fn made(&self) -> usize {
+        self.rows("WHERE 1 = ?1", [1i64]).len()
+    }
+
     /// Those still open, and those closed since `since`, the latest first.
     pub fn listed(&self, since: u64) -> Vec<Row> {
         self.rows("WHERE closed_at IS NULL OR closed_at >= ?1 ORDER BY asked_at DESC, id DESC", [since as i64])

@@ -1048,6 +1048,8 @@
   "guard.email_account_words": "邮箱|电子邮件|邮件地址|账号|帐号|账户|@",
   "guard.english_words": "英语|英文",
   "guard.translation_words": "翻译|版本|本地化",
+  "guard.internal_words": "冲刺|迭代|回顾会",
+  "guard.speed_words": "加速|速度|性能|加载",
   "guard.promise": "下次|之后再修|稍后修复|下次修改时",
   "guard.money_units": "积分|美元",
   "guard.cost_words": "费用|花费|预计|大约|左右",

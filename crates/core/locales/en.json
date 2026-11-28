@@ -1060,6 +1060,8 @@
   "guard.email_account_words": "email|e-mail|email address|gmail|account|@",
   "guard.english_words": "english",
   "guard.translation_words": "english version|translation|translate|localization|localisation|localize",
+  "guard.internal_words": "sprint|weekly retro|retrospective",
+  "guard.speed_words": "faster|speed|performance|load time|lighthouse|pagespeed",
   "guard.promise": "next time|i'll fix|i will fix|we'll fix|will fix it|fix it later|in the next update|in the next change",
   "guard.money_units": "credits|credit|usd|dollars",
   "guard.cost_words": "cost|costs|estimate|estimated|about|around|roughly|approximately|will use|would use|would take",

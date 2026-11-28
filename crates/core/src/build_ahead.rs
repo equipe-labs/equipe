@@ -120,6 +120,23 @@ it in that ticket's steps, or tell its member, and carry on."
     })
 }
 
+/// Work the team would start on its own before the person came back with a
+/// second request, refused with why: anything new (a feature, a redesign, a
+/// speed-up) that serves none of their requests. Fixing, checking and putting
+/// live what they asked for go on. The usage review (2026-11-29) found a
+/// fifth of new teams' first-version credit spent on work nobody asked for:
+/// speed-ups at 97 of 95, "English too", sprint plans on teams with no product.
+pub fn unasked_before_engaged(label: Option<crate::protocol::title::TicketLabel>, title: &str) -> Option<String> {
+    use crate::protocol::title::TicketLabel;
+    let upkeep = matches!(label, Some(TicketLabel::Fix | TicketLabel::Check | TicketLabel::Deploy | TicketLabel::Chore));
+    (!upkeep || says_any(title, "guard.speed_words")).then(|| {
+        "Not now: the person hasn't come back with a second request yet, so the team starts nothing of its own on their \
+first version (no new features, redesigns or speed-ups nobody asked for). Fixing what they asked for goes on. Tell them in one \
+line what you'd suggest next, as a suggestion, and wait for their word."
+            .to_owned()
+    })
+}
+
 /// Whether `text` holds one of the phrases any locale lists under `key`.
 fn says_any(text: &str, key: &str) -> bool {
     let lower = text.to_lowercase();
@@ -257,6 +274,15 @@ mod tests {
         assert!(google_account_question("영업시간은 언제인가요?", true).is_none(), "no email or account asked");
         assert!(google_work("Finish Google sign-in, calendar and invites: run google_setup {app, features}"));
         assert!(!google_work("Build the booking page with a calendar of free slots"));
+
+        // Before the person comes back: nothing new of the team's own; fixing and checking go on.
+        use crate::protocol::title::TicketLabel;
+        assert!(unasked_before_engaged(Some(TicketLabel::Feature), "Add a blog").is_some());
+        assert!(unasked_before_engaged(None, "Redesign the home page").is_some());
+        assert!(unasked_before_engaged(Some(TicketLabel::Fix), "Make the site load faster on phones").is_some(), "a speed-up is no fix");
+        assert!(unasked_before_engaged(Some(TicketLabel::Fix), "사이트 로딩 속도 개선").is_some());
+        assert!(unasked_before_engaged(Some(TicketLabel::Fix), "The booking form refuses past dates").is_none());
+        assert!(unasked_before_engaged(Some(TicketLabel::Check), "Check the live booking flow").is_none());
 
         // The owner, 2026-11-28: never a separate ticket for the English version, in any language.
         for title in ["Add the English version of the site", "Translate the site into English", "사이트 영어 번역", "영문 버전 만들기", "サイトの英語版", "英語に翻訳する", "Traducir el sitio al inglés", "Versión en inglés", "Englische Version der Seite", "Traduire le site en anglais", "网站英文版本"] {

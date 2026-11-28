@@ -102,6 +102,26 @@ pub(super) const QA_TURN_SECS: u64 = 15 * 60;
 pub(super) const REVIEW_TURN_CALLS: u32 = 60;
 pub(super) const REVIEW_TURN_SECS: u64 = 30 * 60;
 
+/// The commit a worktree stands at, and its changes not yet committed, as one key.
+fn worktree_head(dir: &Path) -> Option<String> {
+    let run = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(dir).args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+    let sha = run(&["rev-parse", "HEAD"])?;
+    // Changes not committed yet count by what they are, so a different edit is a different change.
+    let diff = run(&["diff", "HEAD"]).unwrap_or_default();
+    if diff.is_empty() {
+        return Some(sha);
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    diff.hash(&mut h);
+    Some(format!("{sha}+{:x}", h.finish()))
+}
+
+/// Whether a change at `head` needs a design QA pass, after one at `last`.
+fn needs_another_pass(last: Option<&str>, head: &str) -> bool {
+    last != Some(head)
+}
+
 /// The wait before precheck try `tries` + 1 (`tries` failed so far).
 pub(super) fn retry_delay(tries: u32) -> Duration {
     (PRECHECK_RETRY_AFTER * 2u32.saturating_pow(tries.saturating_sub(1))).min(Duration::from_secs(60 * 60))
@@ -548,6 +568,19 @@ screen_checks value; missing: {}. Once your screenshots cover them: {}.",
     /// `ticket`, just handed in with changed screens, gets its design QA: a
     /// task for the squad's designer, which it waits on in review.
     pub(super) fn ask_design_qa(&mut self, squad: &str, ticket: &mut Ticket, engineer: &str, waived: Option<&str>) -> Option<TicketId> {
+        // One design QA pass per change: handed in again with nothing new since its screens were checked (the canary's
+        // member handed in three times in a minute; the usage review found two or three passes per ticket, 2026-11-29),
+        // it is not checked again. Changed since, it is.
+        // A waiver is a new ask (a designer looks at it lightly), never a repeat.
+        let head = if waived.is_some() { None } else { ticket.worktree.as_deref().and_then(worktree_head) };
+        if let Some(head) = &head {
+            let key = (squad.to_owned(), ticket.id);
+            if !needs_another_pass(self.qa_heads.get(&key).map(String::as_str), head) {
+                crate::daemon_log!("equipe: {squad}: T-{} handed in again with no change since its design QA; not checked again", ticket.id);
+                return None;
+            }
+            self.qa_heads.insert(key, head.clone());
+        }
         let qa = self.design_qa_ticket(ticket, engineer);
         let can_run = self.config.equipe_binary.is_some();
         let journal = self.journal(squad)?;
@@ -1391,10 +1424,31 @@ design_qa, not submit_for_review: a pass needs at least two of your own pictures
 
 #[cfg(test)]
 mod tests {
-    use super::{Narrowed, PrecheckBrief, QA_TURN_CALLS, QA_TURN_SECS, move_precheck, outside_design, over_budget, qa_prompt, qa_verdict, retry_delay, reusable_pictures, screen_check, unseen_under_load};
+    use super::{Narrowed, PrecheckBrief, QA_TURN_CALLS, QA_TURN_SECS, move_precheck, needs_another_pass, outside_design, over_budget, qa_prompt, qa_verdict, retry_delay, reusable_pictures, screen_check, unseen_under_load, worktree_head};
     use crate::design::precheck::{self, Report, Shot};
     use equipe_protocol::{Ticket, TicketKind, TicketStatus};
     use std::time::Duration;
+
+    #[test]
+    fn a_change_handed_in_again_unchanged_gets_no_second_design_qa_pass() {
+        let dir = std::env::temp_dir().join(format!("eq-qa-head-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q"]);
+        std::fs::write(dir.join("page.html"), "<h1>Hi</h1>").unwrap();
+        git(&["add", "page.html"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "b"]);
+        let first = worktree_head(&dir).unwrap();
+        assert!(needs_another_pass(None, &first), "the first hand-in is checked");
+        assert!(!needs_another_pass(Some(&first), &worktree_head(&dir).unwrap()), "the same change again is not");
+        std::fs::write(dir.join("page.html"), "<h1>Hello</h1>").unwrap();
+        let edited = worktree_head(&dir).unwrap();
+        assert!(needs_another_pass(Some(&first), &edited), "an edit since is");
+        std::fs::write(dir.join("page.html"), "<h1>Hey</h1>").unwrap();
+        assert!(needs_another_pass(Some(&edited), &worktree_head(&dir).unwrap()), "and another, different edit too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn shot(key: &str, condition: &str, picture: Option<&str>, error: bool) -> Shot {
         Shot { key: key.into(), condition: condition.into(), picture: picture.map(str::to_owned), error: error.then(|| "timed out".into()), ..Shot::default() }

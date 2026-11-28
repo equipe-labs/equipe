@@ -1060,6 +1060,8 @@
   "guard.email_account_words": "correo|correo electrónico|email|cuenta|@",
   "guard.english_words": "inglés|ingles",
   "guard.translation_words": "traducción|traducir|versión",
+  "guard.internal_words": "sprint|retrospectiva",
+  "guard.speed_words": "más rápido|velocidad|rendimiento",
   "guard.promise": "la próxima vez|lo arreglaré|lo corregiré|lo arreglaremos|lo corregiremos|en el próximo cambio",
   "guard.money_units": "créditos|crédito|dólares",
   "guard.cost_words": "costo|coste|costará|costaría|aproximadamente|unos|estim",
