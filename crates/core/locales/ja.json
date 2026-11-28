@@ -1046,6 +1046,8 @@
   "guard.claim_live": "公開しました|公開されました|本番に反映|ライブになりました|ライブサイト|すでに公開|名前を変更しました",
   "guard.google_words": "グーグル|Gmail",
   "guard.email_account_words": "メールアドレス|メール|アカウント|@",
+  "guard.english_words": "英語|英文",
+  "guard.translation_words": "翻訳|版|ローカライズ",
   "guard.promise": "次回|次の修正で|あとで直し|後で直し|直しておきます|修正しておきます",
   "guard.money_units": "クレジット|ドル",
   "guard.cost_words": "費用|かかり|見込み|約|程度|ほど",

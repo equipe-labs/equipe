@@ -1058,6 +1058,8 @@
   "guard.claim_live": "ist jetzt live|ist live|ging live|ist jetzt online|Live-Seite|bereits live|umbenannt in",
   "guard.google_words": "gmail",
   "guard.email_account_words": "e-mail|mail-adresse|e-mail-adresse|konto|@",
+  "guard.english_words": "englisch",
+  "guard.translation_words": "übersetzung|übersetzen|version|fassung",
   "guard.promise": "beim nächsten|nächstes mal|ich behebe das später|werde ich beheben|später beheben",
   "guard.money_units": "credits|dollar",
   "guard.cost_words": "kosten|kostet|etwa|ungefähr|schätz|rund",

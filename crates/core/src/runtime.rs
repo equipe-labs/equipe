@@ -11552,6 +11552,11 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 if let Some((text, other)) = crate::flow::shared_step(0, &steps, tickets.iter()) {
                     return Err(crate::flow::shared_step_refusal(0, &text, other).replace("T-0", "this ticket"));
                 }
+                // English is part of the building ticket, never a ticket of its own (the owner, 2026-11-28).
+                if !idea && let Some(why) = crate::build_ahead::english_ticket(title) {
+                    crate::daemon_log!("equipe: {squad}: {member}'s ticket “{title}” turned away: English goes in the building ticket");
+                    return Err(why);
+                }
                 if !idea {
                     let working = self.sessions.get(&id).and_then(|s| s.work.as_ref().map(|w| w.ticket));
                     let serves = working.and_then(|w| self.journal(&squad).and_then(|j| j.requests().of_ticket(w)));

@@ -106,6 +106,20 @@ pub fn google_work(ticket: &str) -> bool {
     lower.contains("google_setup") || says_any(ticket, "guard.google_words")
 }
 
+/// A ticket of its own for the product's English (an "English version", a
+/// translation into English): never made. English goes beside the person's
+/// language in the building ticket, one `translate_site` call on the cheap
+/// model (the owner, 2026-11-28). In any of equipe's languages
+/// (`guard.english_words` with `guard.translation_words`). Why, when it is one.
+pub fn english_ticket(title: &str) -> Option<String> {
+    (says_any(title, "guard.english_words") && says_any(title, "guard.translation_words")).then(|| {
+        "Not a ticket of its own: English goes beside the person's language in the ticket that builds the product — ONE \
+`translate_site` call on the cheap model (about a cent for a site), the build, then one layout check of the English pages. Put \
+it in that ticket's steps, or tell its member, and carry on."
+            .to_owned()
+    })
+}
+
 /// Whether `text` holds one of the phrases any locale lists under `key`.
 fn says_any(text: &str, key: &str) -> bool {
     let lower = text.to_lowercase();
@@ -243,6 +257,14 @@ mod tests {
         assert!(google_account_question("영업시간은 언제인가요?", true).is_none(), "no email or account asked");
         assert!(google_work("Finish Google sign-in, calendar and invites: run google_setup {app, features}"));
         assert!(!google_work("Build the booking page with a calendar of free slots"));
+
+        // The owner, 2026-11-28: never a separate ticket for the English version, in any language.
+        for title in ["Add the English version of the site", "Translate the site into English", "사이트 영어 번역", "영문 버전 만들기", "サイトの英語版", "英語に翻訳する", "Traducir el sitio al inglés", "Versión en inglés", "Englische Version der Seite", "Traduire le site en anglais", "网站英文版本"] {
+            assert!(english_ticket(title).is_some(), "{title}");
+        }
+        for title in ["Build the booking page", "Fix the English typo on the home page", "Spanish version of the menu", "예약 페이지 만들기"] {
+            assert!(english_ticket(title).is_none(), "{title}");
+        }
         assert!(google_account_question("Which email should get each new booking on the calendar?", false).is_none(), "the product's own calendar");
         assert!(GOOGLE.contains("after the product's first deploy") && GOOGLE_PM.contains("you never run it yourself"));
         assert!(PM_BLOCKED.iter().all(|t| t.starts_with(&format!("mcp__{PLATFORM_SERVER}__"))));
