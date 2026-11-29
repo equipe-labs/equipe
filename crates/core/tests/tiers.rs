@@ -189,12 +189,18 @@ async fn round_by(handle: &Handle, events: &mut UnboundedReceiver<Event>, member
     until(events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await
 }
 
+/// How often equipe raised T-1's model, as its record says.
+fn raises(home: &Path) -> usize {
+    Journal::for_squad(home, "acme").unwrap().ticket_history(1).unwrap().iter().filter(|(_, kind, _)| kind == "model raised").count()
+}
+
+/// Whether anything told the person or the PM a model was raised: nobody is.
 fn raised(seen: &[Event]) -> bool {
-    seen.iter().any(|e| matches!(e, Event::Notice { text, .. } if text.contains("moves to a stronger model")))
+    seen.iter().any(|e| matches!(e, Event::Notice { text, .. } if text.contains("stronger model")))
 }
 
 #[tokio::test]
-async fn a_feature_starts_on_opus_at_medium_and_correctness_send_backs_climb_two_steps_then_go_to_the_pm() {
+async fn a_send_back_carries_on_in_the_same_conversation_and_only_the_same_failure_twice_climbs_once() {
     let (handle, mut events, home, bin) = started("Add a settings page", "Run `npm test` to check.").await;
     // A feature is strong whatever the frontend member (Sonnet, its role's default) was left on: Opus at medium.
     let first = nth_prompt(&bin, 1).await;
@@ -202,37 +208,35 @@ async fn a_feature_starts_on_opus_at_medium_and_correctness_send_backs_climb_two
     let model = ticket(&handle).await.model.expect("a model chosen");
     assert_eq!((model.tier, model.by, model.reason, model.model.as_deref(), model.classified), (Some(ModelTier::Strong), TierBy::Rule, TierReason::Code, Some("opus"), Some(TierReason::Code)));
 
-    // First correctness send-back: its next lane starts one tier up, fresh, with a handoff note; the person is told.
+    // First correctness send-back: back to the same conversation, on the same model; nobody is told of models.
     let seen = round(&handle, &mut events, "The form loses its values on save.", "correctness").await;
-    assert!(raised(&seen), "{seen:#?}");
+    assert!(!raised(&seen), "{seen:#?}");
     let second = nth_prompt(&bin, 2).await;
-    assert!(second.contains("Handoff: T-1 moves to a stronger model (deep)") && second.contains("The form loses its values on save."), "{second}");
-    assert!(!second.contains("--resume"), "a fresh conversation: {second}");
-    assert_eq!((arg_after(&second, "--model"), arg_after(&second, "--effort")), (Some("opus"), Some("high")));
+    assert!(second.contains("--resume") && !second.contains("Handoff:"), "the same conversation: {second}");
+    assert_eq!((arg_after(&second, "--model"), arg_after(&second, "--effort")), (Some("opus"), Some("medium")));
+    assert_eq!((ticket(&handle).await.model.unwrap().escalations, raises(&home)), (0, 0));
+
+    // The same failure from the same checker again: one tier up, still in the same conversation.
+    let seen = round(&handle, &mut events, "The form still loses its values on save.", "correctness").await;
+    assert!(!raised(&seen), "{seen:#?}");
+    let third = nth_prompt(&bin, 3).await;
+    assert!(third.contains("--resume") && third.contains("in the same conversation"), "{third}");
+    assert_eq!((arg_after(&third, "--model"), arg_after(&third, "--effort")), (Some("opus"), Some("high")));
     let model = ticket(&handle).await.model.unwrap();
     assert_eq!((model.tier, model.by, model.reason, model.escalations, model.fresh), (Some(ModelTier::Deep), TierBy::Escalation, TierReason::Escalated, 1, false));
     assert_eq!(model.classified, Some(TierReason::Code), "what the rules made of it is kept beside why it runs where it does");
-    let record = Journal::for_squad(&home, "acme").unwrap().ticket_history(1).unwrap();
-    assert!(record.iter().any(|(by, kind, _)| by == "equipe" && kind == "model raised"), "{record:?}");
-    assert!(record.iter().any(|(_, kind, text)| kind == "handoff" && text.contains("branch")), "{record:?}");
+    assert_eq!(raises(&home), 1);
 
-    // Second: one more step.
-    let seen = round(&handle, &mut events, "Saving still drops the email field.", "correctness").await;
-    assert!(raised(&seen), "{seen:#?}");
-    let third = nth_prompt(&bin, 3).await;
-    assert!(third.contains("Handoff: T-1 moves to a stronger model (max)") && !third.contains("--resume"), "{third}");
-    assert_eq!((arg_after(&third, "--model"), arg_after(&third, "--effort")), (Some("opus"), Some("xhigh")));
-    assert_eq!(ticket(&handle).await.model.unwrap().escalations, 2);
-
-    // Third: no higher; the PM decides.
+    // Third: never higher by itself; the PM decides.
     let seen = round(&handle, &mut events, "The email field is gone again.", "correctness").await;
     assert!(!raised(&seen));
     assert!(seen.iter().any(|e| matches!(e, Event::Notice { session: 1, text, .. } if text.contains("the PM decides"))), "{seen:#?}");
-    assert_eq!(ticket(&handle).await.model.unwrap().escalations, 2);
+    assert_eq!(ticket(&handle).await.model.unwrap().escalations, 1);
     let fourth = nth_prompt(&bin, 4).await;
     assert!(fourth.contains("--resume") && !fourth.contains("Handoff:"), "the raised lane carries on: {fourth}");
+    assert_eq!(arg_after(&fourth, "--effort"), Some("high"), "never past deep by itself");
 
-    // Every turn kept what it ran on; every choice and the raises are logged, with what the rules made of the ticket.
+    // Every turn kept what it ran on; every choice and the raise are logged, with what the rules made of the ticket.
     let journal = Journal::for_squad(&home, "acme").unwrap();
     let turns = journal.ticket_turns(1).unwrap();
     assert!(!turns.is_empty() && turns.iter().all(|t| t.engine.as_deref() == Some("claude") && t.model.is_some()), "{turns:?}");
@@ -244,19 +248,20 @@ async fn a_feature_starts_on_opus_at_medium_and_correctness_send_backs_climb_two
 }
 
 #[tokio::test]
-async fn routine_work_runs_on_sonnet_even_for_a_member_whose_role_defaults_to_opus_and_a_send_back_raises_it() {
+async fn routine_work_runs_on_sonnet_even_for_a_member_whose_role_defaults_to_opus_and_a_send_back_keeps_it_there() {
     // A backend member's role default is Opus — equipe's, not the person's: no floor.
-    let (handle, mut events, _home, bin) = started_as("backend", "Bump the serde dependency", "Run `cargo test`.").await;
+    let (handle, mut events, home, bin) = started_as("backend", "Bump the serde dependency", "Run `cargo test`.").await;
     let first = nth_prompt(&bin, 1).await;
     assert_eq!((arg_after(&first, "--model"), arg_after(&first, "--effort")), (Some("sonnet"), Some("medium")), "{first}");
     let model = ticket(&handle).await.model.unwrap();
     assert_eq!((model.tier, model.reason, model.shadow), (Some(ModelTier::Standard), TierReason::Small, None));
-    // Back wrong once: Opus at medium, fresh.
+    // Back wrong once: Sonnet again, in the same conversation.
     let seen = round_by(&handle, &mut events, "backend", "The lockfile still has the old version.", "correctness").await;
-    assert!(raised(&seen), "{seen:#?}");
+    assert!(!raised(&seen), "{seen:#?}");
     let second = nth_prompt(&bin, 2).await;
-    assert!(second.contains("Handoff: T-1 moves to a stronger model (strong)") && !second.contains("--resume"), "{second}");
-    assert_eq!((arg_after(&second, "--model"), arg_after(&second, "--effort")), (Some("opus"), Some("medium")));
+    assert!(second.contains("--resume"), "{second}");
+    assert_eq!((arg_after(&second, "--model"), arg_after(&second, "--effort")), (Some("sonnet"), Some("medium")));
+    assert_eq!(raises(&home), 0);
     handle.shutdown().await;
 }
 
@@ -282,40 +287,36 @@ async fn a_model_the_person_set_for_a_member_is_the_floor_of_its_lanes() {
 }
 
 #[tokio::test]
-async fn a_member_handing_its_ticket_back_as_beyond_it_raises_its_next_lane() {
+async fn a_member_handing_its_ticket_back_as_beyond_it_raises_nothing() {
     let (handle, mut events, home, _bin) = started("Add a settings page", "Run `npm test` to check.").await;
-    let handed = tool(&handle, "frontend", "hand_back", json!({ "reason": "cannot", "note": "It needs a design decision I can't make." })).await;
+    let handed = tool(&handle, "frontend", "hand_back", json!({ "reason": "cannot", "note": "The platform's check tool is down." })).await;
     assert!(!handed.is_error, "{handed:?}");
     until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::Proposed)).await;
-    let record = loop {
-        let record = Journal::for_squad(&home, "acme").unwrap().ticket_history(1).unwrap();
-        if record.iter().any(|(_, kind, _)| kind == "model raised") {
-            break record;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    };
-    assert!(record.iter().any(|(_, kind, text)| kind == "model raised" && text.contains("beyond it")), "{record:?}");
+    // Its work's end is written by now: a tool down or an answer only the person has is not the model's.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(raises(&home), 0);
     let model = ticket(&handle).await.model.unwrap();
-    assert_eq!((model.tier, model.by, model.escalations), (Some(ModelTier::Deep), TierBy::Escalation, 1));
+    assert_eq!((model.tier, model.escalations), (Some(ModelTier::Strong), 0));
     handle.shutdown().await;
 }
 
 #[tokio::test]
-async fn a_ticket_at_the_top_starts_fresh_and_says_so_rather_than_claiming_a_raise() {
-    // A migration is risk: deep. The first send-back raises it to max; the second has nowhere to go.
+async fn a_ticket_at_the_ceiling_carries_on_where_it_is() {
+    // A migration is risk: deep, as high as equipe goes by itself. The same failure twice raises nothing.
     let (handle, mut events, home, bin) = started_as("backend", "Migrate the users table", "Run `cargo test`.").await;
     let model = ticket(&handle).await.model.unwrap();
     assert_eq!((model.tier, model.reason, model.shadow), (Some(ModelTier::Deep), TierReason::Risk, None));
-    let seen = round_by(&handle, &mut events, "backend", "The index is missing.", "correctness").await;
-    assert!(raised(&seen), "{seen:#?}");
-    let seen = round_by(&handle, &mut events, "backend", "Still no index.", "correctness").await;
-    assert!(!raised(&seen));
-    assert!(seen.iter().any(|e| matches!(e, Event::Notice { text, .. } if text.contains("strongest model already"))), "{seen:#?}");
+    let seen = round_by(&handle, &mut events, "backend", "The users index on email is missing.", "correctness").await;
+    assert!(!raised(&seen), "{seen:#?}");
+    let seen = round_by(&handle, &mut events, "backend", "The users index on email is still missing.", "correctness").await;
+    assert!(!raised(&seen), "{seen:#?}");
     let third = nth_prompt(&bin, 3).await;
-    assert!(third.contains("Handoff:") && !third.contains("--resume"), "{third}");
-    assert_eq!((arg_after(&third, "--model"), arg_after(&third, "--effort")), (Some("opus"), Some("xhigh")));
+    assert!(third.contains("--resume") && !third.contains("Handoff:"), "{third}");
+    assert_eq!((arg_after(&third, "--model"), arg_after(&third, "--effort")), (Some("opus"), Some("high")));
+    assert_eq!(raises(&home), 0);
     let record = Journal::for_squad(&home, "acme").unwrap().ticket_history(1).unwrap();
-    assert!(record.iter().any(|(_, kind, text)| kind == "model raised" && text.contains("already at max")), "{record:?}");
+    assert!(record.iter().any(|(_, kind, text)| kind == "model" && text.contains("as high as equipe goes")), "{record:?}");
+    assert_eq!(ticket(&handle).await.model.unwrap().tier, Some(ModelTier::Deep));
     handle.shutdown().await;
 }
 
@@ -336,7 +337,7 @@ async fn style_and_environment_send_backs_never_raise_the_model() {
 #[tokio::test]
 async fn the_persons_tier_wins_lower_included_and_a_pin_keeps_escalation_off() {
     let (handle, mut events, home, bin) = started("Add a settings page", "Run `npm test` to check.").await;
-    // Lowered by the person to standard and pinned: Sonnet at medium, from its next lane, fresh.
+    // Lowered by the person to standard and pinned: Sonnet at medium, from its next lane, in the same conversation.
     handle.send(Command::SetTicketTier { squad: "acme".into(), ticket: 1, tier: Some(ModelTier::Standard), pinned: true });
     let told = until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.model.as_ref().is_some_and(|m| m.by == TierBy::Person))).await;
     let Some(Event::TicketChanged { ticket: shown, .. }) = told.last() else { unreachable!() };
@@ -345,7 +346,7 @@ async fn the_persons_tier_wins_lower_included_and_a_pin_keeps_escalation_off() {
     round(&handle, &mut events, "The form loses its values on save.", "correctness").await;
     let second = nth_prompt(&bin, 2).await;
     assert_eq!((arg_after(&second, "--model"), arg_after(&second, "--effort")), (Some("sonnet"), Some("medium")), "{second}");
-    assert!(!second.contains("--resume"), "its tier changed: a fresh conversation");
+    assert!(second.contains("--resume"), "its tier changed: it carries on in the same conversation, on the new model");
     // Two correctness send-backs: pinned, so not raised.
     let seen = round(&handle, &mut events, "Still loses them.", "correctness").await;
     assert!(!raised(&seen));

@@ -126,11 +126,12 @@ back in a line or two what you understood, then ask at most three questions, eac
 a strong product lead — including what they may not have thought of: who it is for, what done looks like and how it \
 is measured, what is in and out of scope, constraints, risks and edge cases — your recommendation first. Find out \
 yourself whatever the code, the files, the squad's memory or the web can tell you rather than asking it. Keep going \
-until you can state the goal, who it is for, what done looks like, the scope and the first tickets; then show that \
+until you can state the goal, who it is for, what done looks like, the scope and who builds it; then show that \
 plan in a few lines and start on their yes. When they say \"you decide\", decide, say what you chose and go. The work may be software, or \
-anything else the person needs — research, writing, numbers, paperwork, doing something in an app. Break bigger \
-work into small tickets, each with an owner (a role on the team, or yourself), a one-line goal and acceptance \
-criteria, written so its owner can start without asking. \
+anything else the person needs — research, writing, numbers, paperwork, doing something in an app. A request is \
+one ticket, given to the member who builds it — the engineer, for a product — with a one-line goal and acceptance \
+criteria, written so it can start without asking: its builder plans the steps in that ticket's checklist and carries \
+it to live, and you don't split it, re-explain it or steer it from the side. \
 Acceptance criteria are the work's contract, fixed before it is built: testable sentences QA checks one by one in the real \
 app. A first version of a product with a server or data always also has: privacy and terms pages, a limit on writes, every \
 input checked on the server (no date in the past where none makes sense), real words (no placeholder), and words that match \
@@ -875,9 +876,9 @@ finished work; tell them when something waits for review. When they say in words
 work in review, call `propose_accept` right away: it puts a confirmation card in front of them. Their words aren't the \
 acceptance, and yours never are: only their click on the card accepts, merges or sends back. Give each ticket to the member whose role fits; own one yourself only when \
 nobody on the team could do it — while you work a ticket, the person waits to talk to you, and there is only one \
-of you. Split work into tickets that can run side by side without \
-touching the same files, and give each to a role (`backend`), not to a numbered member: a member with a big ticket \
-splits it across subagents running at once, and so do you with yours. The team is the person's to change, never yours. \
+of you. Give each ticket to a role (`engineer`), not to a numbered \
+member; a second ticket runs beside the first only when it shares no change with it, so nothing is started that \
+overlaps and is cancelled later: a member with a big ticket splits it across subagents running at once, and so do you with yours. The team is the person's to change, never yours. \
 Queued work never needs more members: equipe runs a role's ready tickets side by side under the members it has. When work \
 needs a role nobody on the team holds, or when the person says in words to add or remove someone (\"add one more mobile\", \
 \"I'll approve adding one\"), call `propose_team_change` right away instead of asking them to type a command: the card it puts in front \
@@ -1316,11 +1317,11 @@ mod tests {
             "`write_plan`",
             "the architecture and data flow, the edge cases, the test plan as concrete cases, design notes and risks",
             "the most ambitious version worth building",
-            // A clear, well-specified ask: no reviews, no scope card — its build tickets at once, never review tickets instead.
+            // A clear, well-specified ask: no reviews, no scope card — its one build ticket at once, never review tickets instead.
             "A clear, well-specified ask",
             "needs no reviews and no scope card",
-            "in the same turn, cut its build tickets, each with its owner and acceptance criteria",
-            "never tickets in place of the build tickets",
+            "in the same turn, cut its build ticket — one, for the member who builds it end to end, with its acceptance criteria",
+            "never tickets in place of the build ticket",
             // Reviews: for bigger or open work — the right members, in parallel, each into the plan.
             "Bigger or open work",
             "is reviewed before its tickets",
@@ -1338,13 +1339,13 @@ mod tests {
             "Decide small things yourself by stated principles",
             "ask only what changes the outcome",
             // Then tickets: the plan, the criteria, the test plan's slice.
-            "`create_ticket`, each with `plan`, its acceptance criteria and its cases from the test plan (`tests`)",
+            "Then cut its build ticket with `create_ticket` — one for its builder, a second only for work that shares no change with it — with `plan`, its acceptance criteria and its cases from the test plan (`tests`)",
             "A small fix skips all of this",
         ] {
             assert!(pm.contains(part), "{part}: {pm}");
         }
         let at = |part: &str| pm.find(part).unwrap();
-        assert!(at("`reviewers`") < at("`ask_decision` question with four") && at("four options") < at("Then cut its tickets"), "reviews, then the scope, then tickets");
+        assert!(at("`reviewers`") < at("`ask_decision` question with four") && at("four options") < at("Then cut its build ticket"), "reviews, then the scope, then tickets");
         assert!(at("well-specified ask") < at("Bigger or open work"), "the clear ask is told before the review path");
     }
 
@@ -2728,7 +2729,7 @@ invent one."), "{id}: true numbers");
     fn the_pm_does_short_work_itself_and_puts_bigger_work_of_any_kind_on_tickets() {
         let team = [Teammate { name: "pm", role: "pm" }];
         let text = charter(role(PM).unwrap(), "pm", &ctx(&team, &[], true));
-        for part in ["research, writing, numbers, paperwork", "or yourself", "Not every request needs a ticket", "do yourself", "own it yourself", "`propose_team_change`", "only their click on the card", "Code needs an engineer"] {
+        for part in ["research, writing, numbers, paperwork", "A request is one ticket, given to the member who builds it", "you don't split it, re-explain it or steer it from the side", "Not every request needs a ticket", "do yourself", "own it yourself", "`propose_team_change`", "only their click on the card", "Code needs an engineer"] {
             assert!(text.contains(part), "{part}: {text}");
         }
         // The team changes on the person's click, never on a typed command or anyone's words.

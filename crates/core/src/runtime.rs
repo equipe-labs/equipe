@@ -8080,15 +8080,10 @@ runbooks and reports live there, and work across the projects or on running them
                 choice.ticket.model = Some("sonnet".to_owned());
                 choice.ticket.effort = Some("medium".to_owned());
             }
-            // On Claude Code a stronger model carries on in the same conversation: the 11/26 A/B saw a
-            // resumed conversation beat a fresh one with a handoff note 4 times of 4 (and the fresh one
-            // paid to read everything again). Elsewhere, or with no conversation kept, it starts fresh.
-            // Only when it was raised for running out (its budget, or turns that ended without an end): work sent
-            // back as wrong, or a tier the person changed, still starts fresh.
-            let ran_out = self.journal(&squad).and_then(|j| j.ticket_history(ticket_id).ok()).is_some_and(|h| {
-                h.iter().rev().find(|(_, kind, _)| kind == "model raised").is_some_and(|(_, _, text)| raised_for_running_out(text))
-            });
-            let resumes = choice.fresh && ran_out && saved.engine_session.is_some() && self.sessions.get(&id).is_some_and(|s| s.engine == Engine::Claude);
+            // On Claude Code a stronger model carries on in the same conversation, whatever raised it: the 11/26
+            // A/B saw a resumed conversation beat a fresh one with a handoff note 4 times of 4 (and the fresh one paid
+            // to read everything again). Elsewhere, or with no conversation kept, it starts fresh with the note.
+            let resumes = choice.fresh && saved.engine_session.is_some() && self.sessions.get(&id).is_some_and(|s| s.engine == Engine::Claude);
             if resumes {
                 handoff = Some(
                     "This ticket now runs on a stronger model, in the same conversation: carry on from where you left off — what is \
@@ -8885,14 +8880,15 @@ todo); or drop it if it's no longer wanted.]"
         self.publish(Event::TicketChanged { squad: squad.clone(), ticket });
         let of = self.sessions.get(&id).and_then(|s| s.run_of);
         self.publish(Event::WorkEnded { session: id, ticket: ticket_id, of });
-        // A member that says it cannot do the work, or ended its turns twice without handing in:
-        // the next lane, once the PM has settled it, starts one tier up.
+        // A member whose turns ended twice without handing in: its next lane may start one tier up (once, capped).
+        // One that says it cannot do the work as asked raises nothing: on hosted teams that was a tool that was down,
+        // a check that couldn't run or an answer only the person has — never the model — and raising it to the top
+        // tier only paid for the same hand-back again.
         if let Some((reason, _)) = &handed_back
-            && matches!(reason, turn_end::Reason::Cannot | turn_end::Reason::NoEnd)
+            && *reason == turn_end::Reason::NoEnd
             && self.journal(&squad).is_some_and(|j| j.model_choice() != equipe_protocol::tiers::ModelChoice::Off)
         {
-            let why = if *reason == turn_end::Reason::Cannot { "its member handed it back as beyond it" } else { "its member's turns ended twice without a hand-in" };
-            self.escalate(&squad, ticket_id, why);
+            self.escalate(&squad, ticket_id, "its member's turns ended twice without a hand-in");
         }
         // Back at its desk: the thread it was in there.
         let desk = self.sessions.get(&id).and_then(|s| s.thread.clone());
@@ -14174,13 +14170,6 @@ fn refused_by_self_check(note: Option<&str>) -> bool {
     note.is_some_and(|n| n.starts_with("Design QA by equipe") && n.contains("Refused back to the engineer by its self-check"))
 }
 
-/// Whether a ticket's model was raised because its turns ran out — its
-/// member handed it back as beyond it (a budget stop does), or its turns
-/// ended without an end — rather than because its work came back wrong.
-fn raised_for_running_out(text: &str) -> bool {
-    text.starts_with("its member handed it back as beyond it") || text.starts_with("its member's turns ended twice without a hand-in")
-}
-
 /// What a member made on ticket `ticket` so far, committed on its branch
 /// when a turn ends (`how`): a stop mid-turn — credits, a spending limit, a
 /// failure — never leaves it only in the worktree. Nothing to commit: nothing.
@@ -14797,14 +14786,6 @@ mod tests {
         assert_eq!(self_check_findings(Some(two)), Some(2));
         assert_eq!(self_check_findings(Some(&two.replace("2 S1/S2", "11 S1/S2"))), Some(11));
         assert_eq!(self_check_findings(Some("Design QA by designer (T-4): 2 S1/S2 finding(s)")), None, "a designer's word isn't the self-check's");
-    }
-
-    #[test]
-    fn a_ticket_raised_for_running_out_carries_on_and_one_sent_back_as_wrong_starts_fresh() {
-        // The texts `escalate` writes on the record (runtime::turn_end and the send-back path).
-        assert!(raised_for_running_out("its member handed it back as beyond it: its next lane starts on deep, in a fresh conversation with a handoff note."));
-        assert!(raised_for_running_out("its member's turns ended twice without a hand-in: its next lane starts on deep, in a fresh conversation with a handoff note."));
-        assert!(!raised_for_running_out("sent back for correctness: its next lane starts on deep, in a fresh conversation with a handoff note."));
     }
 
     #[test]

@@ -241,6 +241,7 @@ flows you clicked through — and a QA pass of a change people see carries your 
                 "ran": { "type": "array", "items": { "type": "string" }, "description": "What you ran or did, one item each: `npm run lint` passed, `semgrep --config auto` 0 findings, booking flow at 390px, …" },
                 "criteria": { "type": "array", "items": { "type": "string" }, "description": "QA: each acceptance criterion with pass or fail and what you saw." },
                 "images": { "type": "array", "items": { "type": "string" }, "description": "Pictures you took of what you checked: paths in your folder." },
+                "qa_check_unavailable": { "type": "string", "description": "QA: only when the platform's `qa_check` isn't among your tools or errors before it checks anything — what happened, in a line. The criteria you checked yourself still decide." },
             },
             "required": ["verdict", "findings", "ran"],
         },
@@ -272,6 +273,9 @@ pub fn read(args: &Value, reviewer: Reviewer, own_pictures: usize, screens: bool
         return Err("Give `ran`: what you actually ran or did — the commands and checks with their result, the flows you clicked through. A verdict without it is only a claim.".into());
     }
     let criteria: Vec<String> = board::arg_strs(args, "criteria").into_iter().map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()).collect();
+    // A check tool that is down is said so, never a deadlock: the review's own criteria and pictures still decide.
+    let down = board::arg_str(args, "qa_check_unavailable").map(str::trim).filter(|w| !w.is_empty()).map(|w| QaSeen::Unavailable(w.chars().take(200).collect()));
+    let qa = qa.or(down.as_ref());
     if passed && reviewer == Reviewer::Qa {
         if criteria.is_empty() {
             return Err("A QA pass names each acceptance criterion with pass or fail and what you saw, in `criteria`.".into());
@@ -284,7 +288,11 @@ pub fn read(args: &Value, reviewer: Reviewer, own_pictures: usize, screens: bool
                 Some(QaSeen::Failed(failed)) => {
                     return Err(format!("Not a pass: `qa_check` failed in your run — {}. Send it back with `changes` and these as findings.", failed.join("; ")));
                 }
-                None => return Err("Run `qa_check` on the app first (with `rename_to`/`rename_from` when the work renames it): a pass needs it to pass.".into()),
+                None => {
+                    return Err("Run `qa_check` on the app first (with `rename_to`/`rename_from` when the work renames it): a pass needs it to pass. \
+If it isn't among your tools or errors before checking anything, say what happened in `qa_check_unavailable` and finish again."
+                        .into());
+                }
                 Some(QaSeen::Passed | QaSeen::Unavailable(_)) => {}
             }
         }
@@ -435,7 +443,12 @@ mod tests {
         assert!(read(&json!({ "verdict": "pass", "findings": "Looks good." }), Reviewer::Security, 0, false, false, None).unwrap_err().contains("`ran`"));
         assert!(read(&json!({ "verdict": "pass", "findings": "ok", "ran": ["clicked"] }), Reviewer::Qa, 1, true, false, None).unwrap_err().contains("criterion"));
         assert!(read(&pass, Reviewer::Qa, 0, true, false, None).unwrap_err().contains("pictures"));
-        assert!(read(&pass, Reviewer::Qa, 2, true, true, None).unwrap_err().contains("qa_check"));
+        assert!(read(&pass, Reviewer::Qa, 2, true, true, None).unwrap_err().contains("qa_check_unavailable"));
+        // The platform's tools down: said so, and the review's own evidence decides — never a hand-back over it.
+        let down = json!({ "verdict": "pass", "findings": "All criteria hold.", "ran": ["booking flow at 390px"], "criteria": ["past dates refused: pass"], "qa_check_unavailable": "equipe-platform isn't running" });
+        let ok = read(&down, Reviewer::Qa, 2, true, true, None).unwrap();
+        assert!(ok.passed && ok.findings.contains("qa_check couldn't run: equipe-platform isn't running"), "{}", ok.findings);
+        assert!(read(&down, Reviewer::Qa, 2, true, true, Some(&QaSeen::Failed(vec!["legal_pages".into()]))).is_err(), "a check that ran and failed still decides");
         assert!(read(&pass, Reviewer::Qa, 2, true, true, Some(&QaSeen::Failed(vec!["legal_pages".into()]))).unwrap_err().contains("legal_pages"));
         let ok = read(&pass, Reviewer::Qa, 2, true, true, Some(&QaSeen::Passed)).unwrap();
         assert!(ok.passed && ok.findings.contains("Ran: booking flow") && ok.findings.contains("Criteria: past dates refused"));
