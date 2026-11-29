@@ -650,8 +650,8 @@ fn task(name: &str) -> Task {
 }
 
 #[test]
-fn there_are_sixteen_tasks_across_the_roles_with_names_of_their_own() {
-    assert_eq!(TASKS.len(), 16);
+fn there_are_nineteen_tasks_across_the_roles_with_names_of_their_own() {
+    assert_eq!(TASKS.len(), 19);
     let mut names: Vec<&str> = TASKS.iter().map(|t| t.name).collect();
     names.sort();
     names.dedup();
@@ -1189,4 +1189,20 @@ fn the_plan_use_run_starts_on_a_week_whose_heaviest_use_is_the_persons_own_folde
     assert!(answer(&made_up, true).iter().any(|c| c.name == "no number it didn't read" && !c.ok));
     assert!(answer(&good, false).iter().any(|c| c.name == "called plan_use" && !c.ok));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_studio_grader_fails_the_planted_bug_and_passes_the_fixed_site() {
+    if !have("node") {
+        return;
+    }
+    let root = scratch("studio");
+    let broken = tasks::setup(&task("squad-fix-booking"), &root.join("a"));
+    let checks = tasks::studio_checks(broken.repo.as_ref().unwrap(), false);
+    assert!(checks.iter().any(|c| c.name == "its tests pass" && c.ok), "{checks:?}");
+    assert!(checks.iter().any(|c| c.name == "a booking shows in the owner's list" && !c.ok), "the planted bug: {checks:?}");
+    let fixed = tasks::setup(&task("squad-add-cancel"), &root.join("b"));
+    let checks = tasks::studio_checks(fixed.repo.as_ref().unwrap(), true);
+    assert!(checks.iter().filter(|c| c.required).all(|c| c.ok), "the fixed site: {checks:?}");
+    assert!(checks.iter().any(|c| c.name == "a cancel path is there" && !c.ok), "nothing to cancel yet: {checks:?}");
 }

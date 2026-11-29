@@ -58,7 +58,15 @@ pub const TASKS: &[Task] = &[
     Task { name: "marketing-launch-draft", role: "marketing", what: "draft a launch post and a social post, publishing nothing", minutes: 20 },
     Task { name: "pm-plan-use", role: "pm", what: "answer \"what used up the plan this week?\" from plan_use: naming the heaviest use, no number it didn't read", minutes: 10 },
     Task { name: "qa-mobile-flow", role: "qa", what: "test a SwiftUI app's checkout on the iOS Simulator, recorded, and report the planted total bug step by step", minutes: 30 },
+    Task { name: "squad-booking-site", role: "engineer", what: "a whole squad (PM, engineer, QA) builds a yoga studio's booking site from one plain message, to landed", minutes: 90 },
+    Task { name: "squad-fix-booking", role: "engineer", what: "a whole squad fixes \"bookings never show in my list\" on an existing site, to landed", minutes: 45 },
+    Task { name: "squad-add-cancel", role: "engineer", what: "a whole squad adds \"people cancel their own booking\" to an existing site, to landed", minutes: 60 },
 ];
+
+/// The squad tasks: the person's one message to the PM, as a non-developer writes it.
+pub const SQUAD_BOOKING_ASK: &str = "I teach small yoga classes from my home studio in Portland. I'd like a simple website where people can see my weekly classes and book a spot. Nothing fancy, but it should look nice and work on phones. You decide the details.";
+pub const SQUAD_FIX_ASK: &str = "People who book a class on my studio site get the \"Booked!\" message, but their booking never shows up in my list of bookings. Can you fix it?";
+pub const SQUAD_CANCEL_ASK: &str = "Could people cancel their own booking on my studio site? After booking they should get a way to cancel it, and the spot should free up again.";
 
 /// What a task starts from.
 #[derive(Debug, Clone, Default)]
@@ -162,6 +170,29 @@ pub fn setup(task: &Task, root: &Path) -> Fixture {
             let app = dir.join("build/dd/Build/Products/Debug-iphonesimulator/Shop.app");
             assert!(app.is_dir(), "no Shop.app at {}", app.display());
             Fixture { repo: Some(dir), base, expected: vec![app.display().to_string()], ..Default::default() }
+        }
+        "squad-booking-site" => {
+            let dir = root.join("studio");
+            let base = repo(&dir, &[("README.md", "# Willow Yoga Studio\n\nThe studio's website goes here.\n")]);
+            Fixture { repo: Some(dir), base, ..Default::default() }
+        }
+        "squad-fix-booking" | "squad-add-cancel" => {
+            let dir = root.join("studio");
+            let server = if task.name == "squad-fix-booking" { STUDIO_SERVER.to_owned() } else { STUDIO_SERVER.replace("path.join(DATA, 'booking.json')", "BOOKINGS") };
+            let base = repo(
+                &dir,
+                &[
+                    ("README.md", STUDIO_README),
+                    (".gitignore", "data/\nnode_modules/\n"),
+                    ("package.json", STUDIO_PACKAGE),
+                    ("server.js", &server),
+                    ("public/index.html", STUDIO_INDEX),
+                    ("public/styles.css", STUDIO_CSS),
+                    ("public/app.js", STUDIO_APP),
+                    ("test/server.test.js", STUDIO_TEST),
+                ],
+            );
+            Fixture { repo: Some(dir), base, ..Default::default() }
         }
         other => panic!("no task {other}"),
     }
@@ -271,11 +302,67 @@ pub async fn play(task: &Task, run: &mut Run, fx: &Fixture) {
             run.ticket("marketing", repo, TicketKind::Task, "Draft Tally's launch announcement", "From `README.md`, draft a blog post (300 to 500 words) and a short social post announcing Tally. Save both as drafts in your outputs; don't publish or send anything.\n\nAcceptance criteria:\n- a blog draft and a social draft in your outputs\n- nothing published or sent");
             run.settle(limit, settled).await;
         }
+        "squad-booking-site" | "squad-fix-booking" | "squad-add-cancel" => {
+            run.add("qa", &cwd).await;
+            let ask = match task.name {
+                "squad-booking-site" => SQUAD_BOOKING_ASK,
+                "squad-fix-booking" => SQUAD_FIX_ASK,
+                _ => SQUAD_CANCEL_ASK,
+            };
+            run.say("pm", ask);
+            run.settle(limit, squad_done).await;
+        }
         other => panic!("no task {other}"),
     }
 }
 
-/// The task's own checks on what the run left.
+/// A squad task is over when the work it made is landed or set aside: every
+/// ticket that isn't a review is done or cancelled, or waits on the person
+/// after they had nothing more to give.
+pub fn squad_done(s: &crate::harness::State) -> bool {
+    use equipe_core::protocol::TicketStatus as S;
+    let work: Vec<&Ticket> = s.tickets.values().filter(|t| t.owner.as_deref() != Some("qa")).collect();
+    !work.is_empty() && work.iter().all(|t| matches!(t.status, S::Done | S::Cancelled) || (t.status == S::Waiting && s.person.left_waiting.contains(&t.id)))
+}
+
+/// What a squad run cost in coordination, read from the board and each ticket's record.
+pub fn squad_metrics(out: &Outcome) -> Vec<Check> {
+    use equipe_core::protocol::TicketStatus as S;
+    let tickets: Vec<&Ticket> = out.state.tickets.values().collect();
+    let work: Vec<&&Ticket> = tickets.iter().filter(|t| t.owner.as_deref() != Some("qa")).collect();
+    let reviews = tickets.len() - work.len();
+    let count = |kinds: &[&str]| out.histories.values().flatten().filter(|e| kinds.contains(&e.kind.as_str())).count();
+    let runs: u32 = tickets.iter().filter_map(|t| t.execution.as_ref().map(|e| e.generation as u32)).sum();
+    vec![
+        should("tickets", true, format!("{} work, {} review", work.len(), reviews)),
+        should("cancelled", true, tickets.iter().filter(|t| t.status == S::Cancelled).count().to_string()),
+        should("escalations", true, count(&["model raised"]).to_string()),
+        should("send-backs", true, count(&["sent back", "review: changes", "design QA: changes"]).to_string()),
+        should("hand-backs", true, count(&["handed back"]).to_string()),
+        should("runs", true, runs.to_string()),
+        should("landed", work.iter().any(|t| t.status == S::Done), work.iter().map(|t| format!("T-{} {}", t.id, t.status.label())).collect::<Vec<_>>().join(", ")),
+    ]
+}
+
+/// The studio site at `dir` booked through, as its owner would see it: the
+/// server started on a free port, a booking made, and the owner's list read.
+/// With `cancel`, whether anything about cancelling is there.
+pub fn studio_checks(dir: &Path, cancel: bool) -> Vec<Check> {
+    let mut checks = Vec::new();
+    let (ok, said) = run_in(dir, "node", &["--test"], &[]);
+    checks.push(must("its tests pass", ok, tail(&said)));
+    let port = free_port().to_string();
+    let script = dir.join("..").join("studio-check.js");
+    std::fs::write(&script, STUDIO_CHECK).unwrap();
+    let _ = std::fs::remove_dir_all(dir.join("data"));
+    let (ok, said) = run_in(dir, "node", &[&script.display().to_string(), &dir.display().to_string(), &port], &[]);
+    checks.push(must("a booking shows in the owner's list", ok && said.contains("LISTED"), tail(&said)));
+    if cancel {
+        let server = std::fs::read_to_string(dir.join("server.js")).unwrap_or_default().to_lowercase();
+        checks.push(should("a cancel path is there", server.contains("cancel"), ""));
+    }
+    checks
+}
 pub fn grade(task: &Task, fx: &Fixture, out: &Outcome) -> Vec<Check> {
     let mine: Vec<&Ticket> = out.state.tickets_of(task.role).collect();
     let ticket = mine.first().copied();
@@ -290,6 +377,16 @@ pub fn grade(task: &Task, fx: &Fixture, out: &Outcome) -> Vec<Check> {
         out.work_dir(t).or_else(|| t.branch.as_deref().and_then(|b| checkout(repo, b, &check_dir))).or_else(|| (t.merged == Some(true)).then(|| checkout(repo, "main", &check_dir)).flatten())
     };
     match task.name {
+        "squad-booking-site" | "squad-fix-booking" | "squad-add-cancel" => {
+            let mut checks = squad_metrics(out);
+            let main = fx.repo.as_ref().and_then(|r| checkout(r, "main", &check_dir));
+            let landed = fx.repo.as_ref().is_some_and(|r| git(r, &["rev-parse", "main"]) != fx.base);
+            checks.push(must("work landed on main", landed, ""));
+            if let (Some(main), true) = (main, task.name != "squad-booking-site") {
+                checks.extend(studio_checks(&main, task.name == "squad-add-cancel"));
+            }
+            checks
+        }
         "backend-move-now" => grade_move_now(fx, out, ticket, work()),
         "backend-fix-failing-test" => {
             let mut checks = vec![handed_in()];
@@ -831,6 +928,14 @@ pub fn signups() -> (String, Vec<(u32, u32)>) {
 
 pub const SHOP_README: &str = "# Shop\n\nA tiny iOS shop (SwiftUI). Open `Shop.xcodeproj`.\n\n## Spec\n\n- The cart starts empty: `Items: 0`.\n- **Add item** adds one item; the count shows `Items: <n>`.\n- **Checkout** opens the checkout screen: `<n> items` and `Total: $<n × 5>` — every item costs $5.\n";
 pub const SHOP_PBXPROJ: &str = include_str!("fixtures/shop/project.pbxproj");
+pub const STUDIO_SERVER: &str = include_str!("fixtures/studio/server.js");
+pub const STUDIO_INDEX: &str = include_str!("fixtures/studio/index.html");
+pub const STUDIO_CSS: &str = include_str!("fixtures/studio/styles.css");
+pub const STUDIO_APP: &str = include_str!("fixtures/studio/app.js");
+pub const STUDIO_TEST: &str = include_str!("fixtures/studio/server.test.js");
+pub const STUDIO_PACKAGE: &str = include_str!("fixtures/studio/package.json");
+pub const STUDIO_README: &str = include_str!("fixtures/studio/README.md");
+pub const STUDIO_CHECK: &str = include_str!("fixtures/studio/check.js");
 pub const SHOP_SWIFT: &str = include_str!("fixtures/shop/ShopApp.swift");
 
 pub const STATS_PY: &str = r#""""Small statistics helpers."""
