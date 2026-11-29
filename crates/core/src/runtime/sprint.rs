@@ -123,8 +123,10 @@ impl Runtime {
     /// Each minute, for every squad: its loop looked at.
     /// Whether the person has come back: two requests or more of their own. Before that the team starts no work
     /// of its own (no sprint, no retro): the first version is theirs to try.
+    /// Only on a hosted team, where the person is a customer on their first-version credit: a squad on someone's own
+    /// machine plans as its owner set it up.
     pub(super) fn person_engaged(&self, squad: &str) -> bool {
-        self.journals.get(squad).is_some_and(|j| j.requests().made() >= ENGAGED_REQUESTS)
+        !crate::autonomy::sandbox_machine() || self.journals.get(squad).is_some_and(|j| j.requests().made() >= ENGAGED_REQUESTS)
     }
 
     pub(super) async fn sprint_tick(&mut self) {
