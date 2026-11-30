@@ -867,6 +867,7 @@ pub fn start(config: Config) -> (Handle, UnboundedReceiver<Event>) {
         system_said: Vec::new(),
         operator_said: HashMap::new(),
         pm_woken: HashSet::new(),
+        charter_prints: std::sync::Mutex::new(HashMap::new()),
         unseen_told: HashMap::new(),
         pm_batch: None,
         qa_heads: HashMap::new(),
@@ -1596,6 +1597,9 @@ enum WorkEnd {
     HandedBack,
 }
 
+/// A charter as a turn sent it: the engine conversation it went on in, a fingerprint of its text, its length.
+type CharterPrint = (Option<String>, u64, usize);
+
 struct Runtime {
     config: Config,
     /// The waste stops and the squad's self-watch (`guards`).
@@ -1642,6 +1646,8 @@ struct Runtime {
     /// PMs equipe itself woke (a notice, a hand-in, a routine) whose turn hasn't started yet:
     /// that turn is a `pm_wake` in the spend ledger, not the person's conversation.
     pm_woken: HashSet<SessionId>,
+    /// Each member's charter as its last turn sent it ([`Self::note_charter`]).
+    charter_prints: std::sync::Mutex<HashMap<SessionId, CharterPrint>>,
     /// The pictures each conversation was last told the person can't see
     /// (`check_pictures`): the same ones again aren't told twice in a row.
     unseen_told: HashMap<SessionId, Vec<String>>,
@@ -6100,7 +6106,7 @@ runbooks and reports live there, and work across the projects or on running them
     /// each said whole the first time in its conversation, then only as it
     /// changes ([`turn_context`]) — decided once it is known whether this
     /// turn goes on in the same conversation or a fresh one.
-    fn start_turn_with(&mut self, id: SessionId, parts: Vec<turn_context::Part>, body: String) {
+    fn start_turn_with(&mut self, id: SessionId, mut parts: Vec<turn_context::Part>, body: String) {
         // A run whose workspace is still being made takes no turn yet: what
         // comes for it waits, as a memo does, for its first turn's end.
         if let Some(session) = self.sessions.get_mut(&id)
@@ -6139,6 +6145,14 @@ runbooks and reports live there, and work across the projects or on running them
             Some(handoff) => Some(handoff),
             None => self.rotate_context(id, &body),
         };
+        // The machine's own credentials, by name: a block of the briefing, said once per conversation and then only
+        // as it changes — never in the charter. They are probed in the background, so the first turn after a daemon
+        // start often has none yet, and Claude Code keeps the system prompt a conversation began with: in the
+        // charter, a conversation begun before the probe answered never heard of them (a hosted team's PM,
+        // 2026-11-21..30, had the line on some turns and not on others).
+        if let Some(part) = self.machine_part(id) {
+            parts.push(part);
+        }
         // The blocks in front, as this conversation has been told them so far.
         let (prompt, mut context_parts) = if parts.is_empty() { (body.clone(), Vec::new()) } else { self.compose_turn(id, &parts, &body) };
         if !context_parts.is_empty() {
@@ -6243,8 +6257,6 @@ runbooks and reports live there, and work across the projects or on running them
             Some(sq) if board_tools && !lite => self.mcp_for_member(sq, id),
             _ => Default::default(),
         };
-        // The machine's own command-line credentials, by name: so a member picks one that works first.
-        let machine = if board_tools && !lite { self.machine_briefing() } else { None };
         let Some(session) = self.sessions.get(&id) else {
             return;
         };
@@ -6401,10 +6413,6 @@ runbooks and reports live there, and work across the projects or on running them
             Some(note) => format!("{text}\n\n{note}"),
             None => text,
         });
-        let charter = charter.map(|text| match &machine {
-            Some(note) => format!("{text}\n\n{note}"),
-            None => text,
-        });
         // The PM's design-library search, to show references with: what it is for.
         let member_role = session.member.as_ref().map(|m| m.role.clone()).unwrap_or_default();
         let charter = charter.map(|text| match crate::squad_mcp::reference_note(&outside.iter().map(|(server, _)| server).collect::<Vec<_>>(), &member_role) {
@@ -6413,7 +6421,7 @@ runbooks and reports live there, and work across the projects or on running them
         });
         // What a PM's turn carries, block by block, kept for `equipe usage --pm-context`.
         if !context_parts.is_empty() {
-            self.keep_turn_context(id, &context_parts, charter.as_deref(), memory.as_deref(), machine.as_deref());
+            self.keep_turn_context(id, &context_parts, charter.as_deref(), memory.as_deref());
         }
         watchdog::mark("turn start: engine");
         let (cwd, access, resume, history, ticket, add_dirs) = match &session.work {
@@ -6453,6 +6461,7 @@ runbooks and reports live there, and work across the projects or on running them
                 (session.cwd.clone(), access, session.claude_session.clone(), session.history.clone(), None, read)
             }
         };
+        self.note_charter(id, resume.as_deref(), charter.as_deref());
         // A member in Auto that may write is fenced in by the operating system; what it
         // can't do inside the fence, and anything Ask needs, goes to the person.
         let member_rules = session.member.is_some();

@@ -1078,6 +1078,37 @@ async fn a_members_skills_load_as_a_plugin_and_its_charter_keeps_only_their_inde
 }
 
 #[tokio::test]
+async fn the_machines_credentials_are_told_in_the_briefing_once_and_the_charter_stays_the_same() {
+    // The machine's credentials are probed in the background and often not known yet at a wake's first turn, and
+    // Claude Code keeps the system prompt a conversation began with: in the charter, a conversation begun before the
+    // probe answered never heard of them. They are a block in front of the message instead, the charter unchanged.
+    let (claude, recorded) = recording_claude(&answering("ok"));
+    let cwd = scratch("cwd");
+    let home = squad_home(&[&cwd]);
+    std::fs::create_dir_all(home.join("person/.aws")).unwrap();
+    std::fs::write(home.join("person/.aws/config"), "[profile example-read]\ncredential_process = /usr/local/bin/fake-helper --role read\n").unwrap();
+    let (handle, mut events) = runtime::start(with_tools(&claude, &home));
+    add(&handle, &mut events, 1, member(&cwd, "pm")).await;
+    handle.send(Command::Submit { session: 1, text: "plan the site".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::TurnEnded { .. })).await;
+    let first = calls(&recorded).remove(0);
+    let charter = arg(&first, "--append-system-prompt").unwrap().to_owned();
+    assert!(!charter.contains("Credentials already on this machine"), "{charter}");
+    let prompt = arg(&first, "-p").unwrap();
+    assert!(prompt.contains("[equipe: Credentials already on this machine (names only, checked by equipe): AWS: example-read (read, non-interactive)"), "{prompt}");
+    assert!(!prompt.contains("fake-helper"), "a profile's command is never repeated: {prompt}");
+
+    // The same conversation goes on: the same charter, and the credentials as told.
+    handle.send(Command::Submit { session: 1, text: "and the app?".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::TurnEnded { .. })).await;
+    let again = calls(&recorded).pop().unwrap();
+    assert_eq!(arg(&again, "--resume"), Some("sess-1"));
+    assert_eq!(arg(&again, "--append-system-prompt"), Some(charter.as_str()), "the same system prompt, turn after turn");
+    assert!(!arg(&again, "-p").unwrap().contains("Credentials already"), "{again:?}");
+    handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn members_are_named_by_role_and_told_who_else_is_on_the_team() {
     let (claude, recorded) = recording_claude(&answering("ok"));
     let cwd = scratch("cwd");
