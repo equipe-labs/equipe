@@ -872,7 +872,7 @@ It waits on the board as a proposal until the PM or the person accepts it."
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "to": { "type": "string", "description": "Who takes it: a role (engineer) or a member's name." },
+                    "to": { "type": "string", "description": "Who takes it: a role (frontend) or a member's name." },
                     "note": { "type": "string", "description": "What they need to know to carry on: what is done, where (the prototype's path), what is next — in the person's language." },
                     "done": { "type": "array", "items": { "type": "integer" }, "description": "The checklist items you finished, by number from 1: [1, 2]." },
                     "back": { "type": "boolean", "description": "They do one step and give it back to you (a helper)." },

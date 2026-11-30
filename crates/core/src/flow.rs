@@ -482,7 +482,7 @@ pub fn next_holder(flow: &TicketFlow, holder: &str) -> Option<String> {
 /// Why `to` can't take the baton from `holder` on `ticket`, if it can't.
 pub fn baton_refusal(ticket: &Ticket, holder: &str, to: &str) -> Option<String> {
     if to.trim().is_empty() {
-        return Some("Say who takes it: `to`, a role (engineer) or a member's name.".into());
+        return Some("Say who takes it: `to`, a role (frontend) or a member's name.".into());
     }
     if to == holder {
         return Some(format!("You hold T-{} already.", ticket.id));

@@ -29,7 +29,7 @@ pick up `unblocks` first.",
             "type": "object",
             "properties": {
                 "change": { "type": "string", "enum": ["add", "remove"] },
-                "role": { "type": "string", "description": "The role to add (designer, engineer, mobile, qa, data, \
+                "role": { "type": "string", "description": "The role to add (designer, frontend, backend, mobile, qa, data, \
 or `custom` with `name`), or the role of the member to let go." },
                 "count": { "type": "integer", "minimum": 1, "maximum": MOST_ADDED, "description": "How many to add; 1 when left out." },
                 "name": { "type": "string", "description": "remove: the member to let go (`mobile-2`), needed when several hold the \
