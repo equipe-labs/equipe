@@ -140,6 +140,7 @@ pub mod telemetry;
 pub mod tiers;
 pub mod tool_cap;
 pub mod obsolete;
+pub mod standing_rules;
 pub mod vault;
 pub mod visuals;
 pub mod wake_gate;

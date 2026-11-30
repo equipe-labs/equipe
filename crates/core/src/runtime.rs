@@ -6153,6 +6153,12 @@ runbooks and reports live there, and work across the projects or on running them
         if let Some(part) = self.machine_part(id) {
             parts.push(part);
         }
+        // The rules that hold now, for a PM at its desk: its conversation keeps the charter it began with, so a
+        // rule a release added reaches it here too (`standing_rules`). Said once per conversation, then only as they change.
+        if let Some(squad) = self.sessions.get(&id).filter(|s| s.is_pm() && s.work.is_none()).and_then(|s| s.squad.clone()) {
+            let hands_off = self.autonomy_mode(&squad) == equipe_protocol::autonomy::Autonomy::Full;
+            parts.push(turn_context::Part::told(crate::standing_rules::KEY, Some(crate::standing_rules::block(hands_off))));
+        }
         // The blocks in front, as this conversation has been told them so far.
         let (prompt, mut context_parts) = if parts.is_empty() { (body.clone(), Vec::new()) } else { self.compose_turn(id, &parts, &body) };
         if !context_parts.is_empty() {

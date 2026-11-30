@@ -1105,6 +1105,9 @@ async fn the_machines_credentials_are_told_in_the_briefing_once_and_the_charter_
     assert_eq!(arg(&again, "--resume"), Some("sess-1"));
     assert_eq!(arg(&again, "--append-system-prompt"), Some(charter.as_str()), "the same system prompt, turn after turn");
     assert!(!arg(&again, "-p").unwrap().contains("Credentials already"), "{again:?}");
+    // The rules in force: told whole in the conversation's first turn, after the charter it keeps, then not again.
+    assert!(prompt.contains("[equipe: Rules in force now (rules v") && prompt.contains("[equipe operator]"), "{prompt}");
+    assert!(!arg(&again, "-p").unwrap().contains("Rules in force now"), "{again:?}");
     handle.shutdown().await;
 }
 
