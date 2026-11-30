@@ -752,6 +752,12 @@ pub fn landing(self_land: bool, pm_accepts: bool, ticket: &Ticket, changed: &[St
 /// changed, by path: one that only adds lands like code
 /// ([`crate::person_gate::weigh_change`]).
 pub fn landing_with(self_land: bool, pm_accepts: bool, ticket: &Ticket, changed: &[String], sql: &std::collections::BTreeMap<String, String>, pms_own: bool) -> Landing {
+    landing_for(self_land, pm_accepts, ticket, changed, sql, pms_own, false)
+}
+
+/// [`landing_with`], where `hands_off` says the squad runs on its own for a
+/// non-developer ([`crate::person_gate::weigh_change_for`]).
+pub fn landing_for(self_land: bool, pm_accepts: bool, ticket: &Ticket, changed: &[String], sql: &std::collections::BTreeMap<String, String>, pms_own: bool, hands_off: bool) -> Landing {
     if !pm_accepts {
         return Landing::Pm(Held::PersonAccepts);
     }
@@ -764,7 +770,7 @@ pub fn landing_with(self_land: bool, pm_accepts: bool, ticket: &Ticket, changed:
     if !self_land {
         return Landing::Pm(Held::Off);
     }
-    match crate::person_gate::weigh_change(ticket, changed, sql) {
+    match crate::person_gate::weigh_change_for(ticket, changed, sql, hands_off) {
         Some(why) => Landing::Pm(Held::Gated(why)),
         None => Landing::Member,
     }
@@ -1052,6 +1058,11 @@ mod tests {
         assert_eq!(landing(true, true, &deploy, &[], false), Landing::Pm(Held::Gated(crate::person_gate::Why::Irreversible)));
         let many: Vec<String> = (0..13).map(|i| format!("src/screens/s{i}.tsx")).collect();
         assert_eq!(landing(true, true, &t, &many, false), Landing::Pm(Held::Gated(crate::person_gate::Why::Visible)));
+        // On a squad that runs on its own for a non-developer, a deploy or a big visible change lands by its member and goes live.
+        let none = std::collections::BTreeMap::new();
+        assert_eq!(landing_for(true, true, &t, &many, &none, false, true), Landing::Member);
+        assert_eq!(landing_for(true, true, &deploy, &[], &none, false, true), Landing::Member);
+        assert_eq!(landing_for(true, true, &t, &["src/auth/session.ts".into()], &none, false, true), Landing::Pm(Held::Gated(crate::person_gate::Why::Security)));
         let said = digest(&[(4, "Tidy the toolbar".into(), "frontend".into(), "The toolbar fits on phones.".into())]);
         assert!(said.contains("T-4 Tidy the toolbar — frontend: The toolbar fits on phones.") && said.contains(REVERT_LANDED));
     }

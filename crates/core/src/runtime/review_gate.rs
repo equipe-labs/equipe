@@ -34,6 +34,7 @@ impl Runtime {
     /// `ticket` is ready to land: held while its independent reviews run,
     /// or started now when it needs them. `true` while it is held.
     pub(super) fn hold_for_review(&mut self, squad: &str, ticket: TicketId) -> bool {
+        self.settle_dropped_reviews(squad, ticket);
         let Some(found) = self.find_ticket(squad, ticket) else { return false };
         let Some(journal) = self.journal(squad) else { return false };
         let rows = journal.independent_reviews(ticket);
@@ -67,6 +68,43 @@ impl Runtime {
             return false;
         }
         self.start_reviews(squad, &found, &who, round + 1)
+    }
+
+    /// `ticket`'s reviews whose own ticket is closed, or gone, with no verdict
+    /// — the PM cancelled one with `update_ticket` — are settled as
+    /// cancelled: a review nobody runs never holds its change. Before this,
+    /// a hosted team's change (2026-11-30) stayed "in review" for hours after the PM
+    /// cancelled its QA run: the PM was never woken for it and `accept_work`
+    /// kept answering that its review was still running.
+    fn settle_dropped_reviews(&mut self, squad: &str, ticket: TicketId) {
+        let Some(journal) = self.journal(squad) else { return };
+        for row in journal.independent_reviews(ticket).into_iter().filter(|r| r.verdict.is_none()) {
+            let gone = journal.ticket(row.review).ok().flatten().is_none_or(|t| t.status.is_closed());
+            if gone {
+                let _ = journal.set_independent_verdict(row.review, "cancelled", "", "equipe");
+                crate::daemon_log!("equipe: {squad}: T-{ticket}'s {} (T-{}) closed without a verdict: it no longer holds it", row.reviewer, row.review);
+            }
+        }
+    }
+
+    /// Review ticket `review` closed by the PM rather than by a verdict
+    /// (`update_ticket` with status cancelled): settled as cancelled, and the
+    /// change it checked goes on as on a verdict — landed by its member, or
+    /// handed to the PM — when nothing else holds it.
+    pub(super) fn review_dropped(&mut self, squad: &str, review: TicketId) {
+        let Some(row) = self.journal(squad).and_then(|j| j.independent_review(review)) else { return };
+        if let Some(journal) = self.journal(squad) {
+            let _ = journal.set_independent_verdict(review, "cancelled", "", "pm");
+        }
+        let ready = self.find_ticket(squad, row.ticket).is_some_and(|t| t.status == TicketStatus::Review && t.ready_for_review());
+        if ready && self.journal(squad).is_some_and(|j| j.pm_accepts()) {
+            let prompt = format!(
+                "[equipe: T-{} is handed in and ready for you (its {} was cancelled). Check it and accept it with `accept_work`, send it back with `comment` and `review: changes`, or — if it needs the person — put it to them with `propose_accept`.]",
+                row.ticket,
+                Reviewer::parse(&row.reviewer).map_or("review", Reviewer::what)
+            );
+            self.work_ready(squad, row.ticket, prompt);
+        }
     }
 
     /// Review tickets for `who`, round `round`, on `builder`: `true` when any was made.
@@ -318,6 +356,9 @@ impl Runtime {
     /// Why `tickets` can't be accepted yet: a review still running, or a last
     /// `qa_check` that failed. `None`: nothing holds them.
     pub(super) fn not_yet_acceptable(&mut self, squad: &str, tickets: &[TicketId]) -> Option<String> {
+        for &t in tickets {
+            self.settle_dropped_reviews(squad, t);
+        }
         let journal = self.journal(squad)?;
         let mut why = Vec::new();
         for &t in tickets {

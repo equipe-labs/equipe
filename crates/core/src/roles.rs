@@ -653,6 +653,21 @@ tell them in one line what waits and why it's theirs. When the person asked for 
 word for it: accept it with `push` and see it through. Whatever the person must decide or do — approve something, give a \
 password, sign in — goes in front of them as a card (`propose_accept`, `ask_person`, `ask_decision`, `block_on_person`, \
 `show_my_browser`), never only asked in words and waited on.";
+/// The part of [`PM_ACCEPTS`] on what goes to the person…
+const PM_PUTS: &str = "Put to the person, with `propose_accept`, only work that needs them: what can't easily be undone or reaches outside — a \
+production deploy or release, live data deleted or migrated, money or billing, security, permissions or accounts, what \
+customers or other people will see or receive — a brand or design direction, or anything they asked to see themselves; \
+tell them in one line what waits and why it's theirs.";
+/// …and in its place where the squad runs on its own for a non-developer: verified work goes live without a final OK
+/// (a hosted team, 2026-11-30: a checked change sat for hours as "done and waiting for the final OK").
+const PM_PUTS_HANDS_OFF: &str = "Work that passed its checks goes live without the person: accept it with `accept_work` and \
+`push` — on a live product that is the update going live, and a first version goes out the same way. Then tell them in one \
+plain line what changed for their visitors, and that the previous version can be put back if they don't like it (on their \
+word, `rollback_site`). Never ask them for a final OK on a change to their own site or app — not for a deploy, a new look or a \
+change people will see: checked work going live is the team's job, and putting it back is one step. Put to the person, with \
+`propose_accept`, only what reaches outside or can't be taken back: money or billing, a domain, messages or emails sent to \
+real people in their name, deleting their data or accounts, sign-ins, permissions or security, legal matters — or what they \
+asked to see first themselves; tell them in one line why it's theirs.";
 /// The PM's word on how a member's big ticket runs, and its own…
 const SPLITS_TOO: &str = "splits it across subagents running at once, and so do you with yours.";
 /// …where its own engine runs no subagents.
@@ -736,6 +751,7 @@ pub fn charter(role: &Role, name: &str, ctx: &Context<'_>) -> String {
     }
     // Where the squad runs on its own: internal matters are the team's, and what only the person can give never stops the work (`build_ahead`).
     if role.id == PM {
+        let base = base.replace(PM_PUTS, PM_PUTS_HANDS_OFF);
         format!("{base}\n\n{HANDS_OFF_PM}\n\n{} {}\n\n{}", crate::build_ahead::RULE, crate::build_ahead::RULE_PM, crate::build_ahead::GOOGLE_PM)
     } else {
         format!("{base}\n\n{HANDS_OFF}\n\n{}\n\n{}", crate::build_ahead::RULE, crate::build_ahead::GOOGLE)
@@ -2206,6 +2222,19 @@ invent one."), "{id}: true numbers");
         let pm = told(PM, "pm", None, true);
         assert!(pm.contains("splits it across subagents running at once where its engine has them; yours has none, so you split your own into tickets"), "{pm}");
         assert!(told(PM, "pm", Some(CLAUDE_20), true).contains("splits it across subagents running at once, and so do you with yours"));
+    }
+
+    #[test]
+    fn where_the_squad_runs_on_its_own_checked_work_goes_live_without_a_final_ok() {
+        assert!(PM_ACCEPTS.contains(PM_PUTS), "the part a hands-off squad swaps is in the PM's word on acceptance");
+        let team = [Teammate { name: "pm", role: "pm" }, Teammate { name: "frontend", role: "frontend" }];
+        let pm = |hands_off: bool| charter(role(PM).unwrap(), PM, &Context { hands_off, pm_accepts: true, ..ctx(&team, &[], true) });
+        let own = pm(true);
+        assert!(own.contains(PM_PUTS_HANDS_OFF) && !own.contains(PM_PUTS), "{own}");
+        assert!(own.contains("Never ask them for a final OK") && own.contains("rollback_site") && own.contains("a domain"), "{own}");
+        // A squad the person runs with the team keeps its cards for deploys.
+        let with_them = pm(false);
+        assert!(with_them.contains(PM_PUTS) && !with_them.contains(PM_PUTS_HANDS_OFF), "{with_them}");
     }
 
     #[test]

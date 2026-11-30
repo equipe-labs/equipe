@@ -153,7 +153,15 @@ pub fn context(stops: &[Stop]) -> Option<String> {
         .iter()
         .map(|s| {
             if s.all {
-                return format!("- S-{} “{}” (since {}): ALL work is paused — start nothing, land nothing, deploy nothing until the person says go; work for what they ask after it goes on", s.id, s.words, since(s));
+                // What it keeps going is said with it: read without it, members held back the very work it kept
+                // (a hosted team, 2026-11-30: the kept T-122 waited as "paused" and a speed fix was handed back).
+                let kept = if s.keep.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — except T-{}, which go on as usual: started, landed and put live", s.keep.iter().map(u32::to_string).collect::<Vec<_>>().join(", T-"))
+                };
+                let e = if s.keep.is_empty() { "" } else { " else" };
+                return format!("- S-{} “{}” (since {}): ALL work is paused{kept} — start nothing{e}, land nothing{e}, deploy nothing{e} until the person says go; work for what they ask after it goes on", s.id, s.words, since(s));
             }
             let mut what = Vec::new();
             if !s.terms.is_empty() {
@@ -397,7 +405,11 @@ mod tests {
         assert_eq!(super::pause(&stops).map(|s| s.since), Some(1_000));
         assert!(stopping(&stops, "Main is red: Lighthouse 91", "", &[], None).is_none());
         assert!(stopping(&stops, "Component gallery spacing", "", &[], None).is_some());
-        assert!(context(&[pause]).unwrap().contains("ALL work is paused"));
+        assert!(context(std::slice::from_ref(&pause)).unwrap().contains("ALL work is paused — start nothing,"));
+        // What a pause keeps going is named with it, so no member holds it back.
+        let keeping = Stop { keep: vec![116, 122], ..pause };
+        let said = context(&[keeping]).unwrap();
+        assert!(said.contains("except T-116, T-122, which go on as usual") && said.contains("start nothing else"), "{said}");
     }
 
     #[test]

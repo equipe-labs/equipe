@@ -47,12 +47,14 @@ impl Runtime {
                 _ => false,
             }
         };
+        // Where the squad runs on its own for a non-developer, checked work going live is the team's: no final OK.
+        let hands_off = self.autonomy_mode(squad) == crate::protocol::autonomy::Autonomy::Full;
         let weighed: Vec<(&Ticket, Option<Why>)> = board
             .iter()
             .map(|t| {
                 let skip_data = additive(t);
-                let kept = |w: &Why| !(skip_data && *w == Why::Data);
-                let why = rules::weigh(t, &[]).filter(kept).or(said.filter(kept));
+                let kept = |w: &Why| !(skip_data && *w == Why::Data) && (!hands_off || rules::asks_hands_off(*w, t.kind));
+                let why = rules::weigh_change_for(t, &[], &std::collections::BTreeMap::new(), hands_off).filter(kept).or(said.filter(kept));
                 (t, why)
             })
             .collect();
@@ -66,6 +68,15 @@ impl Runtime {
         let weighed: Vec<(&Ticket, Option<Why>)> = weighed.into_iter().map(|(t, why)| (t, why.filter(|w| !w.pm_may(&policy)))).collect();
         if pm_decides && weighed.iter().all(|(_, why)| why.is_none()) {
             let list = board.iter().map(|t| format!("T-{} {}", t.id, rules::named(t))).collect::<Vec<_>>().join("; ");
+            if hands_off {
+                return Ok(Gate::Pm(format!(
+                    "No card: none of this needs the person — {list}. On this squad checked work goes live without a final OK: \
+accept it now with accept_work and `push` (or send it back with comment, review: changes if it isn't right), then tell them in \
+one plain line what changed and that the previous version can be put back if they don't like it. Put to them only money, a \
+domain, messages sent to real people in their name, deleting their data, sign-ins, permissions or security, or legal matters — \
+then give `why`."
+                )));
+            }
             return Ok(Gate::Pm(format!(
                 "No card: none of this needs the person — {list}. It is small and low-risk, so it is yours to decide: accept it \
 with accept_work (or send it back with comment, review: changes). It goes into their daily digest under Your requests. Put to \

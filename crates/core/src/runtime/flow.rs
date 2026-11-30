@@ -360,7 +360,8 @@ the person follows the work by it."
         let pms_own = crate::accept::own_code(found, &pm_name).is_some();
         let changed = self.handed_in_files.get(&(squad.to_owned(), found.id)).cloned().unwrap_or_default();
         let sql = self.handed_in_sql.get(&(squad.to_owned(), found.id)).cloned().unwrap_or_default();
-        Some((rules::landing_with(self_land, pm_accepts, found, &changed, &sql, pms_own), pm_accepts, pms_own))
+        let hands_off = self.autonomy_mode(squad) == equipe_protocol::autonomy::Autonomy::Full;
+        Some((rules::landing_for(self_land, pm_accepts, found, &changed, &sql, pms_own, hands_off), pm_accepts, pms_own))
     }
 
     /// Whether `ticket`, handed in, is its member's to land — nothing in it

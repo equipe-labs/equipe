@@ -304,6 +304,9 @@ pub async fn play(task: &Task, run: &mut Run, fx: &Fixture) {
         }
         "squad-booking-site" | "squad-fix-booking" | "squad-add-cancel" => {
             run.add("qa", &cwd).await;
+            // A non-developer's squad runs on its own, as every cloud team does: internal matters are the team's, and
+            // checked work goes live without a final OK.
+            run.send(equipe_core::protocol::Command::SetAutonomyMode { squad: crate::harness::SQUAD.into(), mode: equipe_core::protocol::autonomy::Autonomy::Full });
             let ask = match task.name {
                 "squad-booking-site" => SQUAD_BOOKING_ASK,
                 "squad-fix-booking" => SQUAD_FIX_ASK,

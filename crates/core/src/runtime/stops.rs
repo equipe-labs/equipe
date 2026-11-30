@@ -427,7 +427,9 @@ words that it is ready and waits for their go — never merge or deploy it befor
         let id = self.caller_id(call).ok_or_else(|| format!("{} isn't on the squad {}.", call.member, call.squad))?;
         let member = self.sessions.get(&id).and_then(|s| s.run_of.or(s.lane.as_ref().map(|(of, _)| *of))).unwrap_or(id);
         let now = now_secs();
-        if !self.person_said_to(member).iter().any(|(_, at)| now.saturating_sub(*at) <= crate::requests::ASKED_WITHIN) {
+        // equipe's operators speak for the person here (`runtime::words::OPERATOR_STANDING`): their note to stop or go on counts.
+        let operator = self.operator_said.get(&member).or_else(|| self.operator_said.get(&id)).is_some_and(|at| now.saturating_sub(*at) <= crate::requests::ASKED_WITHIN);
+        if !operator && !self.person_said_to(member).iter().any(|(_, at)| now.saturating_sub(*at) <= crate::requests::ASKED_WITHIN) {
             return Err("Only the person stops a kind of work, in their own words to you. If you think something should stop, ask them.".into());
         }
         let args = &call.arguments;

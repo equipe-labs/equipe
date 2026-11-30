@@ -865,6 +865,7 @@ pub fn start(config: Config) -> (Handle, UnboundedReceiver<Event>) {
         focus: HashMap::new(),
         said_about: None,
         system_said: Vec::new(),
+        operator_said: HashMap::new(),
         pm_woken: HashSet::new(),
         unseen_told: HashMap::new(),
         pm_batch: None,
@@ -1635,6 +1636,9 @@ struct Runtime {
     /// a steer read, memos delivered together) it is recorded as
     /// [`Event::SystemMessage`], not as the person's. See [`split_said`].
     system_said: Vec<String>,
+    /// When each member last got a note from equipe's operators (`[equipe operator]`): for a short while after,
+    /// what it says to stop, pause or go on stands as the person's word would (`stop_work`).
+    operator_said: HashMap<SessionId, u64>,
     /// PMs equipe itself woke (a notice, a hand-in, a routine) whose turn hasn't started yet:
     /// that turn is a `pm_wake` in the spend ledger, not the person's conversation.
     pm_woken: HashSet<SessionId>,
@@ -11939,7 +11943,18 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 let _ = journal.ticket_event(ticket_id, &member, "updated", &args.to_string());
                 self.board_touched(id, ticket_id);
                 let pitched = was_idea && ticket.status == TicketStatus::Proposed;
+                let cancelled = ticket.status == TicketStatus::Cancelled;
                 self.publish(Event::TicketChanged { squad: squad.clone(), ticket });
+                // Cancelled here as by the person's hand: a review or design QA it was stops holding its change
+                // (and the change goes on), and a change's own open reviews close with it.
+                if cancelled {
+                    if self.journal(&squad).is_some_and(|j| j.independent_review(ticket_id).is_some()) {
+                        self.review_dropped(&squad, ticket_id);
+                    } else {
+                        self.review_closed(&squad, ticket_id);
+                    }
+                    self.design_qa_closed(&squad, ticket_id);
+                }
                 // A new plan: what its member asked the person for under the old one is taken away.
                 let withdrawn = if replanned { self.withdraw_ticket_cards(&squad, ticket_id, withdraw::TicketTurn::Replanned) } else { 0 };
                 let withdrawn = match withdrawn {
