@@ -513,11 +513,13 @@ Undo them, propose that work as a ticket for an engineer (create_ticket), and ha
         if kind != TicketKind::Code || role == DESIGNER {
             return Ok(false);
         }
-        // `"true"`/`"false"` as text means the same.
-        let said = board::arg_bool(args, "changes_screens");
+        // `"true"`/`"false"` as text means the same. Left out, the branch answers when it can: no screen file changed is
+        // false (a hand-in refused only for the missing word was the most common board failure, 2026-11-28..30).
+        let touched = || self.sessions.get(&id).and_then(|s| s.work.as_ref()).and_then(|w| w.sandbox.as_ref()).and_then(|s| s.touched_files().ok());
+        let said = board::arg_bool(args, "changes_screens").or_else(|| touched().filter(|t| !t.is_empty() && !t.iter().any(|f| precheck::ui_file(f))).map(|_| false));
         match said {
             None => {
-                let touched = self.sessions.get(&id).and_then(|s| s.work.as_ref()).and_then(|w| w.sandbox.as_ref()).and_then(|s| s.touched_files().ok()).unwrap_or_default();
+                let touched = touched().unwrap_or_default();
                 let ui: Vec<&String> = touched.iter().filter(|f| precheck::ui_file(f)).collect();
                 let branch = match ui.as_slice() {
                     [] => " Your branch changes no screen file, so it is most likely false.".to_owned(),

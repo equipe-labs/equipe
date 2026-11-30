@@ -274,6 +274,16 @@ async fn a_hand_in_without_changes_screens_shows_the_call_that_goes_through() {
 }
 
 #[tokio::test]
+async fn a_hand_in_whose_branch_changes_no_screen_file_needs_no_changes_screens() {
+    let (handle, _events, _home) = at_work().await;
+    let work = worktree(&handle).await;
+    std::fs::create_dir_all(work.join("server")).unwrap();
+    std::fs::write(work.join("server/limit.js"), "export const LIMIT = 5;\n").unwrap();
+    let said = tool(&handle, "frontend", "submit_for_review", json!({ "summary": "Rate limit on login." })).await;
+    assert!(!said.is_error, "nothing users see, and the branch says so: {said:?}");
+}
+
+#[tokio::test]
 async fn a_screenshot_where_the_browser_saved_it_is_taken_and_one_elsewhere_is_shown_the_copy_and_the_call() {
     let (handle, _events, _home) = at_work().await;
     // The member's browser saves its screenshots in equipe's folder for it, not the worktree.

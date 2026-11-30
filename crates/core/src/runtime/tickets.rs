@@ -28,8 +28,14 @@ struct Edited {
 impl Runtime {
     /// A ticket's owner, as the person names it: a member of the squad, or a
     /// role one of them holds.
+    /// Whether `name` can own a ticket on `squad`: a member's name, or a role
+    /// someone holds — under its old ids too. A squad made after the one-builder
+    /// change has an `engineer`; a ticket for `frontend` or `backend` (a platform
+    /// signal, an older PM's habit, a person's screen) is that engineer's, never
+    /// "No one called frontend on the squad".
     fn known_owner(&self, squad: &str, name: &str) -> bool {
-        self.team(squad).iter().any(|(_, member, role)| member == name || role == name)
+        let wanted = board::role_of(name);
+        self.team(squad).iter().any(|(_, member, role)| member == name || role == name || roles::canonical(role) == wanted)
     }
 
     /// The project the person picked, among the squad's: by path or by name.

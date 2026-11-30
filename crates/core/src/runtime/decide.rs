@@ -67,6 +67,12 @@ impl Runtime {
         // that browser, not the worktree: it is the member's own all the same
         // (and kept past it, `visuals::keep`, as any temp folder's).
         roots.push(browser::squad_output(squad));
+        // The squad's own work places a screen already shows pictures from (`visuals::unseen`): its lanes' temporary
+        // folders (`<home>/tmp/<squad>/t65/shots`) and the worktrees (an earlier ticket's `handin-shots/`). Refusing
+        // these was the most common hand-in failure on hosted teams (2026-11-28..30); the picture is still checked
+        // to be a picture, there. A project's own checkout stays outside: work is shown from where it was made.
+        roots.push(self.config.home.join("tmp").join(squad));
+        roots.push(self.config.home.join("worktrees"));
         (cwd, roots)
     }
 

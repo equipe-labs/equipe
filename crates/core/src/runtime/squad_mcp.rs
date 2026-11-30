@@ -103,6 +103,9 @@ type CardFor = Option<(SessionId, String, Option<TicketId>)>;
 const FRESH_FOR: u64 = 6 * 3600;
 /// …and that it needs a sign-in, which may have happened elsewhere meanwhile.
 const RECHECK_SIGN_IN: u64 = 10 * 60;
+/// …and that a local server failed: looked at again on a member's next turn after this long, so one bad look (its
+/// files mid-update) doesn't stand for days on the screens and in the platform's health checks.
+const RECHECK_LOCAL_FAILING: u64 = 2 * 60;
 
 /// A check's answer, from off the loop.
 #[derive(Debug)]
@@ -632,9 +635,11 @@ impl Runtime {
         for server in &mine {
             let known = known_of(self, server);
             let by = Some((id, member.0.clone(), ticket));
-            // A local server is always given (the member's engine starts it); looked at once, for the screens.
+            // A local server is always given (the member's engine starts it); looked at once, for the screens, and
+            // again while its last look said it failed.
             if server.is_local() {
-                if known.is_none() {
+                let failing_long = known.is_some_and(|(state, at)| state == McpState::Failing && now.saturating_sub(at) > RECHECK_LOCAL_FAILING);
+                if known.is_none() || failing_long {
                     self.check_mcp_servers(squad, Some(&server.name), None);
                 }
                 continue;

@@ -5543,6 +5543,28 @@ fn notice_to(events: &[Event], session: u64) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn a_ticket_for_an_old_engineer_role_goes_to_the_software_engineer() {
+    // A squad made after the one-builder change has an `engineer`; platform signals, older PMs and screens still say
+    // `frontend` or `backend` (children-targeti-b80x, 2026-11-30: "No one called frontend on the squad").
+    let cwd = scratch("cwd");
+    let claude = fake_claude(true, "exec sleep 30");
+    let (handle, mut events) = runtime::start(config(&claude, &squad_home(&[&cwd]), false));
+    add(&handle, &mut events, 1, member(&cwd, "pm")).await;
+    add(&handle, &mut events, 2, member(&cwd, "engineer")).await;
+    let refused = |e: &Event| matches!(e, Event::Error { session: None, .. });
+    handle.send(Command::CreateTicket { squad: "acme".into(), draft: draft("Fix the form", Some("frontend")) });
+    // Made, and taken up by the engineer (in a run of its own).
+    let seen = until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::InProgress) || refused(e)).await;
+    assert!(!seen.iter().any(refused), "{seen:#?}");
+    handle.send(Command::CreateTicket { squad: "acme".into(), draft: draft("Speed up the API", Some("backend")) });
+    let seen = until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 2) || refused(e)).await;
+    assert!(!seen.iter().any(refused), "{seen:#?}");
+    // A role nobody holds is still refused.
+    handle.send(Command::CreateTicket { squad: "acme".into(), draft: draft("Logo", Some("designer")) });
+    assert_eq!(error_text(&until(&mut events, |e| matches!(e, Event::Error { .. })).await), "No one called designer on the squad.");
+}
+
+#[tokio::test]
 async fn the_person_writes_a_ticket_its_owner_takes_it_and_the_pm_hears_with_its_next_message() {
     let cwd = scratch("cwd");
     let (claude, recorded) = recording_claude(&answering("ok"));
@@ -6248,9 +6270,7 @@ async fn screens_in_design_qa(recorded: &Path, handle: &Handle, events: &mut Unb
     let Some(Event::WorkStarted { workspace: Some(ws), .. }) = started.last() else { panic!("{started:#?}") };
     exists(&ws.path.join("shot.png")).await;
 
-    // With a designer on the squad, an engineer says whether users see the change — and shows it.
-    let unsaid = tool(handle, "frontend", "submit_for_review", serde_json::json!({ "summary": "Settings built." })).await;
-    assert!(unsaid.is_error && unsaid.text.contains("changes_screens"), "{unsaid:?}");
+    // With a designer on the squad, an engineer says users see the change — and shows it.
     let unseen = tool(handle, "frontend", "submit_for_review", serde_json::json!({ "summary": "Settings built.", "changes_screens": true })).await;
     assert!(unseen.is_error && unseen.text.contains("screenshot"), "{unseen:?}");
     let unchecked = tool(handle, "frontend", "submit_for_review", serde_json::json!({ "summary": "Settings built.", "changes_screens": true, "images": ["shot.png"] })).await;
@@ -6893,8 +6913,6 @@ async fn without_a_designer_changed_screens_go_straight_to_the_person() {
     let Some(Event::WorkStarted { workspace: Some(ws), .. }) = started.last() else { panic!("{started:#?}") };
     exists(&ws.path.join("shot.png")).await;
     // Nobody to run design QA, but the engineer still proves the complete self-check.
-    let unsaid = tool(&handle, "frontend", "submit_for_review", serde_json::json!({ "summary": "Settings built." })).await;
-    assert!(unsaid.is_error && unsaid.text.contains("changes_screens"), "{unsaid:?}");
     let handed = tool(&handle, "frontend", "submit_for_review", serde_json::json!({
         "summary": "Settings built.",
         "changes_screens": true,

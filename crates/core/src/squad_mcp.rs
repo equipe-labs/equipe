@@ -391,10 +391,32 @@ pub async fn probe(http: &reqwest::Client, server: &McpServer, header: Option<(&
     }
 }
 
+/// How long before a local server that quit without answering is started
+/// once more: its files may have been mid-update (a hosted team's runtime
+/// roll swaps them while the daemon, just restarted on a wake, looks).
+const LOCAL_RETRY_AFTER: Duration = Duration::from_secs(3);
+
 /// Where a local server stands: its command started (in the home folder,
 /// the daemon's environment, input and output piped) and asked to
-/// `initialize`. Any answer is connected; the process is stopped after.
+/// `initialize`. Any answer is connected; the process is stopped after. One
+/// that quit without answering is given a second start a moment later: four
+/// hosted teams showed their platform tools "failing" for days from a single
+/// look taken while a wake updated the files (2026-11-29..30).
 pub async fn probe_local(server: &McpServer) -> (McpState, Option<String>) {
+    let first = probe_local_once(server).await;
+    if !quit_early(&first) {
+        return first;
+    }
+    tokio::time::sleep(LOCAL_RETRY_AFTER).await;
+    probe_local_once(server).await
+}
+
+/// A look that found the process gone before it answered, as against one it refused or never answered.
+fn quit_early(seen: &(McpState, Option<String>)) -> bool {
+    seen.0 == McpState::Failing && matches!(seen.1.as_deref(), Some("it stopped without answering" | "it closed its input" | "its output couldn't be read"))
+}
+
+async fn probe_local_once(server: &McpServer) -> (McpState, Option<String>) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let Some(program) = server.command.first() else {
         return (McpState::Failing, Some("it has no command".to_owned()));
@@ -1066,6 +1088,10 @@ esac"#,
         assert_eq!(state, McpState::Failing);
         assert!(why.unwrap().contains("no config"));
         assert_eq!(probe_local(&at(&quits)).await.0, McpState::Failing);
+        // Quit at the first start, answering at the second (its files were mid-update): connected.
+        let flag = dir.join("started-once");
+        let second = script("second.sh", &format!(r#"if [ -f {f} ]; then read line; echo '{{"jsonrpc":"2.0","id":0,"result":{{}}}}'; cat >/dev/null; else touch {f}; exit 1; fi"#, f = flag.display()));
+        assert_eq!(probe_local(&at(&second)).await, (McpState::Connected, None));
         let (state, why) = probe_local(&at("/no/such/tool")).await;
         assert_eq!((state, why.as_deref()), (McpState::Failing, Some("/no/such/tool isn't on this machine")));
         // Through `probe`, the same look.

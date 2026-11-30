@@ -6559,7 +6559,11 @@ runbooks and reports live there, and work across the projects or on running them
             .as_ref()
             .filter(|w| !w.kind.in_home() && access != claude_code::Access::ReadOnly)
             .and_then(|w| w.sandbox.clone().map(|sb| (sb, w.ticket)));
-        let fenced = member_rules && access == claude_code::Access::EditFiles && mode == Mode::Auto;
+        // A hosted team's machine is the sandbox itself: no fence inside it. Its Linux image has no bubblewrap or socat,
+        // so Claude Code said "Sandbox disabled: bubblewrap (bwrap) not installed, socat not installed" on every turn
+        // there and ran unfenced anyway (equipereul-eopge-mz02, 2026-11-30); what only touches the machine is allowed
+        // by `sandbox_machine_allows`, and the deny rules hold either way.
+        let fenced = member_rules && access == claude_code::Access::EditFiles && mode == Mode::Auto && !crate::autonomy::sandbox_machine();
         // Directories added for reading stay read-only in every mode, and no other
         // squad's home is read at all. Where the guard is asked, it keeps the
         // directories read only — the file tools out, and a command's writes,
