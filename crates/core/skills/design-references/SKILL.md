@@ -9,6 +9,10 @@ Design to the level of the best products, not to the level of the screen you wer
 redesign a screen or component, study how the best products do each thing it shows; hold your work beside them while
 you design and whenever it is judged.
 
+Start from equipe's screen patterns: `ui_search_patterns` for the screen, then `ui_get_pattern` — a checklist,
+reference screens from top apps and a recipe, already researched — and research below only what it lacks. Its pictures
+are for study and stay where the tool saved them, never in the repository.
+
 ## Research before you design
 
 1. List the patterns the screen uses — data table, KPI tile, filter bar, side navigation, chart, empty state, toast,

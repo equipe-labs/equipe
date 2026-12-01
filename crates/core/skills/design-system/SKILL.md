@@ -89,6 +89,9 @@ them, then components'); every language the product speaks set for its script (a
 numbers); and never the stock look of AI-made screens — a cream page with serif headlines and beige, or Inter with an
 indigo gradient — unless the brand is that.
 
+Before you draw directions, look up the product's main screens in equipe's screen patterns (`ui_search_patterns`,
+then `ui_get_pattern`), so each direction is shown on the screens top apps of its kind actually have.
+
 Values the brand already decided go under `## Locked` in `brand.md` (its colours, faces, shape — a near-black page or
 square corners may be the brand, not a cliché): keep them, and `equipe design check` lets them be.
 
