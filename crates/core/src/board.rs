@@ -993,6 +993,7 @@ your browser's screenshots are taken where they land; never a web address.",
                         "description": "Screen-changing code tickets: confirm that the attached screenshots cover every relevant language, supported width, light and dark appearance, and large text by giving all four values: languages, widths, light_dark, large_text."
                     },
                     "waive_findings": { "type": "string", "description": "Only after equipe's precheck sent this hand-in back: why each of its S1/S2 findings isn't a real problem for the person. A designer then judges them before the person reviews." },
+                    "left": { "type": "string", "description": "What the ticket asks for that is not done or doesn't work yet, above all its main action (a form that doesn't save, a step not checked live). Give it whenever something is left; leave it out when all works. Work handed in with something left gets no design review and doesn't land by itself: the PM sees to the fix first." },
                     "changes": CHANGES_SCHEMA.clone(),
                     "unchanged": { "type": "string", "description": "A designer's hand-in that changes a screen, with `changes`: what it leaves as it was — features, content, data, copy unless asked." },
                     "failing_on_main": {

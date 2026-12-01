@@ -802,7 +802,8 @@ screen_checks value; missing: {}. Once your screenshots cover them: {}.",
                 let spec = self.spec_of(c);
                 let follow_up = self.follow_up_of(squad, c.id).is_some_and(|f| f.quiet_qa());
                 let asked = crate::design_qa::person_asked(&c.created_by, c.label);
-                Some(crate::design_qa::route(&crate::design_qa::RouteAsk { report: report.as_ref(), waived: run.waived.is_some(), spec, recheck, tight, follow_up, asked }))
+                let designer_send_backs = self.journal(squad).map_or(0, |j| j.design_qa_designer_send_backs(c.id, PRECHECK_BY));
+                Some(crate::design_qa::route(&crate::design_qa::RouteAsk { report: report.as_ref(), waived: run.waived.is_some(), spec, recheck, tight, follow_up, asked, designer_send_backs }))
             }
             _ => None,
         };
@@ -1319,6 +1320,10 @@ fn route_headline(r: &RouteCall, call: &crate::design_qa::GateCall) -> String {
     let why = call.reasons.join(" ");
     match r.route {
         Route::Refused => format!("**Refused back to the engineer by its self-check, without a designer turn.** {why}"),
+        Route::Batch if r.risks.iter().any(|k| k.needs_designer_now()) => format!(
+            "**On to review without another designer turn: a designer already sent this change back{}; what is left of its design goes into the daily design review as follow-up work.** {why}",
+            if r.risks.contains(&crate::design_qa::Risk::Recheck) { " and saw its new screens then" } else { "" }
+        ),
         Route::Batch => format!("**Low risk: on to review without a designer turn; its screens go into the daily design review.** {why}"),
         Route::PerTicket => {
             let risks: Vec<&str> = r.risks.iter().map(|k| k.said()).collect();

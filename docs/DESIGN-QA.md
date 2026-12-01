@@ -30,6 +30,18 @@ A squad runs design QA in one of two modes (`equipe design qa-config --mode risk
 | **per ticket** | a designer is really needed before it lands: findings the engineer **waived**; **new screens or states** (rendered states the map had no picture of at the base); or a design look **the person asked for** (they filed the ticket themselves, labelled `design` or `check`); or the precheck **couldn't see it** (no report, nothing or half the pictures rendered, it errored, or no precheck could run): a gate that took no picture never passes a change, a follow-up's either. A Vite project whose map names no `precheck.preview` serves itself with its own dev server (`precheck::default_preview`), so fewer changes go unseen. |
 | **batch** | everything else, including the other risks — **6 or more changed screens**; a designer's **spec attached** to a change of more than one screen (its plan is a design file, or its body names a mockup under `design/` or a written spec in a `specs/`, `mockups/`, `screens/` or `redesign/` folder there — not the map, design QA's reports, the checks or the system's own `guidelines.md` / `tokens.json`); a **re-check** after a designer's send-back; 10+ unmapped UI files — which are recorded on the run for the review. On to the person's (or PM's) review now, and into the next daily design review. While audits keep the routing **tightened**, any risk sends the change to a designer now, as before. |
 
+**A designer looks at one change at most twice.** A re-check after a designer's send-back is read by round, so a
+round held on the change itself counts too, and the new screens or off-map files the designer already saw on that
+round don't call a designer again: the fix goes into the daily review. After two designer send-backs of the same
+change (`MAX_DESIGNER_SEND_BACKS`) it gets no designer turn of its own, even tightened, except to judge a waiver; the
+self-check still refuses a new S1/S2, and what is left of its design becomes the daily review's follow-up work while the
+change lands.
+
+**Function before polish.** A hand-in that names what is `left` (`submit_for_review`: above all a main action that
+doesn't work yet) gets no precheck and no design QA, and doesn't land by itself: the PM is told to send it back for
+that alone, or to accept it when the fix can only be checked live. The next hand-in without `left` gets its design QA
+as usual.
+
 In `risk_batch` no design QA ticket is made at hand-in: the change **holds itself** while its screens are prechecked
 (its `design_qa` names its own id, so it isn't ready for review yet), the precheck's result is recorded on the change,
 and only a **per ticket** route makes a design QA ticket — its run and report move to it. A batched change never gets

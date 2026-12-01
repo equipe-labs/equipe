@@ -675,6 +675,29 @@ async fn landing_squad() -> (Handle, UnboundedReceiver<Event>, PathBuf) {
 }
 
 #[tokio::test]
+async fn work_handed_in_with_something_left_never_lands_by_itself_until_it_is_handed_in_whole() {
+    let (handle, mut events, repo) = landing_squad().await;
+    tool(&handle, "pm", "create_ticket", json!({ "title": "Hero", "body": "-", "owner": "frontend" })).await;
+    until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
+    let handed = tool(&handle, "frontend", "submit_for_review", json!({ "summary": "Hero built.", "changes_screens": false, "left": "The sign-up button doesn't save yet." })).await;
+    assert!(!handed.is_error, "{handed:?}");
+    until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::Review)).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(status(&handle, 1).await, TicketStatus::Review, "held for the PM: its main action doesn't work yet");
+    assert!(Process::new("git").arg("-C").arg(&repo).args(["show", "main:HERO.md"]).output().map(|o| !o.status.success()).unwrap_or(true), "not on main");
+    // Sent back for the function, then handed in whole: it lands by its member as any work.
+    let back = tool(&handle, "pm", "comment", json!({ "id": 1, "text": "Make the sign-up button save first.", "review": "changes" })).await;
+    assert!(!back.is_error, "{back:?}");
+    until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::InProgress)).await;
+    run_idle(&handle, 1).await;
+    let whole = tool_on(&handle, "frontend", 1, "submit_for_review", json!({ "summary": "Sign-up saves.", "changes_screens": false })).await;
+    assert!(!whole.is_error, "{whole:?}");
+    until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.merged == Some(true))).await;
+    assert_eq!(status(&handle, 1).await, TicketStatus::Done);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn work_that_needs_no_one_lands_by_its_member_and_what_a_person_must_see_waits_for_the_pm() {
     let (handle, mut events, repo) = landing_squad().await;
     tool(&handle, "pm", "create_ticket", json!({ "title": "Hero", "body": "-", "owner": "frontend" })).await;

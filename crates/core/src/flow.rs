@@ -792,6 +792,20 @@ to add: a follow-up ticket for its member. Nothing to do if they're fine — don
 /// landed like code, and the PM hears so here.
 pub const ADDITIVE_MIGRATION: &str = "with an additive schema migration (new tables, indexes or columns; nothing dropped or rewritten)";
 
+/// What the PM is told of work handed in with something left — above all a
+/// main action that doesn't work yet (`submit_for_review`'s `left`): it
+/// doesn't land by itself and gets no design review; the functional fix comes
+/// first, and polish waits for it. A customer's first version once went five
+/// design rounds of polish while its main form never saved.
+pub fn function_first(ticket: TicketId, left: &str) -> String {
+    format!(
+        " T-{ticket}'s member says this is left: \"{left}\". Function before polish: it gets no design review and doesn't land by itself \
+until that works. Send it back (`comment`, `review: changes`) with only what makes it work and how to check it; when the fix is \
+done and can only be checked live, accept it (`accept_work`, `push`) so it goes live, then have it checked there. Never send it \
+back for polish first."
+    )
+}
+
 /// The board tool the PM reverts work a member landed with.
 pub const REVERT_LANDED: &str = "revert_landed";
 
@@ -851,6 +865,15 @@ pub fn prefer_finishing(ready: usize, capacity: usize, running: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn work_handed_in_with_its_main_action_broken_is_sent_back_for_that_never_for_polish_first() {
+        let said = super::function_first(1, "The booking form doesn't save on the live site yet.");
+        for part in ["T-1", "doesn't save on the live site", "Function before polish", "no design review", "review: changes", "accept_work", "Never send it back for polish first"] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+    }
+
 
     #[test]
     fn checklist_items_are_named_by_number_or_by_their_words_and_a_wrong_one_is_shown_the_call() {

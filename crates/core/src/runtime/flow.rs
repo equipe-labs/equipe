@@ -367,6 +367,9 @@ the person follows the work by it."
     /// Whether `ticket`, handed in, is its member's to land — nothing in it
     /// needs a person — so the PM puts nothing about it to anyone.
     pub(super) fn lands_itself(&mut self, squad: &str, ticket: TicketId) -> bool {
+        if self.handed_in_left.contains_key(&(squad.to_owned(), ticket)) {
+            return false;
+        }
         let Some(found) = self.find_ticket(squad, ticket) else { return false };
         found.status == TicketStatus::Review && found.ready_for_review() && matches!(self.landing_of(squad, &found), Some((rules::Landing::Member, _, _)))
     }
@@ -378,6 +381,18 @@ the person follows the work by it."
         }
         let Some(found) = self.find_ticket(squad, ticket) else { return };
         let Some((landing, pm_accepts, pms_own)) = self.landing_of(squad, &found) else { return };
+        // Handed in with work left (its main action not working yet): function before polish. It doesn't land by
+        // itself and gets no design review; the PM sees to the fix first.
+        if let Some(left) = self.handed_in_left.get(&(squad.to_owned(), ticket)).cloned() {
+            if !pm_accepts || pms_own {
+                return;
+            }
+            let Some(pm) = self.pm_of(squad) else { return };
+            crate::daemon_log!("equipe: {squad}: T-{ticket} handed in with work left: held for the PM, function first");
+            let prompt = format!("{prompt}{}", rules::function_first(ticket, &left));
+            let _ = self.internal.send(Internal::Wake { session: pm, prompt });
+            return;
+        }
         match landing {
             rules::Landing::Member => {
                 crate::daemon_log!("equipe: {squad}: T-{ticket} is ready and needs no person: its member lands it");

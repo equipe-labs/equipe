@@ -6641,6 +6641,94 @@ async fn in_risk_batch_a_definite_failure_is_refused_to_its_engineer_and_a_waive
 }
 
 #[tokio::test]
+async fn a_hand_in_whose_main_action_does_not_work_yet_gets_no_design_qa_and_the_pm_hears_function_first() {
+    use equipe_core::design_qa::{GateMode, Mode};
+    let site = repo();
+    let (claude, recorded) = recording_claude(&screenshot_turn());
+    let home = squad_home(&[&site]);
+    let bin = precheck_stand_in_for(&home, Mode::RiskBatch, GateMode::Shadow, precheck_report(true, serde_json::json!([])));
+    let (handle, mut events) = runtime::start(Config { equipe_binary: Some(bin), ..config(&claude, &home, false) });
+    add(&handle, &mut events, 1, member(&site, "pm")).await;
+    add(&handle, &mut events, 2, member(&site, "frontend")).await;
+    add(&handle, &mut events, 3, member(&site, "designer")).await;
+    tool(&handle, "pm", "create_ticket", serde_json::json!({ "title": "Booking site", "body": "Teams book a keeper; the form saves.", "owner": "frontend" })).await;
+    let started = until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
+    let Some(Event::WorkStarted { workspace: Some(ws), .. }) = started.last() else { panic!("{started:#?}") };
+    exists(&ws.path.join("shot.png")).await;
+    let handed = tool(&handle, "frontend", "submit_for_review", serde_json::json!({
+        "summary": "Site built and live.",
+        "changes_screens": true,
+        "images": ["shot.png"],
+        "screen_checks": ["languages", "widths", "light_dark", "large_text"],
+        "left": "The booking form doesn't save on the live site yet.",
+    })).await;
+    assert!(!handed.is_error && handed.text.contains("no design") && handed.text.contains("the PM decides"), "{handed:?}");
+    // In review, held by nothing: no precheck, no design QA ticket, no designer turn.
+    let seen = until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::Review)).await;
+    let t1 = ticket_changed(&seen).into_iter().rev().find(|t| t.id == 1).unwrap();
+    assert_eq!(t1.design_qa, None, "{t1:#?}");
+    assert!(t1.note.as_deref().is_some_and(|n| n.contains("Left to do: The booking form doesn't save")), "{:?}", t1.note);
+    // The PM is told to get the function fixed first, never polish.
+    let call = latest_call(&recorded, |p| p.contains("Function before polish")).await;
+    let prompt = arg(&call, "-p").unwrap();
+    assert!(prompt.contains("T-1") && prompt.contains("doesn't save on the live site yet"), "{prompt}");
+    let journal = Journal::for_squad(&home, "acme").unwrap();
+    assert!(journal.design_qa_run(1).is_none() && journal.ticket(2).unwrap().is_none(), "no design QA of a change whose main action is broken");
+    handle.shutdown().await;
+}
+
+/// A first version's precheck report: a screen the UI map had no picture of (no base to compare with) and many
+/// UI files off the map — what made every hand-in of one customer's first version call a designer again.
+fn first_version_report() -> serde_json::Value {
+    let unmapped: Vec<String> = (0..76).map(|i| format!("src/components/C{i}.tsx")).collect();
+    serde_json::json!({
+        "schema": 1,
+        "touched": ["site/home"],
+        "conditions": ["390.light.normal"],
+        "shots": [{ "key": "site/home/default", "condition": "390.light.normal", "picture": "/tmp/home.png" }],
+        "unmapped": unmapped,
+        "findings": [],
+    })
+}
+
+#[tokio::test]
+async fn a_first_version_a_designer_sent_back_is_rechecked_by_its_precheck_not_another_designer_round() {
+    use equipe_core::design_qa::{GateMode, Mode};
+    let (handle, mut events, _recorded, home) = hand_in_in_mode(Mode::RiskBatch, GateMode::Shadow, first_version_report(), "Build the booking site.", |_| {}).await;
+    // Round 1: new screens, a designer looks now.
+    until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 2, .. })).await;
+    let run = Journal::for_squad(&home, "acme").unwrap().design_qa_run(2).unwrap();
+    assert_eq!((run.route.as_deref(), run.risk.as_deref()), (Some("per_ticket"), Some("new_screens,unmapped_large")));
+    let sent = tool(&handle, "designer", "design_qa", serde_json::json!({ "verdict": "changes", "findings": "One real defect.", "checked": ["390"], "blockers": ["The two choice cards in the booking form show no text."] })).await;
+    assert!(!sent.is_error, "{sent:?}");
+    let again = until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
+    let Some(Event::WorkStarted { workspace: Some(ws), .. }) = again.last() else { panic!("{again:#?}") };
+    // Round 2: fixed (a new commit) and handed in again. The same new screens were seen on round 1: no second designer turn.
+    std::fs::write(ws.path.join("choice-cards.txt"), "labels drawn").unwrap();
+    for args in [&["add", "-A"][..], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "fix the choice cards"][..]] {
+        assert!(std::process::Command::new("git").arg("-C").arg(&ws.path).args(args).status().unwrap().success());
+    }
+    let handed = tool_on(&handle, "frontend", 1, "submit_for_review", serde_json::json!({
+        "summary": "The choice cards show their text.",
+        "changes_screens": true,
+        "images": ["shot.png"],
+        "screen_checks": ["languages", "widths", "light_dark", "large_text"],
+    })).await;
+    assert!(!handed.is_error, "{handed:?}");
+    let seen = until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::Review && ticket.design_qa.is_none())).await;
+    assert!(!seen.iter().any(|e| matches!(e, Event::WorkStarted { ticket: 3, .. })), "no second designer round");
+    let journal = Journal::for_squad(&home, "acme").unwrap();
+    assert!(journal.ticket(3).unwrap().is_none(), "no second design QA ticket");
+    let run = journal.design_qa_run(1).unwrap();
+    assert_eq!((run.round, run.route.as_deref()), (2, Some("batch")), "{run:?}");
+    assert!(run.risk.as_deref().is_some_and(|r| r.contains("recheck") && r.contains("new_screens")), "{run:?}");
+    assert_eq!(journal.design_qa_waiting_for_batch().len(), 1, "what is left of its design is the daily review's");
+    let said = journal.ticket_entries(1).unwrap();
+    assert!(said.iter().any(|e| e.kind == "precheck" && e.text.contains("a designer already sent this change back")), "{said:#?}");
+    handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn in_risk_batch_a_low_risk_change_skips_the_designer_and_the_daily_review_files_fixes_and_audits_a_sample() {
     use equipe_core::design_qa::{GateMode, Mode};
     let (handle, mut events, recorded, home) = hand_in_in_mode(Mode::RiskBatch, GateMode::Shadow, precheck_report(true, serde_json::json!([])), "Add the settings screen.", |j| {

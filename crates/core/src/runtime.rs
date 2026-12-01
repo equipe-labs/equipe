@@ -955,6 +955,7 @@ pub fn start_with_clock(config: Config, clock: std::sync::Arc<dyn crate::clock::
         merge_retries_seeded: false,
         accepting: std::collections::HashSet::new(),
         handed_in_files: HashMap::new(),
+        handed_in_left: HashMap::new(),
         handed_in_sql: HashMap::new(),
         closing: HashMap::new(),
         closing_git: HashSet::new(),
@@ -1113,6 +1114,8 @@ struct Work {
     /// Set by `submit_for_review`'s `waive_findings`: why the engineer's
     /// self-check findings aren't real problems; a designer judges it.
     waive: Option<String>,
+    /// Set by `submit_for_review`'s `left`: what of the ticket is not done or not working yet.
+    left: Option<String>,
     /// A light design QA session (`design_review`): the precheck's report
     /// as its only folder, a short charter, few tools.
     lite: bool,
@@ -1854,6 +1857,9 @@ struct Runtime {
     /// The files each ticket's branch changed when it was last handed in, by
     /// squad and ticket: what decides whether its member may land it (`runtime::flow`).
     handed_in_files: HashMap<(String, TicketId), Vec<String>>,
+    /// What a member said was left when it handed a ticket in (`submit_for_review`'s `left`), by squad and
+    /// ticket: such work gets no design review and doesn't land by itself; the PM sees to its function first.
+    handed_in_left: HashMap<(String, TicketId), String>,
     /// The contents of the SQL migrations each handed-in branch changed, by
     /// path, read from its worktree at hand-in (`crate::person_gate::read_sql`).
     handed_in_sql: HashMap<(String, TicketId), std::collections::BTreeMap<String, String>>,
@@ -8230,6 +8236,7 @@ built is on its branch — and finish it; don't start over or read everything ag
             qa: None,
             deployed: false,
             waive: None,
+            left: None,
             lite: lite.is_some(),
             refused: None,
             preparing,
@@ -8787,7 +8794,9 @@ todo); or drop it if it's no longer wanted.]"
                 ticket.status = TicketStatus::Review;
                 ticket.note = handed_in;
                 ticket.images = images;
-                match work.screens.then(|| self.ask_design_qa(&squad, &mut ticket, &name, work.waive.as_deref())).flatten() {
+                // Work left (its main action not working yet): no design review until it is done — function first.
+                let screens = work.screens && work.left.is_none();
+                match screens.then(|| self.ask_design_qa(&squad, &mut ticket, &name, work.waive.as_deref())).flatten() {
                     // Held on itself while its screens are prechecked: no design QA ticket yet.
                     Some(qa) if qa == ticket.id => {
                         let line = format!("{name} handed in T-{}; equipe prechecks its screens first — a designer checks it only if the precheck finds it needs one, else it goes into the daily design review", ticket.id);
@@ -12134,6 +12143,20 @@ or as its preview link. The person is told exactly what you write."
                 work.screens = screens;
                 // Findings of its self-check it says aren't real: a designer judges them.
                 work.waive = board::arg_str(&args, "waive_findings").map(str::trim).filter(|w| !w.is_empty()).map(str::to_owned);
+                // What it says is left (above all a main action that doesn't work yet): function before polish.
+                work.left = board::arg_str(&args, "left").map(str::trim).filter(|w| !w.is_empty()).map(|w| w.chars().take(600).collect());
+                let left = work.left.clone();
+                if let (Some(l), Some(said)) = (&left, work.handed_in.as_mut()) {
+                    said.push_str(&format!("\n\nLeft to do: {l}"));
+                }
+                match left {
+                    Some(left) => {
+                        self.handed_in_left.insert((squad.clone(), ticket), left);
+                    }
+                    None => {
+                        self.handed_in_left.remove(&(squad.clone(), ticket));
+                    }
+                }
                 let red_note = self.handed_in_failing_on_main(&squad, ticket, &member, &failing_on_main);
                 let on = ticket;
                 // Handed in: what was left of the checklist for its holder is ticked — confirmed by what its run
@@ -12163,7 +12186,13 @@ or as its preview link. The person is told exactly what you write."
                         "Handed in T-{ticket}, with the {n} check(s) it couldn't clear marked for the person; the PM is told. Your changes are committed when this turn ends.{red_note} End your turn now with a short summary."
                     ));
                 }
-                Ok(if screens {
+                Ok(if work.left.is_some() {
+                    format!(
+                        "Handed in T-{} with what is left noted. Your changes are committed when this turn ends. It gets no design \
+review and doesn't land until what is left works: the PM decides how it is finished first.{red_note} End your turn now with a short summary.",
+                        work.ticket
+                    )
+                } else if screens {
                     format!(
                         "Handed in T-{}. Your changes are committed when this turn ends; the squad's designer checks \
 the screens, then the person reviews them.{red_note} End your turn now with a short summary.",
@@ -13432,6 +13461,7 @@ fn restore_work(journal: &Journal, ticket: &Ticket, projects: &[PathBuf], home: 
         qa: None,
         deployed: false,
         waive: None,
+        left: None,
         lite: false,
         refused: None,
         preparing: false,

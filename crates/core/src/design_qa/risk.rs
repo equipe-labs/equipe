@@ -19,6 +19,11 @@
 //!   off the map — are recorded and go into the daily review, after the
 //!   change lands; they send the change to a designer of its own only while
 //!   audits keep the routing tightened ([`Settings::tight`]);
+//! - a change a designer already sent back is a re-check: the screens it
+//!   added were seen on that round, so they don't call a designer again; and
+//!   after [`MAX_DESIGNER_SEND_BACKS`] designer send-backs one change gets no
+//!   more designer turns of its own (only a waiver is still judged): what is
+//!   left of its design goes into the daily review, and the work lands;
 //! - everything else goes on without a designer turn and is collected into
 //!   the **daily design review**, one ticket for all of them, with a random
 //!   sample audited on the top tier ([`sample`]); misses tighten the routing
@@ -78,6 +83,12 @@ pub const AUDIT_MIN: usize = 5;
 pub const RELAX_CLEAN: usize = 10;
 /// Tightened, so many changed screens already make a change high-risk.
 pub const TIGHT_BROAD_SCREENS: usize = 2;
+
+/// How many times a designer may send one change back before its design
+/// gets no more designer turns of its own: the rest is the daily review's,
+/// as follow-up work, and the change lands. A customer's first version once
+/// went round five design QA rounds of polish while its main form never saved.
+pub const MAX_DESIGNER_SEND_BACKS: u32 = 2;
 
 /// A squad's design QA settings (`equipe design qa-config`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,6 +249,8 @@ pub struct RouteAsk<'a> {
     pub follow_up: bool,
     /// The person asked for a design look at it ([`person_asked`]).
     pub asked: bool,
+    /// How many times a designer already sent this change back.
+    pub designer_send_backs: u32,
 }
 
 /// Where a hand-in goes, why, and whether a designer can judge it from the
@@ -263,6 +276,10 @@ pub fn route(ask: &RouteAsk<'_>) -> RouteCall {
     // What the precheck couldn't see never passes: a gate that took no picture
     // said nothing about the change, so a designer looks at it now (a follow-up too).
     let unseen = Route::PerTicket;
+    // Sent back by a designer as often as one change is: no more designer turns of its own. The
+    // self-check still refuses a new S1/S2 and a designer still judges a waiver; the rest is the daily review's.
+    let capped = ask.designer_send_backs >= MAX_DESIGNER_SEND_BACKS;
+    let unseen = if capped { Route::Batch } else { unseen };
     let Some(r) = ask.report else {
         return call(unseen, vec![Risk::Unverified], false);
     };
@@ -278,7 +295,7 @@ pub fn route(ask: &RouteAsk<'_>) -> RouteCall {
     if taken == 0 {
         // Nothing on the map to render and no UI file outside it: nothing users see.
         if r.touched.is_empty() && r.unmapped.is_empty() && r.errors.is_empty() {
-            return call(if ask.spec || ask.recheck { Route::PerTicket } else { Route::Batch }, [ask.spec.then_some(Risk::Spec), ask.recheck.then_some(Risk::Recheck)].into_iter().flatten().collect(), false);
+            return call(if (ask.spec || ask.recheck) && !capped { Route::PerTicket } else { Route::Batch }, [ask.spec.then_some(Risk::Spec), ask.recheck.then_some(Risk::Recheck)].into_iter().flatten().collect(), false);
         }
         return call(unseen, vec![Risk::Unverified], false);
     }
@@ -316,8 +333,11 @@ pub fn route(ask: &RouteAsk<'_>) -> RouteCall {
     if ask.asked {
         risks.push(Risk::Asked);
     }
+    // A designer already sent this change back: the screens it added were seen on that round.
+    let seen = ask.recheck || ask.designer_send_backs > 0;
+    let needs_now = |k: &Risk| k.needs_designer_now() && !(seen && *k == Risk::NewScreens);
     // Relaxed, only what really needs a designer now gets one; the rest are kept for the daily review.
-    let now = if ask.tight { !risks.is_empty() } else { risks.iter().any(|k| k.needs_designer_now()) };
+    let now = if capped { risks.contains(&Risk::Waived) } else if ask.tight { !risks.is_empty() } else { risks.iter().any(needs_now) };
     let route = if now { Route::PerTicket } else { Route::Batch };
     call(route, risks, !large)
 }
@@ -623,6 +643,36 @@ mod tests {
         assert!(!spec_attached("Fix the redesign/ folder and design/flows/flows.json", None), "the map isn't a spec");
         assert!(!spec_attached("Follow design/guidelines.md and design/tokens.json; see design/qa/T-12.md.", None), "the system's files and QA reports aren't one");
         assert_eq!(spec_paths("see design/mock.png, and app/design/screens/billing.md."), ["design/mock.png", "design/screens/billing.md"]);
+    }
+
+    #[test]
+    fn a_change_a_designer_sent_back_is_rechecked_without_new_rounds_for_the_same_screens_and_capped() {
+        // A first version: new screens the map has no picture of, many files off the map (the shape of one
+        // that went five designer rounds of polish while its main form never saved).
+        let new = Report {
+            unmapped: (0..76).map(|i| format!("src/components/C{i}.tsx")).collect(),
+            ..report(vec![shot("site/home/default", true, false), shot("site/join/default", true, false)], vec![])
+        };
+        let first = routed(&new, |_| {});
+        assert_eq!((first.route, first.risks.as_slice()), (Route::PerTicket, &[Risk::NewScreens, Risk::UnmappedLarge][..]), "its first round: a designer looks");
+        // Sent back once: the same new screens were seen then, the fix goes on and into the daily review.
+        let again = routed(&new, |a| { a.recheck = true; a.designer_send_backs = 1 });
+        assert_eq!(again.route, Route::Batch, "{again:?}");
+        assert!(again.risks.contains(&Risk::Recheck) && again.risks.contains(&Risk::NewScreens), "kept on the record: {again:?}");
+        // The person's own ask still gets a designer on a re-check, until the cap.
+        assert_eq!(routed(&new, |a| { a.recheck = true; a.designer_send_backs = 1; a.asked = true }).route, Route::PerTicket);
+        // Tightened, a re-check still gets a designer — until the cap.
+        assert_eq!(routed(&new, |a| { a.recheck = true; a.designer_send_backs = 1; a.tight = true }).route, Route::PerTicket);
+        let capped = |f: &dyn Fn(&mut RouteAsk<'_>)| routed(&new, |a| { a.recheck = true; a.designer_send_backs = MAX_DESIGNER_SEND_BACKS; f(a) });
+        assert_eq!(capped(&|a| a.tight = true).route, Route::Batch, "capped: no third designer round");
+        assert_eq!(capped(&|a| a.asked = true).route, Route::Batch);
+        // Capped, the self-check still refuses a new S1/S2, and a waiver is still judged.
+        let blocker = Finding::bare("text-clipped", Severity::Blocker, "site/home/default", "390.light.normal", true);
+        let broken = Report { findings: vec![blocker], ..new.clone() };
+        assert_eq!(routed(&broken, |a| a.designer_send_backs = MAX_DESIGNER_SEND_BACKS).route, Route::Refused);
+        assert_eq!(routed(&broken, |a| { a.designer_send_backs = MAX_DESIGNER_SEND_BACKS; a.waived = true }).route, Route::PerTicket);
+        // Capped and unseen by the precheck: the daily review, not a third round.
+        assert_eq!(route(&RouteAsk { designer_send_backs: MAX_DESIGNER_SEND_BACKS, ..RouteAsk::default() }).route, Route::Batch);
     }
 
     #[test]

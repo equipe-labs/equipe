@@ -2479,11 +2479,26 @@ impl Journal {
 
     /// The last design QA of `checked` before `qa`: its verdict and who gave it.
     pub fn design_qa_before(&self, checked: TicketId, qa: TicketId) -> Option<(Option<String>, Option<String>)> {
+        // By round, not by id: a round held on the change itself has the change's own id, lower than the
+        // design QA tickets of its earlier rounds, so "an earlier id" found none and a re-check never read as one.
         self.conn
-            .query_row("SELECT verdict, verdict_by FROM design_qa_runs WHERE checked = ?1 AND qa < ?2 ORDER BY qa DESC LIMIT 1", params![checked, qa], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(
+                "SELECT verdict, verdict_by FROM design_qa_runs WHERE checked = ?1 AND qa <> ?2
+                   AND round < COALESCE((SELECT round FROM design_qa_runs WHERE qa = ?2), 1 << 30)
+                 ORDER BY round DESC, created_at DESC LIMIT 1",
+                params![checked, qa],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()
             .ok()
             .flatten()
+    }
+
+    /// How many times a designer (not the precheck, `by`) sent `checked` back.
+    pub fn design_qa_designer_send_backs(&self, checked: TicketId, by: &str) -> u32 {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM design_qa_runs WHERE checked = ?1 AND verdict = 'changes' AND COALESCE(verdict_by, '') <> ?2", params![checked, by], |r| r.get(0))
+            .unwrap_or(0)
     }
 
     /// Whether the squad has had any design QA under the precheck.
@@ -3998,6 +4013,28 @@ mod tests {
         j.rekey_design_qa_run(5, 9).unwrap();
         assert!(j.design_qa_run(5).is_none());
         assert_eq!(j.design_qa_run(9).map(|r| (r.checked, r.round, r.batch)), Some((5, 2, Some(20))));
+    }
+
+    #[test]
+    fn a_round_held_on_its_change_reads_the_designers_send_back_before_it_as_a_re_check() {
+        // Round 1 held on T-1, promoted to design QA T-3, sent back by the designer; round 2 held on T-1 again:
+        // the change's own id is lower than T-3's, and the re-check must still be read (by round, not by id).
+        let j = Journal::for_squad(&temp_home(), "acme").unwrap();
+        j.start_held_design_qa_run(1, 1, "shadow", "running").unwrap();
+        j.rekey_design_qa_run(1, 3).unwrap();
+        j.set_design_qa_verdict(3, "changes", "designer").unwrap();
+        j.start_held_design_qa_run(1, 2, "shadow", "running").unwrap();
+        assert_eq!(j.design_qa_before(1, 1), Some((Some("changes".into()), Some("designer".into()))));
+        assert_eq!(j.design_qa_designer_send_backs(1, "equipe"), 1);
+        // A self-check refusal isn't a designer's send-back.
+        j.rekey_design_qa_run(1, 4).unwrap();
+        j.set_design_qa_verdict(4, "changes", "equipe").unwrap();
+        assert_eq!(j.design_qa_designer_send_backs(1, "equipe"), 1);
+        j.start_held_design_qa_run(1, 3, "shadow", "running").unwrap();
+        assert_eq!(j.design_qa_before(1, 1), Some((Some("changes".into()), Some("equipe".into()))), "the round just before");
+        // A design QA ticket of its own (not held) reads its earlier rounds the same way.
+        j.start_design_qa_run(7, 1, 4, "shadow", "running").unwrap();
+        assert_eq!(j.design_qa_before(1, 7).map(|(v, _)| v), Some(None), "round 3, still running");
     }
 
     #[test]
