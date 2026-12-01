@@ -25,7 +25,8 @@ use crate::protocol::Command;
 ///
 /// The match is exhaustive on purpose, with no catch-all: a new [`Command`]
 /// does not compile until it is placed here as the person's or as shared, so
-/// the floor can't be widened by forgetting one.
+/// the floor can't be widened by forgetting one. `tests/person_only.rs` pins
+/// each command's place as wire JSON, so moving one between the arms fails too.
 pub fn person_only(command: &Command) -> bool {
     use Command as C;
     match command {

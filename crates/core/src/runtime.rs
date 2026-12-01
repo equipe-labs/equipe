@@ -775,6 +775,13 @@ impl Handle {
 
 /// Start the runtime on the current Tokio runtime.
 pub fn start(config: Config) -> (Handle, UnboundedReceiver<Event>) {
+    start_with_clock(config, std::sync::Arc::new(crate::clock::SystemClock))
+}
+
+/// [`start`], with the time read from `clock` for the work that runs on one
+/// (`Runtime::now_secs`): a test's [`crate::clock::FakeClock`], moved on by
+/// hand instead of waiting.
+pub fn start_with_clock(config: Config, clock: std::sync::Arc<dyn crate::clock::Clock>) -> (Handle, UnboundedReceiver<Event>) {
     let (req_tx, req_rx) = mpsc::unbounded_channel();
     let (evt_tx, evt_rx) = mpsc::unbounded_channel();
     let (internal_tx, internal_rx) = mpsc::unbounded_channel();
@@ -805,6 +812,7 @@ pub fn start(config: Config) -> (Handle, UnboundedReceiver<Event>) {
     let telemetry = if config.persist { crate::telemetry::Telemetry::start(&config.home, &config.client_version) } else { crate::telemetry::Telemetry::off() };
     let screens = std::sync::Arc::new(crate::screens::Screens::default());
     let mut runtime = Runtime {
+        clock,
         guards: Default::default(),
         telemetry,
         screens: screens.clone(),
@@ -1603,6 +1611,8 @@ type CharterPrint = (Option<String>, u64, usize);
 
 struct Runtime {
     config: Config,
+    /// What time it is, for the work that runs on a clock ([`Self::now_secs`]).
+    clock: std::sync::Arc<dyn crate::clock::Clock>,
     /// The waste stops and the squad's self-watch (`guards`).
     guards: guards::Guards,
     client: reqwest::Client,
@@ -2565,6 +2575,14 @@ impl Runtime {
 }
 
 impl Runtime {
+    /// Now, in unix seconds, by the runtime's clock: the system's in the
+    /// daemon, a test's own under [`start_with_clock`]. Read through it so
+    /// far: the minute tick's timed passes, routines, and the snapshot's next
+    /// wake. Everything else still reads the system's clock ([`now_secs`]).
+    fn now_secs(&self) -> u64 {
+        self.clock.now_secs()
+    }
+
     /// The minute tick: the board's and the machine's upkeep, each part named
     /// to the watchdog as it starts.
     async fn minute(&mut self, pulse: &watchdog::Pulse) {
@@ -2582,11 +2600,11 @@ impl Runtime {
         self.autopilot_minute();
         pulse.step("minute tick: leases");
         self.renew_execution_leases();
-        self.recover_execution_leases(now_secs()).await;
+        self.recover_execution_leases(self.now_secs()).await;
         pulse.step("minute tick: paused runs");
-        self.turn_ends_due(now_secs());
+        self.turn_ends_due(self.now_secs());
         pulse.step("minute tick: outside MCP servers");
-        self.mcp_health_due(now_secs());
+        self.mcp_health_due(self.now_secs());
         pulse.step("minute tick: quiet turns");
         self.look_at_turns(std::time::Instant::now()).await;
         self.plan_use_pass();
@@ -2612,15 +2630,15 @@ impl Runtime {
         }
         // A decision whose window passed is taken on time, whatever the load.
         pulse.step("minute tick: decide-and-tell");
-        self.autonomy_due(now_secs()).await;
+        self.autonomy_due(self.now_secs()).await;
         // Prechecks a restart cut short start again (each waits for calm by itself).
         pulse.step("minute tick: prechecks");
         self.resume_prechecks();
         if !overloaded {
             pulse.step("minute tick: design reviews");
-            self.design_qa_tick(now_secs()).await;
+            self.design_qa_tick(self.now_secs()).await;
         }
-        self.usage_digest_tick(now_secs());
+        self.usage_digest_tick(self.now_secs());
         if !overloaded {
             pulse.step("minute tick: idle boards");
             self.wake_idle_pms().await;
@@ -3584,7 +3602,7 @@ impl Runtime {
             Command::SaveRoutine { squad, routine } => self.save_routine(&squad, routine),
             Command::DeleteRoutine { squad, id } => self.delete_routine(&squad, id),
             Command::RunRoutine { squad, id } => {
-                let now = now_secs();
+                let now = self.now_secs();
                 self.run_routine(&squad, id, now).await;
             }
             Command::ApproveRoutine { squad, id } => self.approve_routine(&squad, id),
@@ -4545,7 +4563,7 @@ runbooks and reports live there, and work across the projects or on running them
             return self.squad_error(squad, message);
         }
         let mut all = self.routines(squad);
-        routine.next_run = Some(routines::next_run(routine.when, now_secs(), &routines::Local));
+        routine.next_run = Some(routines::next_run(routine.when, self.now_secs(), &routines::Local));
         let full = all.len() >= MAX_ROUTINES;
         match all.iter_mut().find(|r| r.id == routine.id && routine.id != 0) {
             Some(old) => {
@@ -4650,7 +4668,7 @@ runbooks and reports live there, and work across the projects or on running them
 
     /// Each minute: the routines due, run; a run missed for long, let go.
     async fn run_due_routines(&mut self) {
-        let now = now_secs();
+        let now = self.now_secs();
         let squads: Vec<String> = self.journals.keys().cloned().collect();
         for squad in squads {
             let all = self.routines(&squad);
@@ -12527,7 +12545,7 @@ instead. Don't apologise at length or explain this note.]",
         // Which closed session each open member carries on from: its moves on record.
         let hand_overs = self.hand_overs(squad);
         watchdog::mark("snapshot: next wake");
-        let next_wake_at = self.next_wake_at(now_secs());
+        let next_wake_at = self.next_wake_at(self.now_secs());
         Snapshot {
             next_wake_at,
             signals,
@@ -14830,6 +14848,7 @@ async fn sign_in_page(client: &reqwest::Client, port: u16, vault: &std::sync::Ar
     Ok("username; the password page didn't come")
 }
 
+/// The system's clock, for what doesn't read [`Runtime::now_secs`] yet.
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
