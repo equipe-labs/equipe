@@ -61,7 +61,9 @@ fn recording_claude() -> (PathBuf, PathBuf) {
     let bin = scratch("bin").join("claude");
     let calls = scratch("calls");
     let keep = r#"import json, os, sys
-dir, line = sys.argv[1], sys.stdin.readline()
+dir, kept, line = sys.argv[1], sys.argv[2], sys.stdin.readline()
+env = dict(kv.split("=", 1) for kv in open(kept).read().split("\0") if "=" in kv)
+os.remove(kept)
 said = json.loads(line)["message"]["content"] if line.strip() else None
 prompt = said if said is None or isinstance(said, str) else json.dumps(said, sort_keys=True)
 n = 0
@@ -71,11 +73,11 @@ while True:
     except FileExistsError:
         n += 1
 at = os.path.join(dir, "call-%03d" % n)
-json.dump({"args": sys.argv[2:], "prompt": prompt, "env": dict(os.environ)}, open(at + "/.turn", "w"))
+json.dump({"args": sys.argv[3:], "prompt": prompt, "env": env}, open(at + "/.turn", "w"))
 os.rename(at + "/.turn", at + "/turn.json")"#;
     let script = format!(
         "#!/bin/sh\nif [ \"$1\" = \"auth\" ]; then echo '{{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}}'; exit 0; fi\n\
-python3 -c '{keep}' '{dir}' \"$@\"\n{ANSWERS}\n",
+env -0 > '{dir}/.env.$$'\npython3 -c '{keep}' '{dir}' '{dir}/.env.$$' \"$@\"\n{ANSWERS}\n",
         keep = keep.replace('\'', "'\\''"),
         dir = calls.display()
     );
