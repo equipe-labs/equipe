@@ -1,0 +1,54 @@
+## thread/start
+  approvalPolicy: "on-request"
+  config:
+    features:
+      apps: false
+    mcp_servers:
+      equipe:
+        args:
+          - "mcp"
+          - "--squad"
+          - "acme"
+          - "--member"
+          - "backend"
+          - "--role"
+          - "engineer"
+          - "--home"
+          - "<home>"
+        command: "/opt/equipe"
+        default_tools_approval_mode: "approve"
+        startup_timeout_sec: 30
+        tool_timeout_sec: 1860
+      node_repl:
+        enabled: false
+    plugins:
+      unified-computer-use@openai-bundled:
+        enabled: false
+    project_doc_fallback_filenames:
+      - "CLAUDE.md"
+  cwd: "<home>/squads/acme/home"
+  developerInstructions: "<charter> language: Write for the person in the language they write in; until they have written, in English, the language of their screen."
+  model: "gpt-6.1-sol"
+  sandbox: "workspace-write"
+  serviceName: "equipe"
+## turn/start
+  approvalPolicy: "on-request"
+  cwd: "<home>/squads/acme/home"
+  input:
+    -
+      text: "[equipe: what the person asked for in this conversation, and where each  …\nwhat is here?\n"
+      text_elements:
+        []
+      type: "text"
+  model: "gpt-6.1-sol"
+  sandboxPolicy:
+    excludeSlashTmp: false
+    excludeTmpdirEnvVar: false
+    networkAccess: false
+    type: "workspaceWrite"
+    writableRoots:
+      - "<home>/cache/build/acme/backend"
+      - "<home>/tmp/acme/backend"
+  serviceTierForTurn: "default"
+  summary: "auto"
+  threadId: "thr-1"

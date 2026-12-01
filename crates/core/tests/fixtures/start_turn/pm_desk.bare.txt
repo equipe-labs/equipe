@@ -1,0 +1,105 @@
+## args
+-p
+--input-format stream-json
+--replay-user-messages
+--output-format stream-json
+--verbose
+--include-partial-messages
+--permission-mode acceptEdits
+--model opus
+--autocompact 160000
+--append-system-prompt <charter>
+    language: Write for the person in the language they write in; until they have written, in English, the language of their screen.
+--plugin-dir <home>/skills/test/pm-<id>
+--settings
+    autoMemoryDirectory: "<home>/squads/acme/members/pm/memory"
+    permissions:
+      ask:
+        - "Bash(git push:*)"
+        - "Bash(npm publish:*)"
+        - "Bash(pnpm publish:*)"
+        - "Bash(yarn publish:*)"
+        - "Bash(cargo publish:*)"
+        - "Bash(gh:*)"
+        - "Bash(vercel:*)"
+        - "Bash(netlify:*)"
+        - "Bash(fly:*)"
+        - "Bash(docker push:*)"
+        - "Bash(twine upload:*)"
+      deny:
+        - "Edit(/<site>/**)"
+        - "Write(/<site>/**)"
+    sandbox:
+      allowUnsandboxedCommands: true
+      autoAllowBashIfSandboxed: true
+      enabled: true
+      filesystem:
+        allowWrite:
+          - "<home>/cache/build/acme/pm"
+          - "<home>/tmp/acme/pm"
+        denyRead:
+          - "<home>/browser"
+          - "<home>/credentials"
+          - "<home>/desktop"
+        denyWrite:
+          - "<site>"
+      network:
+        allowLocalBinding: true
+        allowedDomains:
+          - "registry.npmjs.org"
+          - "registry.yarnpkg.com"
+          - "nodejs.org"
+          - "pypi.org"
+          - "files.pythonhosted.org"
+          - "crates.io"
+          - "index.crates.io"
+          - "static.crates.io"
+          - "proxy.golang.org"
+          - "sum.golang.org"
+          - "rubygems.org"
+          - "repo.maven.apache.org"
+          - "github.com"
+          - "codeload.github.com"
+          - "objects.githubusercontent.com"
+          - "raw.githubusercontent.com"
+--disallowedTools
+    - Bash(sudo:*)
+    - Bash(su:*)
+    - Bash(rm -rf /:*)
+    - Bash(rm -rf /*:*)
+    - Bash(rm -rf ~:*)
+    - Bash(rm -rf $HOME:*)
+    - Bash(mkfs:*)
+    - Bash(dd if=:*)
+    - Bash(shutdown:*)
+    - Bash(reboot:*)
+    - Bash(git push --force:*)
+    - Bash(git push -f:*)
+    - Bash(equipe browser:*)
+    - mcp__equipe-platform__google_setup
+--add-dir <site>
+--allowedTools
+    - Skill(equipe:planning)
+    - Skill(equipe:working-with-design)
+    - Skill(equipe:design-loop)
+    - Skill(equipe:routines-and-signals)
+    - Skill(equipe:research-report)
+    - Skill(equipe:measure)
+    - Read(/<home>/skills/test/pm-<id>/**)
+## prompt
+[equipe: what the person asked for in this conversation, and where each  …
+[equipe: Rules in force now (rules <id>) — they stand over anything …
+plan the site
+## env
+CARGO_INCREMENTAL=0
+CARGO_PROFILE_DEV_DEBUG=line-tables-only
+CARGO_TARGET_DIR=<home>/cache/build/acme/pm
+CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1
+CLAUDE_CODE_DISABLE_1M_CONTEXT=1
+EQUIPE_DESIGN_REVIEWER={"engine":"claude","member":"claude","why":{"kind":"not_installed"}}
+EQUIPE_MEMBER=pm
+EQUIPE_MEMBER_ENGINE=claude
+EQUIPE_RUN=acme:1:-
+TEMP=<home>/tmp/acme/pm
+TMP=<home>/tmp/acme/pm
+TMPDIR=<home>/tmp/acme/pm
