@@ -246,6 +246,7 @@ pub fn pause_words(pause: &equipe_core::protocol::RunPause) -> String {
         (PauseWhy::Retrying, _, at) => t!("app.run_pause_retry", cause = cause, span = span(at.unwrap_or_default() as i64)),
         (PauseWhy::SquadPaused, _, _) => t!("app.run_pause_squad", cause = cause),
         (PauseWhy::SignIn, _, _) => t!("app.run_pause_sign_in", engine = engine),
+        (PauseWhy::Allowance, _, at) => t!("app.run_pause_allowance", span = span(at.unwrap_or_default() as i64)),
     }
 }
 

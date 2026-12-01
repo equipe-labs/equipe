@@ -1414,6 +1414,7 @@
   "app.run_pause_retry": "Son moteur a échoué ({cause}). equipe réessaiera tout seul dans {span}.",
   "app.run_pause_squad": "En pause avec l'équipe : plusieurs moteurs ont échoué en même temps ({cause}). Il reprendra dès qu'un tour d'essai réussira.",
   "app.run_pause_sign_in": "En pause : la connexion à {engine} ne fonctionne plus ici. Il reprendra une fois reconnecté.",
+  "app.run_pause_allowance": "En attente : le montant des améliorations de cette semaine est épuisé. Cela reprend tout seul dans {span}.",
   "desktop.check_session": "Quelqu'un a ouvert une session sur l'écran du Mac",
   "desktop.fix_session": "ouvrez une session sur le Mac (ou via Partage d'écran / Jump Desktop) : l'assistant ne tourne que dans cette session",
   "desktop.check_daemon": "Le démon tourne comme service de session dans cette session",

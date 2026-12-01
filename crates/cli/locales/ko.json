@@ -1391,6 +1391,7 @@
   "app.run_pause_retry": "엔진이 실패했어요({cause}). {span} 뒤 equipe가 알아서 다시 시도해요.",
   "app.run_pause_squad": "스쿼드와 함께 멈춤: 여러 엔진이 한꺼번에 실패했어요({cause}). 시험 턴이 성공하면 이어져요.",
   "app.run_pause_sign_in": "멈춤: 이 Mac에서 {engine} 로그인이 작동하지 않아요. 다시 로그인하면 이어져요.",
+  "app.run_pause_allowance": "대기 중: 이번 주 개선 금액을 다 썼습니다. {span} 뒤 저절로 이어집니다.",
   "desktop.check_session": "Mac 화면에 누군가 로그인해 있어요",
   "desktop.fix_session": "Mac에서 로그인하세요(화면 공유나 Jump Desktop도 돼요): 도우미는 그 세션에서만 실행돼요",
   "desktop.check_daemon": "데몬이 그 세션에서 로그인 서비스로 실행 중이에요",

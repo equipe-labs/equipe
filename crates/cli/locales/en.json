@@ -1414,6 +1414,7 @@
   "app.run_pause_retry": "Its engine failed ({cause}). equipe tries again by itself in {span}.",
   "app.run_pause_squad": "Paused with the squad: several engines failed at once ({cause}). It goes on once a test turn works.",
   "app.run_pause_sign_in": "Paused: {engine}'s sign-in stopped working here. It goes on once signed in again.",
+  "app.run_pause_allowance": "Waiting: this week's improvements amount is used up. It goes on by itself in {span}.",
   "desktop.check_session": "Someone is logged in at the Mac's screen",
   "desktop.fix_session": "log in at the Mac (or over Screen Sharing / Jump Desktop): the helper only runs in that session",
   "desktop.check_daemon": "The daemon runs as a login service in that session",

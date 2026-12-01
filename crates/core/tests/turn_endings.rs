@@ -60,7 +60,14 @@ enum Mode {
     OpusLimited,
     /// It goes on until it is stopped.
     Hangs,
+    /// equipe's gateway refuses its calls: the team's improvements amount for the week is used up.
+    WeekUsed,
+    /// equipe's gateway refuses its calls: this one improvement reached the most it may spend.
+    RunUsed,
 }
+
+/// When the stand-in gateway says the week's improvements amount starts over.
+const WEEK_RESETS: u64 = 1_900_000_000;
 
 /// A stand-in `claude`, signed in. Every turn's prompt is kept in
 /// `prompts.log`; how a turn goes is what [`Mode`] it was last set to.
@@ -87,6 +94,8 @@ case "$mode" in
   limited) echo '{{"type":"result","subtype":"success","is_error":false,"result":"Claude AI usage limit reached|1900000000","usage":{{"input_tokens":3,"output_tokens":1}}}}'; exit 0;;
   opus_limited) case "$*" in *"--model opus"*|*"--model claude-opus"*) echo '{{"type":"result","subtype":"success","is_error":false,"result":"Opus weekly limit reached - resets Nov 20, 3pm","usage":{{"input_tokens":3,"output_tokens":1}}}}'; exit 0;; esac; sleep 3;;
   hangs) exec sleep 30;;
+  week_used) echo '{{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["API Error: 402 billing_error: This weeks improvement money is used up, so this run stops here [equipe:auto_cap resets={resets} cap=5.00]: https://app.equipe.im/t/acme/#/goal"]}}'; exit 1;;
+  run_used) echo '{{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["API Error: 402 billing_error: This improvement reached the most one improvement may spend [equipe:auto_run_cap cap=1.50]: https://app.equipe.im/t/acme/#/goal"]}}'; exit 1;;
   slow) sleep 2;;
 esac
 echo '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"ok"}}}}}}'
@@ -94,6 +103,7 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"ok","usag
 "#,
             log = dir.join("prompts.log").display(),
             mode = dir.join("mode").display(),
+            resets = WEEK_RESETS,
         );
         let draft = dir.join("claude.draft");
         std::fs::write(&draft, script).unwrap();
@@ -114,6 +124,8 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"ok","usag
             Mode::Limited => "limited",
             Mode::OpusLimited => "opus_limited",
             Mode::Hangs => "hangs",
+            Mode::WeekUsed => "week_used",
+            Mode::RunUsed => "run_used",
         };
         std::fs::write(self.bin.with_file_name("mode"), word).unwrap();
     }
@@ -341,6 +353,100 @@ async fn an_engine_that_fails_fast_is_retried_after_a_growing_wait_never_in_a_lo
     going(&handle, 1).await;
     let t = ticket(&handle, 1).await;
     assert_eq!((t.status, execution(&t).state), (TicketStatus::InProgress, ExecutionState::Active));
+    handle.shutdown().await;
+}
+
+/// An improvement the gateway refuses because the week's improvements amount
+/// is used up sleeps until the week starts over: no retry every 30 minutes,
+/// no wake before then, never a failure for the squad's breaker, never stalled
+/// — and it goes on by itself, in the same conversation, when the week starts
+/// over (team-ch66, 2026-11-29..30: T-13 failed 30 times in a row on it).
+#[tokio::test]
+async fn an_improvement_refused_for_the_weeks_amount_sleeps_until_it_starts_over() {
+    let engine = Engine0::new(Mode::WeekUsed);
+    let (home, repo) = squad();
+    let (handle, mut events) = runtime::start(config(&engine.bin, &home, false));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+    create(&handle, "Faster pages", "frontend").await;
+    engine.prompt_with("You're on T-1").await;
+
+    let asleep = paused(&handle, 1, PauseWhy::Allowance).await;
+    let pause = execution(&asleep).pause.unwrap();
+    assert_eq!(pause.resumes_at, Some(WEEK_RESETS), "until the week starts over: {pause:?}");
+    assert_eq!(pause.attempt, 0, "not a failure: {pause:?}");
+    assert_eq!((asleep.status, execution(&asleep).state), (TicketStatus::InProgress, ExecutionState::Active), "the same run, kept");
+    assert_eq!((counted(&home, turn_ending::FAILED_FAST), counted(&home, turn_ending::FAILED)), (0, 0), "never counted as a failure");
+    // Hours and days on: no retry, no stall.
+    for later in [60, 30 * 60, 31 * 60, 3 * 3600, 2 * 86_400] {
+        handle.turn_ends_due_at(now() + later).await;
+    }
+    handle.check_leases_at(now() + 3 * 86_400).await;
+    within(&mut events, Duration::from_millis(500)).await;
+    assert_eq!(engine.said("You're on T-1").len(), 1, "never retried before the week starts over");
+    let still = ticket(&handle, 1).await;
+    assert_eq!((still.status, execution(&still).state), (TicketStatus::InProgress, ExecutionState::Active), "not stalled");
+
+    // The week starts over: it goes on by itself, in the same run.
+    engine.set(Mode::Hangs);
+    handle.turn_ends_due_at(WEEK_RESETS).await;
+    engine.said_times("You're on T-1", 2).await;
+    let again = engine.prompt_with("improvements amount to start over").await;
+    assert!(again.contains("You're on T-1"), "asked again as it was first asked: {again}");
+    going(&handle, 1).await;
+    assert_eq!(execution(&ticket(&handle, 1).await).generation, execution(&still).generation, "the same run");
+    // The PM hears of it at its next turn, never woken for it.
+    assert_eq!(engine.said("sleeps: this week's improvements amount").len(), 0, "the PM isn't woken for it");
+    handle.shutdown().await;
+}
+
+/// The person says something meanwhile (they may have added to the week): a
+/// sleeping improvement tries once; refused again, it sleeps on, nothing told twice.
+#[tokio::test]
+async fn a_sleeping_improvement_tries_once_when_the_person_says_something() {
+    let engine = Engine0::new(Mode::WeekUsed);
+    let (home, repo) = squad();
+    let (handle, mut events) = runtime::start(config(&engine.bin, &home, false));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+    create(&handle, "Faster pages", "frontend").await;
+    engine.prompt_with("You're on T-1").await;
+    paused(&handle, 1, PauseWhy::Allowance).await;
+    handle.send(Command::Submit { session: 1, text: "I added more for this week.".into(), about: None });
+    // The PM's turn and the run's go together; the stand-in gateway still refuses the run.
+    let told = engine.prompt_with("I added more for this week.").await;
+    assert_eq!(told.matches("sleeps: this week's improvements amount").count(), 1, "the PM told once, at its next turn: {told}");
+    engine.said_times("improvements amount to start over", 1).await;
+    let back = paused(&handle, 1, PauseWhy::Allowance).await;
+    assert_eq!(execution(&back).pause.unwrap().resumes_at, Some(WEEK_RESETS));
+    within(&mut events, Duration::from_millis(500)).await;
+    handle.send(Command::Submit { session: 1, text: "Thanks.".into(), about: None });
+    let later = engine.prompt_with("Thanks.").await;
+    assert!(!later.contains("sleeps: this week's improvements amount"), "not told twice: {later}");
+    let _ = home;
+    handle.shutdown().await;
+}
+
+/// One improvement that reached the most it may spend is handed to the PM at
+/// once, its branch kept: going on would only be refused again.
+#[tokio::test]
+async fn an_improvement_at_the_most_it_may_spend_goes_to_the_pm_not_retried() {
+    let engine = Engine0::new(Mode::RunUsed);
+    let (home, repo) = squad();
+    let (handle, mut events) = runtime::start(config(&engine.bin, &home, true));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+    create(&handle, "Faster pages", "frontend").await;
+    engine.prompt_with("You're on T-1").await;
+    until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::Proposed)).await;
+    let back = ticket(&handle, 1).await;
+    let note = back.note.clone().unwrap_or_default();
+    assert!(back.handed_back() && note.contains("the most one improvement may spend"), "{note}");
+    assert!(back.branch.is_some(), "its work kept");
+    handle.turn_ends_due_at(now() + 3600).await;
+    within(&mut events, Duration::from_millis(300)).await;
+    assert_eq!(engine.said("You're on T-1").len(), 1, "never retried");
+    assert_eq!((counted(&home, turn_ending::FAILED_FAST), counted(&home, turn_ending::FAILED)), (0, 0));
     handle.shutdown().await;
 }
 

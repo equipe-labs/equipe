@@ -1414,6 +1414,7 @@
   "app.run_pause_retry": "Su motor falló ({cause}). equipe lo reintentará solo en {span}.",
   "app.run_pause_squad": "En pausa con el equipo: varios motores fallaron a la vez ({cause}). Continuará cuando funcione un turno de prueba.",
   "app.run_pause_sign_in": "En pausa: el inicio de sesión de {engine} dejó de funcionar aquí. Continuará al volver a iniciar sesión.",
+  "app.run_pause_allowance": "En espera: el importe de mejoras de esta semana se ha agotado. Continuará solo en {span}.",
   "desktop.check_session": "Hay alguien con sesión iniciada en la pantalla del Mac",
   "desktop.fix_session": "inicia sesión en el Mac (o por Compartir pantalla / Jump Desktop): el asistente solo funciona en esa sesión",
   "desktop.check_daemon": "El daemon funciona como servicio de inicio de sesión en esa sesión",

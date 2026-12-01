@@ -238,6 +238,7 @@ pub fn cause_text(b: &Block, now: u64) -> String {
             Some(PauseWhy::EngineLimit) => join(t!("status.cause_limit", count = count, engine = engine), back),
             Some(PauseWhy::Retrying) => join(t!("status.cause_retrying", count = count), back),
             Some(PauseWhy::SignIn) => t!("status.cause_sign_in_runs", count = count, engine = engine),
+            Some(PauseWhy::Allowance) => join(t!("status.cause_allowance", count = count), back),
             Some(PauseWhy::SquadPaused) | None => t!("status.cause_squad_paused", count = count),
         },
         Cause::HandedBack => join(t!("status.cause_handed_back", count = count), ago(b.at)),

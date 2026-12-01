@@ -666,6 +666,9 @@ pub enum PauseWhy {
     SquadPaused,
     /// Its engine's sign-in stopped working here; it goes on once signed in.
     SignIn,
+    /// The team's own improvements money for the week is used up (equipe's
+    /// gateway refused it): it sleeps until the week starts over, then goes on.
+    Allowance,
 }
 
 /// Why a run stalled, as [`TicketExecution::reason`] says it.

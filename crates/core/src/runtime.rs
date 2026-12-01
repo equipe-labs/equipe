@@ -7875,7 +7875,8 @@ runbooks and reports live there, and work across the projects or on running them
             }
             if s.run_of.is_some() {
                 // A run paused for a limit or a retry holds no slot while its engine's reserve is held.
-                if crate::pacing::holds_slot(Runtime::is_parked(s), guarded.contains(&s.engine)) {
+                // One asleep on the week's improvements money holds none either: the person's own work starts as usual.
+                if crate::pacing::holds_slot(Runtime::is_parked(s), guarded.contains(&s.engine) || Runtime::asleep_on_allowance(s)) {
                     *at_work.entry(s.engine).or_default() += 1;
                 }
                 continue;
@@ -7884,7 +7885,8 @@ runbooks and reports live there, and work across the projects or on running them
             if !only.is_empty() && !only.contains(&m.name) {
                 continue;
             }
-            let runs = self.sessions.values().filter(|r| r.run_of == Some(id)).count();
+            // A run asleep until the week's improvements money starts over takes none of its member's lanes.
+            let runs = self.sessions.values().filter(|r| r.run_of == Some(id) && !Runtime::asleep_on_allowance(r)).count();
             // An engine out of its plan, or waited for, takes no new ticket;
             // nor does a member about to move to the other engine.
             let held = self.engines.held(squad, s.engine);

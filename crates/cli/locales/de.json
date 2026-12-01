@@ -1414,6 +1414,7 @@
   "app.run_pause_retry": "Seine Engine ist ausgefallen ({cause}). equipe versucht es in {span} von selbst erneut.",
   "app.run_pause_squad": "Mit der Squad pausiert: Mehrere Engines sind gleichzeitig ausgefallen ({cause}). Es geht weiter, sobald ein Testzug klappt.",
   "app.run_pause_sign_in": "Pausiert: Die Anmeldung bei {engine} funktioniert hier nicht mehr. Es geht weiter, sobald wieder angemeldet.",
+  "app.run_pause_allowance": "Wartet: Der Betrag für Verbesserungen dieser Woche ist aufgebraucht. Es geht in {span} von selbst weiter.",
   "desktop.check_session": "Jemand ist am Bildschirm des Mac angemeldet",
   "desktop.fix_session": "am Mac anmelden (oder über Bildschirmfreigabe / Jump Desktop): der Helfer läuft nur in dieser Sitzung",
   "desktop.check_daemon": "Der Daemon läuft als Anmeldedienst in dieser Sitzung",

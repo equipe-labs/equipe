@@ -333,6 +333,8 @@ fn blocks(facts: &Facts, rows: &Rows, tiles: &Tiles, now: u64) -> Vec<Block> {
     for ((why, engine), g) in groups {
         let (severity, handling, goto, at) = match why {
             PauseWhy::EngineLimit => (Severity::Amber, Handling::Fixed, None, g.resumes.iter().max().copied()),
+            // The week's improvements amount: as the person set it, nothing wrong; it goes on when the week starts over.
+            PauseWhy::Allowance => (Severity::Info, Handling::Fixed, None, g.resumes.iter().min().copied()),
             PauseWhy::Retrying => (Severity::Amber, Handling::Resolving, None, g.resumes.iter().min().copied()),
             PauseWhy::SquadPaused => (Severity::Red, Handling::Resolving, None, None),
             PauseWhy::SignIn => (Severity::Amber, Handling::You { action: Action::Open }, Some(Goto::Logins), None),

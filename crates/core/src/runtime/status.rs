@@ -115,7 +115,7 @@ impl Runtime {
         for (&id, s) in self.sessions.iter().filter(|(_, s)| s.squad.as_deref() == Some(squad)) {
             if s.run_of.is_some() {
                 // A run paused while its engine's reserve is held holds no slot.
-                if crate::pacing::holds_slot(Self::is_parked(s), guarded(s.engine)) {
+                if crate::pacing::holds_slot(Self::is_parked(s), guarded(s.engine) || Self::asleep_on_allowance(s)) {
                     *running.entry(s.engine).or_default() += 1;
                 }
                 continue;

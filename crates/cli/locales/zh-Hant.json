@@ -1391,6 +1391,7 @@
   "app.run_pause_retry": "引擎失敗了（{cause}）。equipe 會在 {span}後自動重試。",
   "app.run_pause_squad": "隨小隊暫停：多個引擎同時失敗（{cause}）。測試輪成功後繼續。",
   "app.run_pause_sign_in": "已暫停：{engine} 在這台 Mac 上的登入失效了。重新登入後繼續。",
+  "app.run_pause_allowance": "等待中：本週的改進額度已用完。{span}後自動繼續。",
   "desktop.check_session": "有人登入在這台 Mac 的螢幕上",
   "desktop.fix_session": "在 Mac 上登入(也可以透過螢幕共享或 Jump Desktop):助手只在該工作階段中執行",
   "desktop.check_daemon": "守護程序在該工作階段中作為登入服務執行",
