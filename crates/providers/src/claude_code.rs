@@ -140,7 +140,7 @@ fn personal_instructions() -> Vec<String> {
     let config = std::env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|d| !d.is_empty())
         .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| std::path::PathBuf::from(h).join(".claude")));
+        .or_else(|| ["HOME", "USERPROFILE"].iter().find_map(|k| std::env::var_os(k).filter(|h| !h.is_empty())).map(|h| std::path::PathBuf::from(h).join(".claude")));
     config.map(|c| vec![c.join("CLAUDE.md").to_string_lossy().into_owned(), c.join("rules").join("**").to_string_lossy().into_owned()]).unwrap_or_default()
 }
 
@@ -2080,9 +2080,14 @@ mod tests {
         assert_eq!(settings["language"], json!(""), "an empty language drops Claude Code's \"Always respond in …\"");
         assert_eq!(settings["outputStyle"], json!("default"));
         let excluded: Vec<String> = serde_json::from_value(settings["claudeMdExcludes"].clone()).unwrap();
-        let config = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".claude"));
-        assert!(excluded.contains(&config.join("CLAUDE.md").to_string_lossy().into_owned()), "{excluded:?}");
-        assert!(excluded.iter().all(|e| e.starts_with(&*config.to_string_lossy())), "only the personal ones, never a project's: {excluded:?}");
+        let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+            .filter(|d| !d.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| ["HOME", "USERPROFILE"].iter().find_map(|k| std::env::var_os(k).filter(|h| !h.is_empty())).map(|h| std::path::PathBuf::from(h).join(".claude")));
+        if let Some(config) = config {
+            assert!(excluded.contains(&config.join("CLAUDE.md").to_string_lossy().into_owned()), "{excluded:?}");
+            assert!(excluded.iter().all(|e| e.starts_with(&*config.to_string_lossy())), "only the personal ones, never a project's: {excluded:?}");
+        }
         assert!(!args.iter().any(|a| a == "--bare" || a == "--setting-sources"), "the login and the person's other settings stay");
         // The person's own plain conversation keeps their setup.
         assert!(!turn_args(&TurnRequest { prompt: "x", ..Default::default() }).iter().any(|a| a == "--settings"));

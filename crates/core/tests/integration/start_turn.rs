@@ -263,7 +263,7 @@ impl Names {
         }
         put(&std::env::temp_dir(), "tmp");
         // Where the host's own Claude Code setup is, whose personal CLAUDE.md a member never loads.
-        let config = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".claude")));
+        let config = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from).or_else(|| ["HOME", "USERPROFILE"].iter().find_map(|k| std::env::var_os(k).filter(|h| !h.is_empty())).map(|h| Path::new(&h).join(".claude")));
         if let Some(config) = config {
             put(&config, "claude-config");
         }
