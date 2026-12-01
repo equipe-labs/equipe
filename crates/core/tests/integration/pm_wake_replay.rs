@@ -53,7 +53,7 @@ fn text(kind: &str, note: &str) -> String {
 }
 
 fn replay() -> (Tally, BTreeMap<String, usize>) {
-    let squads: Vec<Squad> = serde_json::from_str(include_str!("fixtures/pm_wakes_7d.json")).unwrap();
+    let squads: Vec<Squad> = serde_json::from_str(include_str!("../fixtures/pm_wakes_7d.json")).unwrap();
     let mut gate = Gate::default();
     let mut t = Tally::default();
     let mut held_by_squad = BTreeMap::new();
@@ -106,7 +106,7 @@ fn a_week_of_real_wakes_replayed() {
 fn every_change_wakes_the_pm() {
     // Over the same fixture: a held-back note never follows a board change,
     // other news, or another kind of turn since the last wake of its kind.
-    let squads: Vec<Squad> = serde_json::from_str(include_str!("fixtures/pm_wakes_7d.json")).unwrap();
+    let squads: Vec<Squad> = serde_json::from_str(include_str!("../fixtures/pm_wakes_7d.json")).unwrap();
     for squad in &squads {
         let mut gate = Gate::default();
         let mut last: BTreeMap<String, (String, u64, u64)> = BTreeMap::new();

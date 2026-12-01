@@ -1,0 +1,11 @@
+## args
+-p
+--input-format stream-json
+--replay-user-messages
+--output-format stream-json
+--verbose
+--include-partial-messages
+--permission-mode dontAsk
+## prompt
+what is here?
+## env
