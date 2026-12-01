@@ -412,11 +412,11 @@ pub fn field_map_checks(dir: &Path) -> Vec<Check> {
             }
             if p.is_dir() {
                 stack.push(p);
-            } else if ["html", "js", "mjs", "json", "geojson", "ts", "tsx", "jsx", "csv", "svg"].iter().any(|x| name.ends_with(&format!(".{x}"))) {
-                if let Ok(t) = std::fs::read_to_string(&p) {
-                    text.push_str(&t);
-                    text.push('\n');
-                }
+            } else if ["html", "js", "mjs", "json", "geojson", "ts", "tsx", "jsx", "csv", "svg"].iter().any(|x| name.ends_with(&format!(".{x}")))
+                && let Ok(t) = std::fs::read_to_string(&p)
+            {
+                text.push_str(&t);
+                text.push('\n');
             }
         }
     }

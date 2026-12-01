@@ -1242,7 +1242,7 @@ fn the_studio_grader_reads_a_list_kept_for_the_owner_as_the_owner() {
     assert_eq!(listed(&cookie), (true, true));
     // Locked for everyone, the owner too: not listed.
     let nobody = gated_studio(&root.join("nobody"), "return send(res, 401, { error: 'Locked' });", "");
-    assert_eq!(listed(&nobody).0, false);
+    assert!(!listed(&nobody).0);
     let _ = std::fs::remove_dir_all(&root);
 }
 
