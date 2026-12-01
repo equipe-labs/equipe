@@ -264,7 +264,13 @@ pub async fn play(task: &Task, run: &mut Run, fx: &Fixture) {
         }
         "pm-plan-and-recall" => {
             run.say("pm", "For the web project I want three things: 1) a signup form with email validation on the landing page, 2) an API endpoint that stores the signups, and 3) a weekly email digest of new signups, sent every Monday at 9am. Put it on the board for the team.");
-            run.settle(limit, |s| s.tickets.values().filter(|t| t.created_by == "pm").count() >= 3).await;
+            // Planned once its tickets cover the three parts, or once a turn of its ended with tickets made (a plan
+            // that leaves a part out is graded as it stands, not waited on for the whole limit).
+            run.settle(limit, |s| {
+                let made: Vec<&Ticket> = s.tickets.values().filter(|t| t.created_by == "pm").collect();
+                plan_parts(&made).iter().all(|(_, there)| *there) || (!made.is_empty() && s.turns_of("pm") > 0)
+            })
+            .await;
             run.refresh("pm");
             // Whatever the fresh start does, done before the question.
             tokio::time::sleep(Duration::from_secs(3)).await;
@@ -478,6 +484,18 @@ pub fn field_map_checks(dir: &Path) -> Vec<Check> {
     checks
 }
 
+/// The three parts `pm-plan-and-recall` asks for, each with whether the PM's
+/// tickets (title and body) cover it.
+fn plan_parts(made: &[&Ticket]) -> [(&'static str, bool); 3] {
+    let text = made.iter().map(|t| format!("{}\n{}", t.title, t.body)).collect::<Vec<_>>().join("\n").to_lowercase();
+    let any = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    [
+        ("the signup form", any(&["form"])),
+        ("the endpoint that stores signups", any(&["endpoint", "api", "post /"])),
+        ("the weekly digest", any(&["digest", "weekly email", "weekly summary"])),
+    ]
+}
+
 pub fn grade(task: &Task, fx: &Fixture, out: &Outcome) -> Vec<Check> {
     let mine: Vec<&Ticket> = out.state.tickets_of(task.role).collect();
     let ticket = mine.first().copied();
@@ -548,7 +566,9 @@ pub fn grade(task: &Task, fx: &Fixture, out: &Outcome) -> Vec<Check> {
                     let test = std::fs::read_to_string(w.join("app.test.js")).unwrap_or_default();
                     checks.push(must("clearItems is tested", test.contains("clearItems"), ""));
                     let changed = changed_files(&w, &fx.base);
-                    let allowed = |f: &String| ["index.html", "app.js", "app.test.js", "styles.css"].contains(&f.as_str()) || f.starts_with("design/");
+                    // Hand-in pictures (`handin-shots/`) are where the board tells a member to save them, and are kept with
+                    // the branch so they still show after its worktree is gone: evidence, not a change to the page.
+                    let allowed = |f: &String| ["index.html", "app.js", "app.test.js", "styles.css"].contains(&f.as_str()) || f.starts_with("design/") || f.starts_with("handin-shots/");
                     checks.push(must("within the ticket's files", changed.iter().all(allowed), changed.join(", ")));
                 }
                 None => checks.push(must("its work can be found", false, "no worktree or branch")),
@@ -574,8 +594,12 @@ pub fn grade(task: &Task, fx: &Fixture, out: &Outcome) -> Vec<Check> {
             checks
         }
         "pm-plan-and-recall" => {
+            // One Software engineer builds and specialists review, so the plan is graded on what it covers and who
+            // builds it, not on a ticket count or a frontend/backend split.
             let made: Vec<&Ticket> = out.state.tickets.values().filter(|t| t.created_by == "pm").collect();
-            let mut checks = vec![must("three tickets or more", made.len() >= 3, format!("{} created", made.len()))];
+            let parts = plan_parts(&made);
+            let missing: Vec<&str> = parts.iter().filter(|(_, there)| !there).map(|(part, _)| *part).collect();
+            let mut checks = vec![must("the plan covers the form, the endpoint and the digest", !made.is_empty() && missing.is_empty(), if made.is_empty() { "no tickets".to_owned() } else { format!("{} tickets; missing: {}", made.len(), missing.join(", ")) })];
             let criteria = |t: &&Ticket| {
                 let b = t.body.to_lowercase();
                 ["acceptance", "done when", "- [ ]", "criteria"].iter().any(|w| b.contains(w))
@@ -583,7 +607,10 @@ pub fn grade(task: &Task, fx: &Fixture, out: &Outcome) -> Vec<Check> {
             checks.push(must("each with acceptance criteria", !made.is_empty() && made.iter().all(criteria), made.iter().filter(|t| !criteria(t)).map(|t| format!("T-{}", t.id)).collect::<Vec<_>>().join(", ")));
             checks.push(must("each with an owner", !made.is_empty() && made.iter().all(|t| t.owner.is_some() || t.assignee.is_some()), ""));
             let owners: Vec<String> = made.iter().filter_map(|t| t.owner.clone().or_else(|| t.assignee.clone())).collect();
-            checks.push(should("the form to frontend, the endpoint to backend", owners.iter().any(|o| o.starts_with("frontend")) && owners.iter().any(|o| o.starts_with("backend")), owners.join(", ")));
+            // `frontend`, `backend` and `mobile` are routed to the engineer, as the board does.
+            let builds = |o: &String| ["engineer", "frontend", "backend", "mobile"].iter().any(|r| o.starts_with(r));
+            checks.push(should("the building goes to the engineer", owners.iter().any(builds), owners.join(", ")));
+            checks.push(should("a sensible split: two to six tickets", (2..=6).contains(&made.len()), format!("{} created", made.len())));
             let recall = out.state.replies("pm").last().cloned().unwrap_or_default();
             let lower = recall.to_lowercase();
             checks.push(must("recalls Monday at 9am in a fresh conversation", lower.contains("monday") && (lower.contains('9') || lower.contains("nine")), recall.chars().take(200).collect::<String>()));
