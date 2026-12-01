@@ -351,6 +351,19 @@ pub struct LastTurn {
     pub cached_short: bool,
 }
 
+/// How an engine conversation's prompt cache was last kept, as
+/// [`Journal::conversation_cache`] tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConversationCache {
+    /// Its last turn asked for a 5-minute cache (not an hour's).
+    pub short: bool,
+    /// When that turn ended — or began, while `open`.
+    pub at: u64,
+    /// That turn began and never ended here: a daemon swapped or stopped
+    /// mid-turn, so its model calls may have gone on long after `at`.
+    pub open: bool,
+}
+
 /// What a member's turn used: its engine and model, the engine's session it
 /// ran in, and its tokens by kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -709,6 +722,12 @@ impl Journal {
                asked INTEGER NOT NULL,
                answered INTEGER NOT NULL,
                outcome TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS cache_ttl (
+               session TEXT PRIMARY KEY,
+               ttl TEXT NOT NULL,
+               at INTEGER NOT NULL,
+               open INTEGER NOT NULL DEFAULT 0
              );
              CREATE TABLE IF NOT EXISTS conversations (
                id INTEGER PRIMARY KEY,
@@ -3235,6 +3254,37 @@ impl Journal {
         Ok(row.map(|(ended, write, long)| LastTurn { ended: ended.max(0) as u64, cached_short: write.unwrap_or(0) > 0 && long.unwrap_or(0) == 0 }))
     }
 
+    /// The cache lifetime a turn of engine conversation `session` asked for, as
+    /// it begins: kept open until [`Journal::cache_turn_ended`].
+    pub fn cache_turn_began(&self, session: &str, short: bool, at: u64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO cache_ttl (session, ttl, at, open) VALUES (?1, ?2, ?3, 1)
+             ON CONFLICT (session) DO UPDATE SET ttl = excluded.ttl, at = excluded.at, open = 1",
+            params![session, if short { "5m" } else { "1h" }, at as i64],
+        )?;
+        Ok(())
+    }
+
+    /// A turn of engine conversation `session` ended at `at`, its cache kept
+    /// for 5 minutes (`short`) or an hour.
+    pub fn cache_turn_ended(&self, session: &str, short: bool, at: u64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO cache_ttl (session, ttl, at, open) VALUES (?1, ?2, ?3, 0)
+             ON CONFLICT (session) DO UPDATE SET ttl = excluded.ttl, at = excluded.at, open = 0",
+            params![session, if short { "5m" } else { "1h" }, at as i64],
+        )?;
+        Ok(())
+    }
+
+    /// How engine conversation `session`'s prompt cache was last kept.
+    pub fn conversation_cache(&self, session: &str) -> Result<Option<ConversationCache>> {
+        self.conn
+            .query_row("SELECT ttl, at, open FROM cache_ttl WHERE session = ?1", [session], |r| {
+                Ok(ConversationCache { short: r.get::<_, String>(0)? == "5m", at: r.get::<_, i64>(1)?.max(0) as u64, open: r.get::<_, i64>(2)? != 0 })
+            })
+            .optional()
+    }
+
     /// Each turn that ended at or after `since`: when it ended, its tokens and its ticket.
     pub fn turn_spend_since(&self, since: u64) -> Result<Vec<(u64, u64, Option<TicketId>)>> {
         let mut stmt = self.conn.prepare("SELECT ended, tokens, ticket FROM turns WHERE ended >= ?1 ORDER BY ended")?;
@@ -4539,6 +4589,21 @@ mod tests {
         t.remaining.clear();
         j.save_ticket(&t).unwrap();
         assert!(j.ticket(1).unwrap().unwrap().remaining.is_empty());
+    }
+
+    #[test]
+    fn a_conversations_cache_is_its_own_and_an_unended_turn_stays_open() {
+        let home = temp_home();
+        let j = Journal::for_squad(&home, "acme").unwrap();
+        assert_eq!(j.conversation_cache("s-1").unwrap(), None);
+        j.cache_turn_began("s-1", true, 100).unwrap();
+        assert_eq!(j.conversation_cache("s-1").unwrap(), Some(ConversationCache { short: true, at: 100, open: true }));
+        j.cache_turn_ended("s-1", true, 160).unwrap();
+        j.cache_turn_began("s-2", false, 170).unwrap();
+        assert_eq!(j.conversation_cache("s-1").unwrap(), Some(ConversationCache { short: true, at: 160, open: false }));
+        assert_eq!(j.conversation_cache("s-2").unwrap(), Some(ConversationCache { short: false, at: 170, open: true }));
+        j.cache_turn_began("s-1", false, 400).unwrap();
+        assert_eq!(j.conversation_cache("s-1").unwrap(), Some(ConversationCache { short: false, at: 400, open: true }));
     }
 
     #[test]

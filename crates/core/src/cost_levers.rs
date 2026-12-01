@@ -47,6 +47,13 @@
 //!   hosted teams' PM calls this took their cache cost 11% below an hour
 //!   throughout (one busy team: 10%; the busiest squad: 2%). The prompt itself
 //!   is unchanged: this is the same work, cached for a different time.
+//!   Each conversation goes by its own last turn ([`conversation_short_cache`]):
+//!   the member's latest turn may be another conversation's, or a turn a
+//!   daemon swap cut off before it was counted, and an hour's request right
+//!   after a 5-minute one rewrote the whole conversation (hosted PMs, a week
+//!   to 2026-12-01: four of them, all on waking into an engine update). The
+//!   ledger is told which conversation a call is on and the lifetime asked
+//!   ([`cache_headers`]), so a cold call's cause can be read from it.
 use crate::roles;
 
 /// The environment variable that turns the profile on.
@@ -177,16 +184,70 @@ pub const CACHE_SHORT: u64 = 5 * 60;
 /// one that kept 5 minutes keeps 5 minutes too: an hour's request would not
 /// read what that one wrote. Every other PM and desk turn keeps the hour.
 pub fn cache_ttl(kind: TurnKind, idle: Option<u64>, last_short: bool) -> Vec<(String, String)> {
+    cache_env(short_cache(kind, idle, last_short))
+}
+
+/// Whether a turn of `kind` keeps its cache 5 minutes (`Some(true)`), an hour
+/// (`Some(false)`), or Claude Code's own (`None`, lanes): [`cache_ttl`]'s choice.
+pub fn short_cache(kind: TurnKind, idle: Option<u64>, last_short: bool) -> Option<bool> {
     match kind {
-        TurnKind::Pm | TurnKind::PmWake | TurnKind::Desk => {
-            let short = idle.is_some_and(|s| s > CACHE_HOUR || (last_short && s <= CACHE_SHORT));
-            vec![
-                ("CLAUDE_CODE_PROMPT_CACHE_TTL".to_owned(), if short { "5m" } else { "1h" }.to_owned()),
-                ("CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL".to_owned(), "5m".to_owned()),
-            ]
-        }
-        TurnKind::Ticket | TurnKind::Design | TurnKind::DesignQa => Vec::new(),
+        TurnKind::Pm | TurnKind::PmWake | TurnKind::Desk => Some(idle.is_some_and(|s| s > CACHE_HOUR || (last_short && s <= CACHE_SHORT))),
+        TurnKind::Ticket | TurnKind::Design | TurnKind::DesignQa => None,
     }
+}
+
+/// [`short_cache`] for a turn that goes on an engine conversation whose own
+/// last turn is known (`conversation`: its cache was 5 minutes, how long ago
+/// that turn ended — or began, if it never ended — and whether it never
+/// ended). A conversation's cache is its own: the member's other
+/// conversations (the PM has one per project and one for the team) say
+/// nothing of it, so the member's last turn (`idle`, `last_short`) is only
+/// the fallback for a conversation with no turn kept yet.
+///
+/// An hour's request doesn't read what was written for 5 minutes, so while a
+/// 5-minute write may still be there the turn keeps 5 minutes. A turn that
+/// began and never ended (its daemon swapped mid-turn, as an engine update on
+/// waking does) may have called the model until moments ago: after it, 5
+/// minutes too, up to an hour — a 5-minute write that turns out to be gone
+/// costs less than an hour's, so nothing is lost either way.
+pub fn conversation_short_cache(kind: TurnKind, conversation: Option<(bool, u64, bool)>, idle: Option<u64>, last_short: bool) -> Option<bool> {
+    match conversation {
+        Some((short, since, open)) => {
+            if short && (since <= CACHE_SHORT || (open && since <= CACHE_HOUR)) && short_cache(kind, Some(since), true).is_some() {
+                return Some(true);
+            }
+            short_cache(kind, Some(since), short)
+        }
+        None => short_cache(kind, idle, last_short),
+    }
+}
+
+/// The environment for a [`short_cache`] choice.
+pub fn cache_env(short: Option<bool>) -> Vec<(String, String)> {
+    match short {
+        Some(short) => vec![
+            ("CLAUDE_CODE_PROMPT_CACHE_TTL".to_owned(), if short { "5m" } else { "1h" }.to_owned()),
+            ("CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL".to_owned(), "5m".to_owned()),
+        ],
+        None => Vec::new(),
+    }
+}
+
+/// The `ANTHROPIC_CUSTOM_HEADERS` lines that let the ledger tell a cold call's
+/// cause: which engine conversation it is (a short hash of its id, never the
+/// id; `new` for one not started yet) and the cache lifetime asked for.
+pub fn cache_headers(conversation: Option<&str>, short: Option<bool>) -> String {
+    let conv = conversation.map_or_else(|| "new".to_owned(), |c| format!("{:08x}", fnv(c) as u32));
+    let mut lines = vec![format!("x-equipe-conv: {conv}")];
+    if let Some(short) = short {
+        lines.push(format!("x-equipe-ttl: {}", if short { "5m" } else { "1h" }));
+    }
+    lines.join("\n")
+}
+
+/// FNV-1a: a stable hash across builds (std's isn't).
+fn fnv(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
 }
 
 /// `existing` custom headers with `added` after them: nothing the person or
@@ -267,6 +328,36 @@ mod tests {
             assert!(cache_ttl(kind, None, false).is_empty(), "{kind:?}: lanes call every few seconds and keep Claude Code's 5 minutes");
             assert!(cache_ttl(kind, Some(10 * CACHE_HOUR), true).is_empty(), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn a_conversation_keeps_the_lifetime_its_own_cache_was_written_for() {
+        let short = |conv, idle, last_short| conversation_short_cache(TurnKind::PmWake, conv, idle, last_short);
+        // Seconds after its own 5-minute turn: 5 minutes, whatever the member's other conversation did last.
+        assert_eq!(short(Some((true, 25, false)), Some(5), false), Some(true));
+        // A turn cut by a daemon swap 20 minutes after it began, 5 minutes: it may have called until just now.
+        assert_eq!(short(Some((true, 20 * 60, true)), Some(5), false), Some(true));
+        // Its 5-minute turn ended long enough ago that the cache is gone: back to the hour.
+        assert_eq!(short(Some((true, 20 * 60, false)), Some(5), true), Some(false));
+        // Its last turn kept the hour: the hour, within it; past it, a fresh write at the 5-minute price.
+        assert_eq!(short(Some((false, 30, false)), Some(5), true), Some(false));
+        assert_eq!(short(Some((false, 2 * CACHE_HOUR, false)), Some(5), false), Some(true));
+        assert_eq!(short(Some((true, 2 * CACHE_HOUR, true)), Some(5), false), Some(true));
+        // Nothing kept of it yet: the member's last turn, as before.
+        assert_eq!(short(None, Some(30), true), Some(true));
+        assert_eq!(short(None, Some(30), false), Some(false));
+        // Lanes keep Claude Code's own, whatever is known.
+        assert_eq!(conversation_short_cache(TurnKind::Ticket, Some((true, 25, true)), Some(5), true), None);
+    }
+
+    #[test]
+    fn the_cache_headers_name_the_conversation_by_a_short_hash_only() {
+        let h = cache_headers(Some("4b1c2a7e-1111-2222-3333-444455556666"), Some(true));
+        assert_eq!(h, cache_headers(Some("4b1c2a7e-1111-2222-3333-444455556666"), Some(true)), "stable");
+        assert!(!h.contains("4b1c2a7e-1111"), "{h}");
+        assert!(h.starts_with("x-equipe-conv: ") && h.ends_with("\nx-equipe-ttl: 5m"), "{h}");
+        assert_eq!(cache_headers(None, None), "x-equipe-conv: new");
+        assert_eq!(cache_headers(None, Some(false)), "x-equipe-conv: new\nx-equipe-ttl: 1h");
     }
 
     fn ttl(env: &[(String, String)]) -> Option<String> {
