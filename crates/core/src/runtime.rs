@@ -867,6 +867,7 @@ pub fn start(config: Config) -> (Handle, UnboundedReceiver<Event>) {
         system_said: Vec::new(),
         operator_said: HashMap::new(),
         pm_woken: HashSet::new(),
+        cache_short: HashMap::new(),
         charter_prints: std::sync::Mutex::new(HashMap::new()),
         unseen_told: HashMap::new(),
         pm_batch: None,
@@ -1646,6 +1647,9 @@ struct Runtime {
     /// PMs equipe itself woke (a notice, a hand-in, a routine) whose turn hasn't started yet:
     /// that turn is a `pm_wake` in the spend ledger, not the person's conversation.
     pm_woken: HashSet<SessionId>,
+    /// The prompt-cache lifetime each running turn asked for (5 minutes: `true`), kept on its
+    /// conversation as the turn ends (`Journal::cache_turn_ended`).
+    cache_short: HashMap<SessionId, bool>,
     /// Each member's charter as its last turn sent it ([`Self::note_charter`]).
     charter_prints: std::sync::Mutex<HashMap<SessionId, CharterPrint>>,
     /// The pictures each conversation was last told the person can't see
@@ -2936,6 +2940,10 @@ impl Runtime {
                 }
                 if let Some(turn) = &turn {
                     let _ = journal.record_turn_use(turn, turn_use.as_ref());
+                    // The conversation's cache, kept as this turn left it, for its next turn's lifetime.
+                    if let (Some(short), Some(conversation)) = (self.cache_short.remove(&id), turn_use.as_ref().and_then(|u| u.session.as_deref())) {
+                        let _ = journal.cache_turn_ended(conversation, short, turn.ended);
+                    }
                     // Tokens spent on the premium family stay on the ticket, for the person to see.
                     if let (Some(ticket), Some(used)) = (turn.ticket, &turn_use)
                         && used.model.as_deref().is_some_and(|m| crate::tiers::is_premium(used.engine, m))
@@ -6994,23 +7002,39 @@ runbooks and reports live there, and work across the projects or on running them
                     if effort.is_none() {
                         effort = cost_levers::lane_effort(session.member.as_ref().map_or("", |m| m.role.as_str()), kind).map(str::to_owned);
                     }
+                    // How long the member has gone without a turn, by the wall clock (a daemon
+                    // restart or a machine asleep leaves no in-memory instant to go by), and
+                    // what its last turn cached for; and the same of this very conversation,
+                    // whose cache is the one this turn reads (`cost_levers::conversation_short_cache`).
+                    let now = now_secs();
+                    let journal = session.squad.as_deref().and_then(|s| self.journals.get(s));
+                    let last = session.member.as_ref().zip(journal).and_then(|(m, j)| j.member_last_turn(&m.name).ok().flatten());
+                    let idle = last.map(|l| now.saturating_sub(l.ended));
+                    let conversation = resume
+                        .as_deref()
+                        .zip(journal)
+                        .and_then(|(r, j)| j.conversation_cache(r).ok().flatten())
+                        .map(|c| (c.short, now.saturating_sub(c.at), c.open));
+                    let short = cost_levers::conversation_short_cache(kind, conversation, idle, last.is_some_and(|l| l.cached_short));
+                    if let (Some(short), Some(r), Some(j)) = (short, resume.as_deref(), journal) {
+                        let _ = j.cache_turn_began(r, short, now);
+                    }
+                    match short {
+                        Some(short) => self.cache_short.insert(id, short),
+                        None => self.cache_short.remove(&id),
+                    };
                     if let Some(m) = &session.member {
-                        let added = cost_levers::headers(&m.name, &m.role, ticket.map(u64::from), kind);
+                        let added = format!(
+                            "{}\n{}",
+                            cost_levers::headers(&m.name, &m.role, ticket.map(u64::from), kind),
+                            cost_levers::cache_headers(resume.as_deref(), short)
+                        );
                         let at = env.iter().position(|(k, _)| k == "ANTHROPIC_CUSTOM_HEADERS");
                         let existing = at.map(|i| env.remove(i).1).or_else(|| std::env::var("ANTHROPIC_CUSTOM_HEADERS").ok());
                         env.push(("ANTHROPIC_CUSTOM_HEADERS".to_owned(), cost_levers::merged(existing.as_deref(), &added)));
                     }
                     env.extend(cost_levers::output_caps());
-                    // How long the member has gone without a turn, by the wall clock (a daemon
-                    // restart or a machine asleep leaves no in-memory instant to go by), and
-                    // what its last turn cached for.
-                    let last = session
-                        .member
-                        .as_ref()
-                        .zip(session.squad.as_deref())
-                        .and_then(|(m, s)| self.journals.get(s)?.member_last_turn(&m.name).ok().flatten());
-                    let idle = last.map(|l| now_secs().saturating_sub(l.ended));
-                    env.extend(cost_levers::cache_ttl(kind, idle, last.is_some_and(|l| l.cached_short)));
+                    env.extend(cost_levers::cache_env(short));
                     // Its side work on the standard model, unless the person chose this ticket's.
                     let person = ticket
                         .zip(session.squad.as_deref())
