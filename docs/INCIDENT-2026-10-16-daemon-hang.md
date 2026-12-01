@@ -228,7 +228,7 @@ loop read or wrote waited on it.
   until a ticket or a run changes — this connection's changes are counted by
   temporary triggers, another connection's by SQLite's `data_version` — and
   the runs come in the same query. On a synthetic 2,000-ticket board
-  (`crates/core/tests/big_squad.rs`): a full read 15.6 → 1.1 ms, a hello
+  (`crates/core/tests/integration/big_squad.rs`): a full read 15.6 → 1.1 ms, a hello
   39.5 → 1.4 ms, the minute tick 79 → 13 ms, `create_ticket` 46 → 11 ms.
 * **The squad folder's saves around a desk turn** (`save_persons_changes`
   before it, `save_desk_changes` after it) ran git in the squad folder on the

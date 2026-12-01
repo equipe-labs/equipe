@@ -90,7 +90,7 @@ async fn the_persons_routine_is_kept_run_on_their_click_and_handed_to_the_pm() {
     std::fs::create_dir_all(&project).unwrap();
     let home = scratch("home");
     squads::create(&home, "acme", &project).unwrap();
-    // Without the weekly check-in a new squad starts with, nor the retro its PM brings (`tests/heartbeat.rs`).
+    // Without the weekly check-in a new squad starts with, nor the retro its PM brings (`heartbeat.rs`).
     let journal = equipe_core::journal::Journal::for_squad(&home, "acme").unwrap();
     journal.set_routines(&[]).unwrap();
     journal.set_role_routine_added("pm").unwrap();

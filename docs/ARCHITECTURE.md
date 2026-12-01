@@ -418,7 +418,7 @@ daemon, off its loop ──▶ xcrun simctl + AXe (iOS) · adb + emulator (Andro
 - Installing AXe is the person's call, on an approval card (`phone::INSTALL`); a report reaches
   the ticket's record and the member's conversation as a note the desktop draws as a card.
 - Offered nowhere else: a squad without a mobile app, and every other role, get exactly what they
-  got before (`tests/members_without_phone.rs` pins it).
+  got before (`tests/integration/members_without_phone.rs` pins it).
 
 ### Plans are notes; tickets are commitments
 
@@ -1055,7 +1055,7 @@ shows what is read and from which file (`PostHog 700951 · $pageview · 1d (keys
 reading, an error (an API's refusal is kept as its status and own words,
 blanked) or on a screen. Unless the PM says otherwise an API signal expects
 `at_least 0`: it fails only when the number can't be read. Tested against
-stand-in APIs in `crates/core/tests/signal_sources.rs`.
+stand-in APIs in `crates/core/tests/integration/signal_sources.rs`.
 
 **On screens.** Every screen gets the squad's signals with their last 30
 readings (`Snapshot.signals`, `Event::SignalsChanged` on each reading or

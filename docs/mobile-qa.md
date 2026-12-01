@@ -7,7 +7,7 @@ by frame**, and hand the person a report — a verdict per step with the frame t
 the recording to play.
 
 Nothing changes for any other member, or for a squad without a mobile app: their charters, skills
-and tools stay byte for byte what they were (`crates/core/tests/members_without_phone.rs`).
+and tools stay byte for byte what they were (`crates/core/tests/integration/members_without_phone.rs`).
 
 ## What a member gets
 

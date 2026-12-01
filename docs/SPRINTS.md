@@ -256,4 +256,4 @@ A team hosted on the equipe platform has no PostHog connection; its products sen
 - **The review's glance.** Reviews and plannings add visitors, page views, the product's own key events and day-1/day-7 return (as citable evidence, week against the week before), plus top sources and running experiments in plain lines, from `GET /v1/metrics?days=7`. If the platform can't be reached the review says so and goes on.
 - **What the PM is told.** To test a hypothesis as an A/B, set `split.flag` to a platform experiment key; the engineer creates it with the platform tool `create_experiment` (its `goal_event` is the conversion) and uses `equipe.variant(key)` and `equipe.track(event)` in the product.
 
-Code: `crates/core/src/sprint/platform.rs`; tests in `crates/core/tests/sprint_platform.rs` (a stand-in platform over HTTP).
+Code: `crates/core/src/sprint/platform.rs`; tests in `crates/core/tests/integration/sprint_platform.rs` (a stand-in platform over HTTP).
