@@ -33,6 +33,14 @@ updated: 2026-11-21
 Pictures sit beside it: `design/screens/<slug>/design.png` (the design), `built-1280.png` and `built-390.png` (the
 built screen; in a scaffolded project `npm run build && npm run shots` writes them from each spec's `route`). The team's Design view reads these files, so a spec without them shows as unbuilt.
 
+## The screen's pattern
+
+Every new screen starts from equipe's screen pattern for it: `ui_search_patterns` (the screen and the business, in plain
+words), then `ui_get_pattern` for a checklist, the states to handle, reference screens from top apps and a recipe
+component. The PM names it in the screen's ticket (`Pattern: booking`), the designer adds `pattern: <id>` to the spec's
+front matter, the engineer starts from its recipe when it fits, and design acceptance checks the built screenshots
+against its checklist and references (structure, hierarchy and states, never their look).
+
 ## Plan
 
 The PM's ticket for a screen carries `Design spec: design/screens/<slug>.md` (or "designer writes it first") and

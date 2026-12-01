@@ -33,6 +33,8 @@ it, not from scratch:
 
 - Read its summary and look at its flagged pictures and the changed states only. Don't shoot every condition again,
   and don't re-measure what it measured; a finding it marks as there before isn't this change's.
+- Check the screen against its pattern (`ui_get_pattern` for the id in the spec or ticket): its checklist, its states
+  and its reference pictures.
 - Spend your look on what it can't judge: whether the changed screens match the spec or mockup and what the ticket
   asked, their states (empty, loading, error, long text, hover, focus), and whether a flagged finding truly costs the
   person something.
