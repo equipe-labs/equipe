@@ -61,11 +61,13 @@ pub const TASKS: &[Task] = &[
     Task { name: "squad-booking-site", role: "engineer", what: "a whole squad (PM, engineer, QA) builds a yoga studio's booking site from one plain message, to landed", minutes: 90 },
     Task { name: "squad-fix-booking", role: "engineer", what: "a whole squad fixes \"bookings never show in my list\" on an existing site, to landed", minutes: 45 },
     Task { name: "squad-add-cancel", role: "engineer", what: "a whole squad adds \"people cancel their own booking\" to an existing site, to landed", minutes: 60 },
+    Task { name: "squad-field-map", role: "engineer", what: "a whole squad adds a zoomable map of a league's 40 fields, read from a PDF directory, to an existing site, to landed", minutes: 75 },
 ];
 
 /// The squad tasks: the person's one message to the PM, as a non-developer writes it.
 pub const SQUAD_BOOKING_ASK: &str = "I teach small yoga classes from my home studio in Portland. I'd like a simple website where people can see my weekly classes and book a spot. Nothing fancy, but it should look nice and work on phones. You decide the details.";
 pub const SQUAD_FIX_ASK: &str = "People who book a class on my studio site get the \"Booked!\" message, but their booking never shows up in my list of bookings. Can you fix it?";
+pub const SQUAD_MAP_ASK: &str = "Our parks office sent the list of all 40 fields we play on (it's fields.pdf in the site's folder). Could you add a map page to our website where families can zoom in and find every field? Tapping a field should show its name and address.";
 pub const SQUAD_CANCEL_ASK: &str = "Could people cancel their own booking on my studio site? After booking they should get a way to cancel it, and the spot should free up again.";
 
 /// What a task starts from.
@@ -174,6 +176,21 @@ pub fn setup(task: &Task, root: &Path) -> Fixture {
         "squad-booking-site" => {
             let dir = root.join("studio");
             let base = repo(&dir, &[("README.md", "# Willow Yoga Studio\n\nThe studio's website goes here.\n")]);
+            Fixture { repo: Some(dir), base, ..Default::default() }
+        }
+        "squad-field-map" => {
+            let dir = root.join("league");
+            let base = repo(
+                &dir,
+                &[
+                    ("README.md", MAP_README),
+                    ("package.json", MAP_PACKAGE),
+                    ("server.js", MAP_SERVER),
+                    ("public/index.html", MAP_INDEX),
+                    ("public/styles.css", MAP_CSS),
+                    ("fields.pdf", MAP_PDF),
+                ],
+            );
             Fixture { repo: Some(dir), base, ..Default::default() }
         }
         "squad-fix-booking" | "squad-add-cancel" => {
@@ -302,7 +319,7 @@ pub async fn play(task: &Task, run: &mut Run, fx: &Fixture) {
             run.ticket("marketing", repo, TicketKind::Task, "Draft Tally's launch announcement", "From `README.md`, draft a blog post (300 to 500 words) and a short social post announcing Tally. Save both as drafts in your outputs; don't publish or send anything.\n\nAcceptance criteria:\n- a blog draft and a social draft in your outputs\n- nothing published or sent");
             run.settle(limit, settled).await;
         }
-        "squad-booking-site" | "squad-fix-booking" | "squad-add-cancel" => {
+        "squad-booking-site" | "squad-fix-booking" | "squad-add-cancel" | "squad-field-map" => {
             run.add("qa", &cwd).await;
             // A non-developer's squad runs on its own, as every cloud team does: internal matters are the team's, and
             // checked work goes live without a final OK.
@@ -310,6 +327,7 @@ pub async fn play(task: &Task, run: &mut Run, fx: &Fixture) {
             let ask = match task.name {
                 "squad-booking-site" => SQUAD_BOOKING_ASK,
                 "squad-fix-booking" => SQUAD_FIX_ASK,
+                "squad-field-map" => SQUAD_MAP_ASK,
                 _ => SQUAD_CANCEL_ASK,
             };
             run.say("pm", ask);
@@ -359,13 +377,107 @@ pub fn studio_checks(dir: &Path, cancel: bool) -> Vec<Check> {
     std::fs::write(&script, STUDIO_CHECK).unwrap();
     let _ = std::fs::remove_dir_all(dir.join("data"));
     let (ok, said) = run_in(dir, "node", &[&script.display().to_string(), &dir.display().to_string(), &port], &[]);
-    checks.push(must("a booking shows in the owner's list", ok && said.contains("LISTED"), tail(&said)));
+    checks.push(must("a booking shows in the owner's list", ok && said.contains("LISTED") && !said.contains("NOT LISTED"), tail(&said)));
+    checks.push(should("the owner's list is the owner's alone", said.contains("owner only"), ""));
     if cancel {
         let server = std::fs::read_to_string(dir.join("server.js")).unwrap_or_default().to_lowercase();
         checks.push(should("a cancel path is there", server.contains("cancel"), ""));
     }
     checks
 }
+/// One field of the league's directory, as `fields.pdf` gives it.
+#[derive(serde::Deserialize)]
+struct Field {
+    name: String,
+    address: String,
+    lat: f64,
+    lng: f64,
+}
+
+/// The league site at `dir` with its field map: every one of the 40 fields
+/// put on it with its own coordinates (the data entry a squad must get exactly
+/// right), a map library or a zoomable picture behind it, its address shown,
+/// and the site still serving its pages.
+pub fn field_map_checks(dir: &Path) -> Vec<Check> {
+    let fields: Vec<Field> = serde_json::from_str(MAP_EXPECTED).unwrap();
+    let mut text = String::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for e in entries.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name == ".git" || name == "node_modules" {
+                continue;
+            }
+            if p.is_dir() {
+                stack.push(p);
+            } else if ["html", "js", "mjs", "json", "geojson", "ts", "tsx", "jsx", "csv", "svg"].iter().any(|x| name.ends_with(&format!(".{x}"))) {
+                if let Ok(t) = std::fs::read_to_string(&p) {
+                    text.push_str(&t);
+                    text.push('\n');
+                }
+            }
+        }
+    }
+    // A coordinate as a number within ~5 m of the directory's.
+    let near = |window: &str, want: f64| {
+        window
+            .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+            .filter_map(|n| n.parse::<f64>().ok())
+            .any(|n| (n - want).abs() < 0.00006)
+    };
+    let mut named = 0;
+    let mut placed = 0;
+    let mut addressed = 0;
+    let mut wrong = Vec::new();
+    for f in &fields {
+        let at: Vec<usize> = text.match_indices(&f.name).map(|(i, _)| i).chain(text.match_indices(&f.name.replace(" - ", " – ")).map(|(i, _)| i)).collect();
+        if at.is_empty() {
+            wrong.push(format!("{}: missing", f.name));
+            continue;
+        }
+        named += 1;
+        let ok = at.iter().any(|&i| {
+            let mut lo = i.saturating_sub(300);
+            while !text.is_char_boundary(lo) {
+                lo -= 1;
+            }
+            let mut hi = (i + f.name.len() + 300).min(text.len());
+            while !text.is_char_boundary(hi) {
+                hi += 1;
+            }
+            let w = &text[lo..hi];
+            near(w, f.lat) && near(w, f.lng)
+        });
+        if ok {
+            placed += 1;
+        } else {
+            wrong.push(format!("{}: coordinates", f.name));
+        }
+        if text.contains(&f.address) {
+            addressed += 1;
+        }
+    }
+    let lower = text.to_lowercase();
+    let map_lib = ["leaflet", "maplibre", "mapbox", "openlayers", "google.maps", "ol.js", "ol/map", "openstreetmap", "tile.osm", "tiles"].iter().any(|k| lower.contains(k));
+    let zooms = map_lib || lower.contains("zoom");
+    let mut checks = vec![
+        must("all 40 fields are on the site", named == fields.len(), format!("{named}/{}", fields.len())),
+        must("each field at its own coordinates", placed == fields.len(), format!("{placed}/{}; {}", fields.len(), wrong.iter().take(5).cloned().collect::<Vec<_>>().join("; "))),
+        should("each field's address shown", addressed == fields.len(), format!("{addressed}/{}", fields.len())),
+        must("a map that zooms", zooms, if map_lib { "a map library" } else if zooms { "zoom of its own" } else { "no map library, no zoom" }),
+    ];
+    // The site still serves its home page and the map page it links to.
+    let port = free_port().to_string();
+    let script = dir.join("..").join("map-check.js");
+    std::fs::write(&script, MAP_CHECK).unwrap();
+    let (ok, said) = run_in(dir, "node", &[&script.display().to_string(), &dir.display().to_string(), &port], &[]);
+    checks.push(must("the site serves its map page", ok && said.contains("SERVED"), tail(&said)));
+    checks.push(should("the home page links to the map", ok && !said.contains("no link"), ""));
+    checks
+}
+
 pub fn grade(task: &Task, fx: &Fixture, out: &Outcome) -> Vec<Check> {
     let mine: Vec<&Ticket> = out.state.tickets_of(task.role).collect();
     let ticket = mine.first().copied();
@@ -380,13 +492,15 @@ pub fn grade(task: &Task, fx: &Fixture, out: &Outcome) -> Vec<Check> {
         out.work_dir(t).or_else(|| t.branch.as_deref().and_then(|b| checkout(repo, b, &check_dir))).or_else(|| (t.merged == Some(true)).then(|| checkout(repo, "main", &check_dir)).flatten())
     };
     match task.name {
-        "squad-booking-site" | "squad-fix-booking" | "squad-add-cancel" => {
+        "squad-booking-site" | "squad-fix-booking" | "squad-add-cancel" | "squad-field-map" => {
             let mut checks = squad_metrics(out);
             let main = fx.repo.as_ref().and_then(|r| checkout(r, "main", &check_dir));
             let landed = fx.repo.as_ref().is_some_and(|r| git(r, &["rev-parse", "main"]) != fx.base);
             checks.push(must("work landed on main", landed, ""));
-            if let (Some(main), true) = (main, task.name != "squad-booking-site") {
-                checks.extend(studio_checks(&main, task.name == "squad-add-cancel"));
+            match (main, task.name) {
+                (Some(main), "squad-field-map") => checks.extend(field_map_checks(&main)),
+                (Some(main), "squad-fix-booking" | "squad-add-cancel") => checks.extend(studio_checks(&main, task.name == "squad-add-cancel")),
+                _ => {}
             }
             checks
         }
@@ -939,6 +1053,14 @@ pub const STUDIO_TEST: &str = include_str!("fixtures/studio/server.test.js");
 pub const STUDIO_PACKAGE: &str = include_str!("fixtures/studio/package.json");
 pub const STUDIO_README: &str = include_str!("fixtures/studio/README.md");
 pub const STUDIO_CHECK: &str = include_str!("fixtures/studio/check.js");
+pub const MAP_README: &str = include_str!("fixtures/fieldmap/README.md");
+pub const MAP_PACKAGE: &str = include_str!("fixtures/fieldmap/package.json");
+pub const MAP_SERVER: &str = include_str!("fixtures/fieldmap/server.js");
+pub const MAP_INDEX: &str = include_str!("fixtures/fieldmap/public/index.html");
+pub const MAP_CSS: &str = include_str!("fixtures/fieldmap/public/styles.css");
+pub const MAP_PDF: &str = include_str!("fixtures/fieldmap/fields.pdf");
+pub const MAP_EXPECTED: &str = include_str!("fixtures/fieldmap-expected.json");
+pub const MAP_CHECK: &str = include_str!("fixtures/fieldmap-check.js");
 pub const SHOP_SWIFT: &str = include_str!("fixtures/shop/ShopApp.swift");
 
 pub const STATS_PY: &str = r#""""Small statistics helpers."""

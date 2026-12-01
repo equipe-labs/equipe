@@ -1,0 +1,5 @@
+{
+  "name": "riverside-youth-soccer",
+  "private": true,
+  "scripts": { "start": "node server.js", "test": "node --test" }
+}

@@ -7011,6 +7011,13 @@ runbooks and reports live there, and work across the projects or on running them
                         .and_then(|(m, s)| self.journals.get(s)?.member_last_turn(&m.name).ok().flatten());
                     let idle = last.map(|l| now_secs().saturating_sub(l.ended));
                     env.extend(cost_levers::cache_ttl(kind, idle, last.is_some_and(|l| l.cached_short)));
+                    // Its side work on the standard model, unless the person chose this ticket's.
+                    let person = ticket
+                        .zip(session.squad.as_deref())
+                        .and_then(|(t, s)| self.journals.get(s)?.ticket(t).ok().flatten())
+                        .and_then(|t| t.model)
+                        .is_some_and(|m| m.pinned || m.by == equipe_protocol::tiers::TierBy::Person);
+                    env.extend(cost_levers::subagent_model(kind, session.member.as_ref().map_or("", |m| m.role.as_str()), model.as_deref(), person));
                 }
                 let memory = session.memory.clone();
                 let mut allowed: Vec<String> = mcp_config.iter().map(|_| format!("mcp__{MCP_SERVER}")).collect();

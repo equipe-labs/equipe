@@ -26,6 +26,16 @@
 //!   tools (a paying team's 2,000 calls: zero), and leaving them out took the
 //!   first call from 19.5k to 14.7k tokens; a blind A/B with the lighter
 //!   prompt (2026-11-25, three tickets) found the same work.
+//! - **Side work on the standard model** ([`subagent_model`]): a builder's or
+//!   checker's lane on Opus hands its side work — pulling a list out of a PDF,
+//!   running a suite and reading its output, surveying code — to subagents
+//!   (Claude Code's Agent tool), which ran on the lane's own Opus. They run on
+//!   Sonnet now, unless the lane asks for another model for one: a paying
+//!   team's week, 2026-11, spent 9.5% of its ticket money in subagents, all on
+//!   Opus. The lane's own model, prompt and cache are untouched: a subagent is
+//!   its own conversation with its own cache either way. Where the person
+//!   chose the ticket's model, or the lane is already below Opus, nothing
+//!   changes.
 //! - **Cache kept an hour where turns are sparse** ([`cache_ttl`]): the PM's
 //!   and a member's desk conversation go on in the same engine session turn
 //!   after turn, minutes apart. On an API key Claude Code caches the prompt
@@ -189,6 +199,27 @@ pub fn cache_ttl(kind: TurnKind, idle: Option<u64>, last_short: bool) -> Vec<(St
     }
 }
 
+/// The model a lane's subagents run on when it names none for one: the
+/// standard tier's ([`crate::tiers::target`]) for a builder's or checker's
+/// lane on Opus, as an environment pair; nothing for the PM and the designer
+/// (their side work is judgment: research, critique), for a lane already on a
+/// cheaper model, for a ticket whose model the person chose (`person`), and
+/// off the board. The lane can still name a model for a subagent that needs
+/// more (the Agent tool's own `model`).
+pub fn subagent_model(kind: TurnKind, role: &str, lane_model: Option<&str>, person: bool) -> Vec<(String, String)> {
+    let builder = kind == TurnKind::Ticket && role != roles::PM && role != "designer";
+    let on_opus = lane_model.is_some_and(|m| crate::models::family(m).is_some_and(|f| f.alias == "opus"));
+    if builder && on_opus && !person {
+        let (standard, _) = crate::tiers::target(equipe_protocol::tiers::ModelTier::Standard, equipe_protocol::Engine::Claude);
+        vec![(SUBAGENT_MODEL_ENV.to_owned(), standard.to_owned())]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Claude Code's model for subagents that name none.
+pub const SUBAGENT_MODEL_ENV: &str = "CLAUDE_CODE_SUBAGENT_MODEL";
+
 /// `existing` custom headers with `added` after them: nothing the person or
 /// the machine already set is dropped.
 pub fn merged(existing: Option<&str>, added: &str) -> String {
@@ -206,6 +237,26 @@ mod tests {
     fn the_ticket_env_matches_the_header() {
         assert_eq!(ticket_env(30), ("EQUIPE_TICKET".to_owned(), "T-30".to_owned()));
         assert!(headers("m", "frontend", Some(30), TurnKind::Ticket).contains(&format!("x-equipe-ticket: {}", ticket_env(30).1)));
+    }
+
+    #[test]
+    fn side_work_of_an_opus_builder_runs_on_the_standard_model() {
+        let on = |kind, role, model: Option<&str>, person| subagent_model(kind, role, model, person);
+        let sonnet = vec![(SUBAGENT_MODEL_ENV.to_owned(), "sonnet".to_owned())];
+        assert_eq!(on(TurnKind::Ticket, "engineer", Some("opus"), false), sonnet);
+        assert_eq!(on(TurnKind::Ticket, "qa", Some("claude-opus-5-5"), false), sonnet);
+        assert_eq!(on(TurnKind::Ticket, "frontend", Some("opus[1m]"), false), sonnet);
+        // A lane below Opus keeps its own; the person's choice is theirs.
+        assert!(on(TurnKind::Ticket, "engineer", Some("sonnet"), false).is_empty());
+        assert!(on(TurnKind::Ticket, "engineer", Some("haiku"), false).is_empty());
+        assert!(on(TurnKind::Ticket, "engineer", None, false).is_empty());
+        assert!(on(TurnKind::Ticket, "engineer", Some("opus"), true).is_empty());
+        // The PM's and the designer's side work is judgment, and desks are off the board.
+        assert!(on(TurnKind::Pm, "pm", Some("opus"), false).is_empty());
+        assert!(on(TurnKind::Design, "designer", Some("opus"), false).is_empty());
+        assert!(on(TurnKind::Ticket, "designer", Some("opus"), false).is_empty());
+        assert!(on(TurnKind::Desk, "engineer", Some("opus"), false).is_empty());
+        assert!(on(TurnKind::DesignQa, "designer", Some("opus"), false).is_empty());
     }
 
     #[test]
