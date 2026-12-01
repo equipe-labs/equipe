@@ -262,6 +262,11 @@ impl Names {
             put(path, name);
         }
         put(&std::env::temp_dir(), "tmp");
+        // Where the host's own Claude Code setup is, whose personal CLAUDE.md a member never loads.
+        let config = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".claude")));
+        if let Some(config) = config {
+            put(&config, "claude-config");
+        }
         // The longest first: a project inside the temporary folder is the project's.
         pairs.sort_by_key(|(p, _)| std::cmp::Reverse(p.len()));
         Names(pairs)

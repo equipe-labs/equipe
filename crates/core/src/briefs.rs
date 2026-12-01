@@ -816,7 +816,7 @@ pub fn critique_command(engine: Engine, brief: &str, path: &Path, answer: &Path)
             (crate::engines::codex_binary(), args)
         }
         Engine::Claude => {
-            let args = ["-p", &text, "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch"].map(String::from).into();
+            let args = ["-p", &text, "--allowedTools", "Read,Grep,Glob", "--disallowedTools", "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch"].map(String::from).into_iter().chain(equipe_providers::claude_code::without_host_setup_args()).collect();
             (equipe_providers::claude_code::DEFAULT_BINARY.to_owned(), args)
         }
     }

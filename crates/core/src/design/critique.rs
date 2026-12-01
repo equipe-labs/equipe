@@ -243,7 +243,7 @@ pub fn command(engine: Engine, ask: &Ask, answer: &Path) -> (String, Vec<String>
         }
         Engine::Claude => {
             // Claude opens the pictures itself with Read; it may do nothing else.
-            let args = ["-p", &text, "--allowedTools", "Read", "--disallowedTools", "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch"].map(String::from).into();
+            let args = ["-p", &text, "--allowedTools", "Read", "--disallowedTools", "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch"].map(String::from).into_iter().chain(equipe_providers::claude_code::without_host_setup_args()).collect();
             (equipe_providers::claude_code::DEFAULT_BINARY.to_owned(), args)
         }
     }

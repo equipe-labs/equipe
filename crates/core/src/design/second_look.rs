@@ -150,7 +150,7 @@ pub fn command(engine: Engine, ask: &Ask, answer: &Path) -> (String, Vec<String>
         }
         Engine::Claude => {
             // A new session: no `--resume`, no memory of anyone's; it may only read.
-            let args = ["-p", &text, "--allowedTools", "Read", "--disallowedTools", "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task"].map(String::from).into();
+            let args = ["-p", &text, "--allowedTools", "Read", "--disallowedTools", "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task"].map(String::from).into_iter().chain(equipe_providers::claude_code::without_host_setup_args()).collect();
             (equipe_providers::claude_code::DEFAULT_BINARY.to_owned(), args)
         }
     }

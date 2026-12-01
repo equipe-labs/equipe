@@ -13,6 +13,11 @@
 --plugin-dir <home>/skills/test/pm-<id>
 --settings
     autoMemoryDirectory: "<home>/squads/acme/members/pm/memory"
+    claudeMdExcludes:
+      - "<claude-config>/CLAUDE.md"
+      - "<claude-config>/rules/**"
+    language: ""
+    outputStyle: "default"
     permissions:
       ask:
         - "Bash(git push:*)"

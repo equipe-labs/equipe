@@ -133,6 +133,35 @@ pub struct Sandbox<'a> {
     pub allow_write: &'a [String],
 }
 
+/// The host user's personal instructions to Claude Code: `CLAUDE.md` and
+/// `rules/` in its config folder (`$CLAUDE_CONFIG_DIR`, else `~/.claude`).
+/// A project's own `CLAUDE.md` still loads.
+fn personal_instructions() -> Vec<String> {
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|d| !d.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| std::path::PathBuf::from(h).join(".claude")));
+    config.map(|c| vec![c.join("CLAUDE.md").to_string_lossy().into_owned(), c.join("rules").join("**").to_string_lossy().into_owned()]).unwrap_or_default()
+}
+
+/// Turns off, in `settings`, what of the host user's own Claude Code setup
+/// would reach equipe's work: their response language, output style and
+/// personal CLAUDE.md. Nothing of the login.
+fn without_host_setup(settings: &mut serde_json::Map<String, Value>) {
+    settings.insert("language".into(), "".into());
+    settings.insert("outputStyle".into(), "default".into());
+    settings.insert("claudeMdExcludes".into(), serde_json::json!(personal_instructions()));
+}
+
+/// `--settings` and its value for a one-off `claude -p` of equipe's own (a
+/// review, a brief, a title): the host user's language, style and personal
+/// CLAUDE.md left out, as for a member's turn.
+pub fn without_host_setup_args() -> [String; 2] {
+    let mut settings = serde_json::Map::new();
+    without_host_setup(&mut settings);
+    ["--settings".to_owned(), Value::Object(settings).to_string()]
+}
+
 /// Arguments for one headless turn.
 ///
 /// `--bare` is deliberately absent: bare mode never reads the subscription login,
@@ -189,6 +218,15 @@ pub fn turn_args(request: &TurnRequest<'_>) -> Vec<String> {
     // Settings of the unmodified binary, not changes to it: Claude Code's auto
     // memory moved to a directory of the caller's choosing, and its sandbox.
     let mut settings = serde_json::Map::new();
+    // The host's own Claude Code setup is the person at that computer's, not the
+    // squad's: their response language (which Claude Code puts in the prompt as
+    // "Always respond in …"), output style and personal CLAUDE.md would otherwise
+    // reach every member. equipe's charter says which language members speak. Only
+    // these are turned off; the login, and every other setting, is left as it is.
+    // A plain conversation (no charter) is the person's own Claude Code and keeps them.
+    if request.charter.is_some() {
+        without_host_setup(&mut settings);
+    }
     if let Some(dir) = request.memory {
         settings.insert("autoMemoryDirectory".into(), dir.to_string_lossy().into());
     }
@@ -1378,6 +1416,7 @@ pub fn suggest_args(conversation: &str) -> Vec<String> {
     ]
     .iter()
     .map(|s| (*s).to_owned())
+    .chain(without_host_setup_args())
     .collect()
 }
 
@@ -1470,6 +1509,7 @@ pub async fn conversation_title(binary: &str, cwd: &Path, prompt: &str) -> Optio
     let args: Vec<String> = ["-p", prompt, "--model", "haiku", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--no-session-persistence"]
         .iter()
         .map(|s| (*s).to_owned())
+        .chain(without_host_setup_args())
         .collect();
     let output = tokio::process::Command::new(binary)
         .args(args)
@@ -2028,6 +2068,24 @@ mod tests {
         assert_eq!(settings["hooks"], hooks);
         let none = turn_args(&TurnRequest { prompt: "x", ..Default::default() });
         assert!(!none.iter().any(|a| a == "--settings"), "no guard, no settings");
+    }
+
+    #[test]
+    fn a_member_never_takes_the_host_users_own_language_style_or_claude_md() {
+        // The person at the computer may have Claude Code answer them in Korean, in a style
+        // of their own, with personal rules; a squad working in English must not inherit that.
+        let args = turn_args(&TurnRequest { prompt: "x", charter: Some("You are the PM. Write in English."), ..Default::default() });
+        let at = args.iter().position(|a| a == "--settings").expect("settings passed");
+        let settings: Value = serde_json::from_str(&args[at + 1]).unwrap();
+        assert_eq!(settings["language"], json!(""), "an empty language drops Claude Code's \"Always respond in …\"");
+        assert_eq!(settings["outputStyle"], json!("default"));
+        let excluded: Vec<String> = serde_json::from_value(settings["claudeMdExcludes"].clone()).unwrap();
+        let config = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".claude"));
+        assert!(excluded.contains(&config.join("CLAUDE.md").to_string_lossy().into_owned()), "{excluded:?}");
+        assert!(excluded.iter().all(|e| e.starts_with(&*config.to_string_lossy())), "only the personal ones, never a project's: {excluded:?}");
+        assert!(!args.iter().any(|a| a == "--bare" || a == "--setting-sources"), "the login and the person's other settings stay");
+        // The person's own plain conversation keeps their setup.
+        assert!(!turn_args(&TurnRequest { prompt: "x", ..Default::default() }).iter().any(|a| a == "--settings"));
     }
 
     // ── stream ──
