@@ -225,6 +225,32 @@ pub fn member_memory_dir(home: &Path, squad: &str, role: &str) -> PathBuf {
     squad_dir(home, squad).join("members").join(role).join("memory")
 }
 
+/// Where the person keeps a role's standing instructions (`CLAUDE.md`): what only
+/// that role should read. A project's `CLAUDE.md` is read by every member that
+/// reads the project; this one is added to the role's own turns alone, and only
+/// read there — beside its memory, which the role writes.
+///
+/// Claude Code only: the folder reaches a turn as an added directory
+/// (`--add-dir`, with `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`), which is
+/// how Claude Code reads a `CLAUDE.md` outside its working directory. A member
+/// on Codex is given no added directories and doesn't read it. The role is the
+/// member's own id as kept (`frontend` stays `frontend`), as its memory is.
+pub fn member_instructions_dir(home: &Path, squad: &str, role: &str) -> PathBuf {
+    squad_dir(home, squad).join("members").join(role).join("instructions")
+}
+
+/// Every role's instructions folder in a squad ([`member_instructions_dir`]),
+/// made yet or not, for each folder under `members/`: as spelled, and as its real
+/// path where a link sits on the way (a hosted team's `~/.equipe` links onto its
+/// volume) — what no member writes, whichever spelling it uses.
+pub fn role_instructions_dirs(home: &Path, squad: &str) -> Vec<PathBuf> {
+    let members = squad_dir(home, squad).join("members");
+    let Ok(roles) = std::fs::read_dir(&members) else { return Vec::new() };
+    let real = members.canonicalize().ok().filter(|real| *real != members);
+    let roles: Vec<_> = roles.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name()).collect();
+    [Some(members.clone()), real].into_iter().flatten().flat_map(|base| roles.iter().map(move |role| base.join(role).join("instructions"))).collect()
+}
+
 /// Where a member's builds go (`CARGO_TARGET_DIR`), kept from ticket to ticket.
 pub fn build_dir(home: &Path, squad: &str, member: &str) -> PathBuf {
     home.join("cache").join("build").join(squad).join(member)
@@ -266,7 +292,10 @@ pub fn fold_member_memories(home: &Path, squad: &str) -> std::io::Result<usize> 
             std::fs::create_dir_all(&to)?;
             moved += fold_memory(&from, &to, &name)?;
         }
-        let _ = std::fs::remove_dir_all(dir.path());
+        // Only its memory goes, then the folder if that left it empty: a role whose own id ends in a number
+        // (`qa-2`) may hold the person's instructions beside it ([`member_instructions_dir`]).
+        let _ = std::fs::remove_dir_all(&from);
+        let _ = std::fs::remove_dir(dir.path());
     }
     Ok(moved)
 }
@@ -5030,6 +5059,25 @@ mod tests {
         let home = Path::new("/h");
         assert_eq!(squad_dir(home, "acme"), PathBuf::from("/h/squads/acme"));
         assert_eq!(member_memory_dir(home, "acme", "frontend"), PathBuf::from("/h/squads/acme/members/frontend/memory"));
+        assert_eq!(member_instructions_dir(home, "acme", "frontend"), PathBuf::from("/h/squads/acme/members/frontend/instructions"));
+    }
+
+    #[test]
+    fn every_roles_instructions_folder_is_known_by_both_its_spellings() {
+        let real = std::env::temp_dir().join(format!("equipe-instructions-{}", std::process::id())).join("real");
+        let _ = std::fs::remove_dir_all(real.parent().unwrap());
+        std::fs::create_dir_all(member_memory_dir(&real, "acme", "pm")).unwrap();
+        std::fs::create_dir_all(member_memory_dir(&real, "acme", "qa")).unwrap();
+        let link = real.with_file_name("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let real = real.canonicalize().unwrap();
+        let mut dirs = role_instructions_dirs(&link, "acme");
+        dirs.sort();
+        let mut want: Vec<PathBuf> = [&link, &real].iter().flat_map(|h| ["pm", "qa"].map(|r| member_instructions_dir(h, "acme", r))).collect();
+        want.sort();
+        assert_eq!(dirs, want, "made yet or not, as spelled and as its real path");
+        assert!(role_instructions_dirs(&real, "nobody").is_empty());
+        let _ = std::fs::remove_dir_all(link.parent().unwrap());
     }
 
     #[test]
@@ -5257,6 +5305,11 @@ mod tests {
         write("frontend-2", "cargo.md", "something else");
         write("frontend", "cargo.md", "frontend's own");
         write("web-app", "notes.md", "a role whose name has a dash");
+        // A role whose id ends in a number, with the person's instructions beside its memory.
+        write("qa-2", "MEMORY.md", "");
+        let kept = member_instructions_dir(&home, "acme", "qa-2");
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("CLAUDE.md"), "Check the forms first.\n").unwrap();
 
         assert_eq!(fold_member_memories(&home, "acme").unwrap(), 3);
         let read = |member: &str, file: &str| std::fs::read_to_string(member_memory_dir(&home, "acme", member).join(file)).unwrap();
@@ -5269,6 +5322,8 @@ mod tests {
         assert!(read("frontend", "MEMORY.md").contains("(cargo-from-frontend-2.md)"));
         assert!(!home.join("squads/acme/members/backend-3").exists());
         assert_eq!(read("web-app", "notes.md"), "a role whose name has a dash");
+        assert_eq!(std::fs::read_to_string(kept.join("CLAUDE.md")).unwrap(), "Check the forms first.\n", "the person's instructions stay");
+        assert!(!member_memory_dir(&home, "acme", "qa-2").exists(), "only the memory went");
         assert_eq!(fold_member_memories(&home, "acme").unwrap(), 0, "once is enough");
         let _ = std::fs::remove_dir_all(&home);
     }

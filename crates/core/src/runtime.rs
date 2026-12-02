@@ -6426,7 +6426,7 @@ runbooks and reports live there, and work across the projects or on running them
             self.keep_turn_context(id, &context_parts, charter.as_deref(), memory.as_deref());
         }
         watchdog::mark("turn start: engine");
-        let (cwd, access, resume, history, ticket, add_dirs) = match &session.work {
+        let (cwd, access, resume, history, ticket, mut add_dirs) = match &session.work {
             Some(work) => {
                 // On a code ticket a member also reads the squad's home; on a task or
                 // action, worked in a worktree of the home, it reads every project too.
@@ -6463,6 +6463,24 @@ runbooks and reports live there, and work across the projects or on running them
                 (session.cwd.clone(), access, session.claude_session.clone(), session.history.clone(), None, read)
             }
         };
+        // Its role's standing instructions, where the person wrote some: read by this role's turns alone, and
+        // only read — like every added folder — while its memory beside them stays its own to write. Claude Code
+        // only: an added directory (`--add-dir`) is how Claude Code reads a `CLAUDE.md` beyond its working
+        // directory, and the Codex turns below are given none.
+        if let (false, Some(squad), Some(member)) = (lite, squad.as_deref(), session.member.as_ref()) {
+            let dir = journal::member_instructions_dir(&self.config.home, squad, &member.role);
+            if dir.join("CLAUDE.md").is_file() && !add_dirs.contains(&dir) {
+                add_dirs.push(dir);
+            }
+        }
+        // Every role's instructions folder the person made, as spelled and as its real path, is never written by
+        // this turn — its own role's or another's, in Full mode too, where nothing is asked — without being added
+        // for reading: kept read-only the way an added folder is (deny rules, the guard, the fence).
+        let instructions: Vec<PathBuf> = match (lite, squad.as_deref(), session.member.as_ref()) {
+            (false, Some(squad), Some(_)) => journal::role_instructions_dirs(&self.config.home, squad).into_iter().filter(|d| d.is_dir()).collect(),
+            _ => Vec::new(),
+        };
+        let kept_read_only: Vec<PathBuf> = add_dirs.iter().chain(instructions.iter().filter(|d| !add_dirs.contains(d))).cloned().collect();
         self.note_charter(id, resume.as_deref(), charter.as_deref());
         // A member in Auto that may write is fenced in by the operating system; what it
         // can't do inside the fence, and anything Ask needs, goes to the person.
@@ -6535,14 +6553,14 @@ runbooks and reports live there, and work across the projects or on running them
         // by `sandbox_machine_allows`, and the deny rules hold either way.
         let fenced = turn_plan::fenced(member_rules, access, mode, sandbox_machine);
         let other_homes = squad.as_deref().map(|s| squad_home::others(&self.config.home, s)).unwrap_or_default();
-        let deny = turn_plan::deny_rules(member_rules, guarded, &add_dirs, &other_homes);
-        let mut hooks = guarded.then(|| self.config.equipe_binary.as_deref().map(|binary| guard::hooks(binary, &cwd, &add_dirs))).flatten();
+        let deny = turn_plan::deny_rules(member_rules, guarded, &add_dirs, &instructions, &other_homes);
+        let mut hooks = guarded.then(|| self.config.equipe_binary.as_deref().map(|binary| guard::hooks(binary, &cwd, &kept_read_only))).flatten();
         // A screenshot it already looked at isn't read again: it is in its
         // context, and each model call pays for it again (`image_repeat`).
         if let (Some(hooks), Some(binary), Some(dir)) = (hooks.as_mut(), self.config.equipe_binary.as_deref(), scratch.as_deref()) {
             crate::image_repeat::add_hook(hooks, binary, dir);
         }
-        let read_only: Vec<String> = add_dirs.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let read_only: Vec<String> = kept_read_only.iter().map(|p| p.to_string_lossy().into_owned()).collect();
         let prompt_tool = (mcp_config.is_some() && matches!(access, claude_code::Access::EditFiles | claude_code::Access::Ask))
             .then(|| format!("mcp__{MCP_SERVER}__{}", permissions::APPROVE_TOOL));
         let squad_rules = squad.as_deref().and_then(|s| self.journals.get(s)).and_then(|j| j.allowed().ok()).unwrap_or_default();
@@ -9972,6 +9990,18 @@ there, end your turn, and carry on when they say they're done."
             "Bash" => !permissions::only_reads(tool, action, input),
             _ => false,
         };
+        // A role's standing instructions are the person's to write, whichever member asks and wherever it works: every
+        // role's folder, made yet or not, as spelled and as its real path (a hosted team's home is a link onto its
+        // volume, where `members/` counts as a working area). A shell command is read as the guard reads it — a `cd`
+        // followed, a relative path resolved, a folder above them (`mv members …`) counted — and a mention of one
+        // still counts, for what the guard can't read (a script's own writes).
+        if writes {
+            let instructions = journal::role_instructions_dirs(&self.config.home, squad);
+            let cwd = session.work.as_ref().map_or(&session.cwd, |w| &w.cwd);
+            if instructions.iter().any(|d| inside(d)) || crate::guard::changes_any(tool, input, cwd, &instructions).is_some() {
+                return Some("A role's instructions folder is only read: the person writes it.");
+            }
+        }
         // A ticket's own worktree may sit under a read-only directory's name; it is never inside one.
         let own = session.work.as_ref().map(|w| w.cwd.to_string_lossy().into_owned());
         let in_own = own.is_some_and(|own| action.starts_with(&format!("{own}/")) || action == own);
