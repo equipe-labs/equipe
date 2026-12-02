@@ -115,6 +115,14 @@ Screens can ask the daemon for the same report with the `usage` request
 (`{ squad, since? }`, answered with the report as JSON; see
 [`rpc.rs`](../crates/protocol/src/rpc.rs)).
 
+Tools outside equipe that keep their own record can read the journal's rows
+over the same socket instead of opening `squad.db`: `journal_turns` (`{ squad,
+after_rowid?, limit?, ended_before? }`) gives the turns and their token counts
+after a cursor, and `journal_audit` (`{ squad, after_stop_id?, after_event_at?,
+since_min_at?, limit? }`) the kinds of work members stopped and the tickets they
+landed themselves. Both only read; an older daemon answers "unknown method"
+(`crates/core/src/journal_read.rs`).
+
 ## Engines & sign-in
 
 Every engine runs on a plan or key **you** already have. equipe never pays for, resells or

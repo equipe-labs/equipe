@@ -47,6 +47,14 @@
 //!   and what slows or stops it, computed from its journal and runtime state
 //!   and kept for 15 seconds. An older daemon answers "unknown method": the
 //!   screen hides its Status row.
+//! - `journal_turns` (request): [`JournalTurnsAsk`] → [`JournalTurns`], the
+//!   squad's turn rows with their token counts, read from its journal after a
+//!   cursor, so a tool outside equipe never opens `squad.db` itself. A look,
+//!   nothing changed. An older daemon answers "unknown method".
+//! - `journal_audit` (request): [`JournalAuditAsk`] → [`JournalAudit`], what
+//!   members did on their own that the person may want to look over: the
+//!   kinds of work they stopped and the tickets they landed themselves, after
+//!   a cursor. A look, nothing changed. An older daemon answers "unknown method".
 //! - `screen_look` (notification, screen → daemon): [`crate::look::ScreenLook`],
 //!   the look the screen shows the app in and which app it is — told after
 //!   `hello` and again when it changes or the person uses the screen; kept
@@ -113,6 +121,13 @@ pub const USAGE: &str = "usage";
 /// the person can do (the Status screen): [`crate::status::StatusAsk`] →
 /// [`crate::status::SquadStatus`]. A look, nothing changed.
 pub const SQUAD_STATUS: &str = "squad_status";
+/// The squad's turns and what each used, after a cursor: [`JournalTurnsAsk`]
+/// → [`JournalTurns`]. A look, nothing changed.
+pub const JOURNAL_TURNS: &str = "journal_turns";
+/// What members did on their own — work they stopped, tickets they landed
+/// themselves — after a cursor: [`JournalAuditAsk`] → [`JournalAudit`]. A
+/// look, nothing changed.
+pub const JOURNAL_AUDIT: &str = "journal_audit";
 /// A window for the person in the members' shared Chrome, at a page (`equipe
 /// browser`): `true` when there is such a Chrome.
 pub const BROWSER_WINDOW: &str = "browser_window";
@@ -194,6 +209,163 @@ pub struct UsageAsk {
     /// From when, in unix seconds; to now. Omitted: the last 7 days.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<u64>,
+}
+
+/// Which squad's turns to read ([`JOURNAL_TURNS`]), and from where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalTurnsAsk {
+    pub squad: crate::SquadName,
+    /// Only turns kept after this row ([`JournalTurn::rowid`]); 0: from the first.
+    #[serde(default)]
+    pub after_rowid: i64,
+    /// At most this many rows, taken into [`JournalTurnsAsk::LIMITS`].
+    #[serde(default = "JournalTurnsAsk::default_limit")]
+    pub limit: u32,
+    /// A cursor lookup instead of rows: the answer's
+    /// [`JournalTurns::max_rowid_before`] is the last row of a turn that ended
+    /// before this time (unix seconds), and `rows` is empty. A client starts
+    /// reading from a point in time by taking it as its `after_rowid`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_before: Option<u64>,
+}
+
+impl JournalTurnsAsk {
+    /// How many rows one answer may carry.
+    pub const LIMITS: std::ops::RangeInclusive<u32> = 1..=1000;
+
+    fn default_limit() -> u32 {
+        500
+    }
+
+    /// The limit as the daemon takes it: inside [`Self::LIMITS`].
+    pub fn limit(&self) -> u32 {
+        self.limit.clamp(*Self::LIMITS.start(), *Self::LIMITS.end())
+    }
+}
+
+/// The squad's turns after the cursor asked for, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalTurns {
+    /// The last row the journal holds now (0: none): reading is caught up
+    /// when the last row read is this one.
+    pub max_rowid: i64,
+    #[serde(default)]
+    pub rows: Vec<JournalTurn>,
+    /// Asked with `ended_before`: the last row of a turn that ended before
+    /// it (0: none did).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rowid_before: Option<i64>,
+}
+
+/// One member's turn, as the journal keeps it. Counts a turn from before
+/// they were kept doesn't have are 0, and its engine and model empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalTurn {
+    /// Where it is in the journal: the cursor to read on from.
+    pub rowid: i64,
+    pub engine: String,
+    pub model: String,
+    /// The ticket it worked; none at a member's desk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<crate::TicketId>,
+    /// When it began and ended, in unix seconds.
+    pub began: u64,
+    pub ended: u64,
+    /// Tokens, by kind.
+    pub input: u64,
+    pub output: u64,
+    pub cache_write: u64,
+    /// Written to the long-lived cache.
+    pub cache_write_long: u64,
+    pub cache_read: u64,
+}
+
+/// Which squad's member activity to read ([`JOURNAL_AUDIT`]), and from where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalAuditAsk {
+    pub squad: crate::SquadName,
+    /// Only stops after this one ([`JournalStopAudit::id`]); 0: from the first.
+    #[serde(default)]
+    pub after_stop_id: i64,
+    /// Only tickets landed after this time ([`JournalLandedAudit::at`], unix
+    /// seconds); 0: from the first. A landing's time is the second the daemon
+    /// kept it in, so one kept later in the second an answer was read in is
+    /// not after its last time: a client that must see every landing reads on
+    /// from a second that has passed.
+    #[serde(default)]
+    pub after_event_at: u64,
+    /// Only stops in force since this time or later (unix seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_min_at: Option<u64>,
+    /// At most this many of each, taken into [`JournalAuditAsk::LIMITS`].
+    /// Tickets already landed in the same second are never split across
+    /// answers, so `landed` may hold a few more.
+    #[serde(default = "JournalAuditAsk::default_limit")]
+    pub limit: u32,
+}
+
+impl JournalAuditAsk {
+    /// How many of each one answer may carry.
+    pub const LIMITS: std::ops::RangeInclusive<u32> = 1..=500;
+
+    fn default_limit() -> u32 {
+        200
+    }
+
+    /// The limit as the daemon takes it: inside [`Self::LIMITS`].
+    pub fn limit(&self) -> u32 {
+        self.limit.clamp(*Self::LIMITS.start(), *Self::LIMITS.end())
+    }
+}
+
+/// What members did on their own after the cursors asked for, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalAudit {
+    #[serde(default)]
+    pub stops: Vec<JournalStopAudit>,
+    #[serde(default)]
+    pub landed: Vec<JournalLandedAudit>,
+}
+
+/// A kind of work a member stopped ([`crate::requests::Stop`]), lifted or not.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalStopAudit {
+    pub id: i64,
+    /// The member that stopped it.
+    pub by: String,
+    /// Since when, in unix seconds.
+    pub since: u64,
+    /// What it is, in the person's words as the member gave them.
+    pub words: String,
+    /// The person's request it stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<crate::requests::RequestId>,
+    /// The open tickets it cancelled. Written once their cancelling is done,
+    /// so a stop read while it is still cancelling may have none yet: a client
+    /// that keeps them reads recent stops again (`since_min_at`).
+    #[serde(default)]
+    pub cancelled: Vec<crate::TicketId>,
+    /// Their titles' first lines, one for each of `cancelled`, in its order;
+    /// empty for a ticket no longer on the board.
+    #[serde(default)]
+    pub titles: Vec<String>,
+    /// The person's newest message in the 15 minutes up to the stop: what it
+    /// likely answered. Their own words only: what the engine's harness said
+    /// in their place (a finished background task, a reminder) is passed over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_message: Option<String>,
+}
+
+/// A ticket its member landed itself, its gates passed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalLandedAudit {
+    pub ticket: crate::TicketId,
+    /// When, in unix seconds: the cursor to read on from.
+    pub at: u64,
+    /// The member that landed it.
+    pub by: String,
+    /// The ticket's title, its first line; empty when it is no longer on the board.
+    pub title: String,
 }
 
 /// Which squad's footprint to look at.

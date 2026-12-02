@@ -63,6 +63,7 @@ pub mod i18n;
 pub mod escalation;
 pub mod importance;
 pub mod journal;
+pub mod journal_read;
 pub mod keychain;
 pub mod lanes;
 pub mod lead_time;

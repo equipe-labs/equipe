@@ -854,6 +854,74 @@ async fn the_daemon_says_how_it_runs_from_its_own_environment() {
     assert_eq!(gateway::runs(&socket).await, None, "no daemon, no answer");
 }
 
+#[tokio::test]
+async fn a_client_reads_a_squads_turns_and_members_own_doing_without_opening_its_journal() {
+    use equipe_core::protocol::rpc::{self, JournalAudit, JournalLandedAudit, JournalTurns, Message};
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    let (home, _project) = squad();
+    let db = equipe_core::journal::squad_dir(&home, "acme").join("squad.db");
+    drop(equipe_core::journal::Journal::for_squad(&home, "acme").unwrap());
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "INSERT INTO turns (member, role, ticket, began, ended, outcome, tokens, engine, model, input, output, cache_write, cache_write_long, cache_read)
+               VALUES ('engineer', 'engineer', 3, 100, 160, 'done', 0, 'claude', 'opus', 10, 20, 30, 40, 50);
+             INSERT INTO turns (member, role, ticket, began, ended, outcome, tokens) VALUES ('pm', 'pm', NULL, 200, 210, 'done', 0);
+             INSERT INTO tickets (id, title, body, status, created_by, created_at, updated_at) VALUES (3, 'Checkout', '', 'done', 'pm', 0, 0);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO ticket_events (ticket, seq, at, by, kind, text) VALUES (3, 1, 170, 'engineer', ?1, '')",
+            [equipe_core::lead_time::SELF_LANDED],
+        )
+        .unwrap();
+    }
+    let claude = fake_claude(&slow_answer("0"));
+    let (socket, _daemon) = daemon(&home, &claude).await;
+    let stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+    let (reader, mut writer) = stream.into_split();
+    let mut lines = BufReader::new(reader).lines();
+    // Raw JSON-RPC lines, as a client in any language sends them.
+    let mut ask = async |id: u64, method: &str, params: serde_json::Value| -> Message {
+        writer.write_all(Message::request(id, method, params).to_line().as_bytes()).await.unwrap();
+        loop {
+            let message = Message::from_line(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            if message.id == Some(id) {
+                return message;
+            }
+        }
+    };
+    let turns = ask(1, rpc::JOURNAL_TURNS, serde_json::json!({ "squad": "acme" })).await;
+    let raw = turns.result.clone().unwrap();
+    assert_eq!(
+        raw,
+        serde_json::json!({ "max_rowid": 2, "rows": [
+            { "rowid": 1, "engine": "claude", "model": "opus", "ticket": 3, "began": 100, "ended": 160,
+              "input": 10, "output": 20, "cache_write": 30, "cache_write_long": 40, "cache_read": 50 },
+            { "rowid": 2, "engine": "", "model": "", "began": 200, "ended": 210,
+              "input": 0, "output": 0, "cache_write": 0, "cache_write_long": 0, "cache_read": 0 }
+        ] })
+    );
+    let page = ask(2, rpc::JOURNAL_TURNS, serde_json::json!({ "squad": "acme", "after_rowid": 1, "limit": 1 })).await.result_as::<JournalTurns>().unwrap();
+    assert_eq!(page.rows.iter().map(|r| r.rowid).collect::<Vec<_>>(), [2]);
+    let lookup = ask(3, rpc::JOURNAL_TURNS, serde_json::json!({ "squad": "acme", "ended_before": 200 })).await.result_as::<JournalTurns>().unwrap();
+    assert_eq!((lookup.max_rowid_before, lookup.rows.len()), (Some(1), 0));
+
+    let audit = ask(4, rpc::JOURNAL_AUDIT, serde_json::json!({ "squad": "acme" })).await.result_as::<JournalAudit>().unwrap();
+    assert_eq!(audit, JournalAudit { stops: Vec::new(), landed: vec![JournalLandedAudit { ticket: 3, at: 170, by: "engineer".into(), title: "Checkout".into() }] });
+    assert!(ask(5, rpc::JOURNAL_AUDIT, serde_json::json!({ "squad": "acme", "after_event_at": 170 })).await.result_as::<JournalAudit>().unwrap().landed.is_empty());
+
+    // A squad that isn't there, or no squad named: a JSON-RPC error, and the daemon answers on.
+    let missing = ask(6, rpc::JOURNAL_TURNS, serde_json::json!({ "squad": "ghost" })).await;
+    let error = missing.error.expect("an error, not an answer");
+    assert!(missing.result.is_none() && error.code == -32000 && error.message.contains("no squad named"), "{error:?}");
+    assert_eq!(ask(7, rpc::JOURNAL_AUDIT, serde_json::json!({ "squad": "../acme" })).await.error.map(|e| e.code), Some(-32000));
+    assert_eq!(ask(8, rpc::JOURNAL_AUDIT, serde_json::json!({})).await.error.map(|e| e.code), Some(-32602));
+    assert!(!equipe_core::journal::squad_dir(&home, "ghost").exists(), "a read makes no squad");
+    assert!(ask(9, rpc::VERSION, serde_json::Value::Null).await.result.is_some());
+    gateway::shutdown(&socket).await.unwrap();
+}
+
 /// Write an executable script without this process ever holding it open for
 /// writing: on Linux, a test thread forking at that moment would carry the
 /// open file into its child, and running the script would fail with "Text

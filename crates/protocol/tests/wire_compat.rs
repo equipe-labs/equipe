@@ -13,7 +13,10 @@
 //!   renaming, dropping or retyping one of these is a wire break
 //!   (`rpc::PROTOCOL`) and fails here first.
 
-use equipe_protocol::rpc::{Hello, HelloParams};
+use equipe_protocol::rpc::{
+    Hello, HelloParams, JournalAudit, JournalAuditAsk, JournalLandedAudit, JournalStopAudit, JournalTurn, JournalTurns,
+    JournalTurnsAsk,
+};
 use equipe_protocol::{
     Access, Command, Decision, Engine, Entry, Event, Mode, SessionInfo, SessionState, Snapshot, Ticket, TicketKind,
     TicketStatus, TurnOutcome,
@@ -358,4 +361,83 @@ fn messages_keep_their_tags_and_fields() {
     for (line, expected) in lines {
         assert_eq!(wire(&line), expected);
     }
+}
+
+#[test]
+fn journal_reads_take_a_bare_squad_and_answers_without_the_optional_fields() {
+    // Backward: a client that names only the squad reads from the start, with the default page.
+    let turns: JournalTurnsAsk = parse(json!({ "squad": "acme" }));
+    assert_eq!((turns.after_rowid, turns.limit, turns.ended_before), (0, 500, None));
+    let audit: JournalAuditAsk = parse(json!({ "squad": "acme" }));
+    assert_eq!((audit.after_stop_id, audit.after_event_at, audit.since_min_at, audit.limit), (0, 0, None, 200));
+    // An answer without the optional fields (no cursor lookup, no ticket, no words) still reads.
+    let answer: JournalTurns = parse(json!({
+        "max_rowid": 3,
+        "rows": [{ "rowid": 3, "engine": "", "model": "", "began": 1, "ended": 2,
+                   "input": 0, "output": 0, "cache_write": 0, "cache_write_long": 0, "cache_read": 0 }]
+    }));
+    assert_eq!((answer.rows[0].ticket, answer.max_rowid_before), (None, None));
+    let audited: JournalAudit = parse(json!({
+        "stops": [{ "id": 1, "by": "designer", "since": 5, "words": "stop" }],
+        "landed": [{ "ticket": 2, "at": 6, "by": "engineer", "title": "Checkout" }]
+    }));
+    assert_eq!((audited.stops[0].request, audited.stops[0].cancelled.len(), audited.stops[0].user_message.as_deref()), (None, 0, None));
+    assert_eq!(parse::<JournalAudit>(json!({})), JournalAudit::default(), "fields added later default");
+}
+
+#[test]
+fn journal_reads_keep_their_fields_and_types() {
+    let ask = wire(&JournalTurnsAsk { squad: "acme".into(), after_rowid: 9, limit: 100, ended_before: None });
+    assert_eq!(ask, json!({ "squad": "acme", "after_rowid": 9, "limit": 100 }));
+    let lookup = wire(&JournalTurnsAsk { squad: "acme".into(), after_rowid: 0, limit: 500, ended_before: Some(1_700_000_000) });
+    assert_eq!(lookup["ended_before"], 1_700_000_000u64);
+    let turn = JournalTurn {
+        rowid: 4,
+        engine: "claude".into(),
+        model: "opus".into(),
+        ticket: Some(7),
+        began: 10,
+        ended: 20,
+        input: 1,
+        output: 2,
+        cache_write: 3,
+        cache_write_long: 4,
+        cache_read: 5,
+    };
+    let answer = wire(&JournalTurns { max_rowid: 4, rows: vec![turn.clone()], max_rowid_before: None });
+    holds(&answer, &[("max_rowid", &["number"]), ("rows", &["array"])]);
+    assert!(answer.get("max_rowid_before").is_none(), "only with a cursor lookup: {answer}");
+    assert_eq!(
+        answer["rows"][0],
+        json!({ "rowid": 4, "engine": "claude", "model": "opus", "ticket": 7, "began": 10, "ended": 20,
+                "input": 1, "output": 2, "cache_write": 3, "cache_write_long": 4, "cache_read": 5 })
+    );
+    assert!(wire(&JournalTurn { ticket: None, ..turn }).get("ticket").is_none(), "a desk turn names no ticket");
+    assert_eq!(wire(&JournalTurns { max_rowid: 4, rows: Vec::new(), max_rowid_before: Some(2) })["max_rowid_before"], 2);
+
+    let ask = wire(&JournalAuditAsk { squad: "acme".into(), after_stop_id: 3, after_event_at: 50, since_min_at: Some(40), limit: 20 });
+    assert_eq!(ask, json!({ "squad": "acme", "after_stop_id": 3, "after_event_at": 50, "since_min_at": 40, "limit": 20 }));
+    let audit = wire(&JournalAudit {
+        stops: vec![JournalStopAudit {
+            id: 4,
+            by: "designer".into(),
+            since: 100,
+            words: "stop the gallery".into(),
+            request: Some(7),
+            cancelled: vec![40, 41],
+            titles: vec!["Polish the gallery".into(), String::new()],
+            user_message: Some("stop it".into()),
+        }],
+        landed: vec![JournalLandedAudit { ticket: 2, at: 120, by: "engineer".into(), title: "Checkout".into() }],
+    });
+    assert_eq!(
+        audit,
+        json!({
+            "stops": [{ "id": 4, "by": "designer", "since": 100, "words": "stop the gallery", "request": 7,
+                        "cancelled": [40, 41], "titles": ["Polish the gallery", ""], "user_message": "stop it" }],
+            "landed": [{ "ticket": 2, "at": 120, "by": "engineer", "title": "Checkout" }]
+        })
+    );
+    let bare = wire(&JournalStopAudit { id: 1, by: "pm".into(), since: 1, words: "w".into(), ..JournalStopAudit::default() });
+    assert_eq!(bare, json!({ "id": 1, "by": "pm", "since": 1, "words": "w", "cancelled": [], "titles": [] }));
 }
