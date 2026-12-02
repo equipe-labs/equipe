@@ -161,6 +161,32 @@ async fn tool(handle: &Handle, member: &str, name: &str, arguments: serde_json::
     handle.tool(ToolCall { run: None, squad: "acme".into(), member: member.into(), name: name.into(), arguments }).await
 }
 
+/// What a member's permission request comes to: the verdict it got at once
+/// (`allow` or `deny`, with its message), or `asked` — a card put to the
+/// person, answered no here.
+async fn permission(handle: &Handle, events: &mut UnboundedReceiver<Event>, member: &str, tool_name: &str, input: serde_json::Value) -> (String, String) {
+    let (asker, member) = (handle.clone(), member.to_owned());
+    let arguments = json!({ "tool_name": tool_name, "input": input, "tool_use_id": "t" });
+    let mut call = tokio::spawn(async move { tool(&asker, &member, "approve", arguments).await });
+    let said = |result: ToolResult| {
+        let verdict: serde_json::Value = serde_json::from_str(&result.text).unwrap();
+        (verdict["behavior"].as_str().unwrap_or_default().to_owned(), verdict["message"].as_str().unwrap_or_default().to_owned())
+    };
+    let wait = async {
+        loop {
+            tokio::select! {
+                done = &mut call => return said(done.unwrap()),
+                Some(event) = events.recv() => if let Event::ApprovalRequested { squad, approval } = event {
+                    handle.send(Command::Decide { squad, approval: approval.id, decision: equipe_core::protocol::Decision::Deny, words: None, said: None });
+                    let _ = (&mut call).await;
+                    return ("asked".to_owned(), String::new());
+                },
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), wait).await.expect("the request was answered or put to the person")
+}
+
 /// A tool call from the run of `ticket`, as its board server makes it.
 async fn tool_on(handle: &Handle, member: &str, ticket: u32, name: &str, arguments: serde_json::Value) -> ToolResult {
     let snapshot = handle.snapshot("acme").await;
@@ -1131,5 +1157,40 @@ async fn done_work_that_changed_no_code_has_nothing_to_merge_and_raises_no_error
     handle.send(Command::Merge { squad: "acme".into(), ticket: id, push: false });
     let seen = until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == id && ticket.merged == Some(true)) || matches!(e, Event::Error { .. })).await;
     assert!(!seen.iter().any(|e| matches!(e, Event::Error { .. })), "{seen:#?}");
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn work_the_person_will_see_first_goes_to_its_preview_but_never_live() {
+    // `wait_for_person`: the deploy guard told the member "Show it on its preview" — and refused the preview too.
+    let repo = repo();
+    let home = scratch("home");
+    squads::create(&home, "acme", &repo).unwrap();
+    let (handle, mut events) = runtime::start(config(&claude(), &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+    // The product is live, so a change can be held for the person's yes.
+    let deploy: equipe_core::protocol::deploys::Deploy = serde_json::from_value(json!({ "id": 1, "project": "repo", "path": repo, "to": "abc1234", "at": 1 })).unwrap();
+    equipe_core::journal::Journal::for_squad(&home, "acme").unwrap().set_deploys(&[deploy]).unwrap();
+    let held = tool(&handle, "pm", "create_ticket", json!({ "title": "New hero for the shop", "body": "Look A.", "owner": "frontend", "wait_for_person": true })).await;
+    assert!(!held.is_error, "{held:?}");
+    assert!(equipe_core::flow::held_for_person(&equipe_core::journal::Journal::for_squad(&home, "acme").unwrap().ticket(1).unwrap().unwrap().body));
+    until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
+
+    // Live: refused, whichever way it would go live.
+    let site = "mcp__equipe-platform__deploy_site";
+    for (tool_name, input) in [
+        (site, json!({})),
+        (site, json!({ "preview": false })),
+        ("mcp__equipe-platform__promote_version", json!({ "version": "v2" })),
+        ("mcp__equipe-platform__deploy_main", json!({})),
+    ] {
+        let (behavior, message) = permission(&handle, &mut events, "frontend", tool_name, input.clone()).await;
+        assert_eq!(behavior, "deny", "{tool_name} {input}");
+        assert!(message.contains("would see this first") && message.contains("preview"), "{message}");
+    }
+    // Its preview is what the person was promised: not refused (off a hosted team's machine it is the person's card, as any tool).
+    let (behavior, message) = permission(&handle, &mut events, "frontend", site, json!({ "preview": true })).await;
+    assert_ne!(behavior, "deny", "{message}");
     handle.shutdown().await;
 }

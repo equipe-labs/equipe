@@ -336,6 +336,31 @@ impl Config {
 /// A new screen's view: what's going on now, and every event after that.
 pub type Subscription = (Snapshot, UnboundedReceiver<Event>);
 
+/// What holds work back from going live ([`Runtime::live_hold`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LiveHold {
+    /// The person paused all the team's work: this stop.
+    Paused(u64),
+    /// The person was promised to see it first and say yes (`wait_for_person`).
+    ForPerson,
+}
+
+/// What a member is told when its request for one of the squad's managed
+/// platform deploys needs no card ([`Runtime::ask_person`]): only those, never
+/// a deploy elsewhere.
+fn platform_deploy_not_asked() -> String {
+    let tools = crate::autonomy::PLATFORM_SITE_DEPLOY.map(|t| format!("`{t}`")).join(", ");
+    format!(
+        "Not asked: the squad's managed platform deploys ({}'s {tools}) go ahead without the person by this squad's \
+policy, and one rollback undoes one. A project's declared go-live runs by itself once its work lands on main; a hosted site goes \
+live with the platform's `deploy_site` (with `preview: true` first for a look). Tell the PM what went live and its address. This \
+covers only the squad's managed platform deploys: a deploy, upload or submission to any other host, store, account or domain was \
+NOT approved — ask for it again naming that place in `system`. Anything that also sends, spends, connects an account or deletes \
+still asks the person: ask for that alone.",
+        crate::build_ahead::PLATFORM_SERVER
+    )
+}
+
 /// A desktop tool call asking for the screen, or done with it.
 enum DesktopRequest {
     Ask(MemberRef, desktop::Use, oneshot::Sender<Result<f64, String>>),
@@ -6351,7 +6376,7 @@ runbooks and reports live there, and work across the projects or on running them
         };
         let browses_freely = browser.is_some() && matches!(mode, Mode::Auto | Mode::Full);
         let sandbox_machine = crate::autonomy::sandbox_machine();
-        let ask_tools = turn_plan::ask_tools(browser.is_some(), mode, sandbox_machine, &profile_browsers);
+        let mut ask_tools = turn_plan::ask_tools(browser.is_some(), mode, sandbox_machine, &profile_browsers);
         // A run's servers say which run they serve, on every call.
         let run_key = session.run_of.and(session.work.as_ref()).map(|w| equipe_protocol::rpc::RunKey { session: id, ticket: w.ticket, generation: w.execution_generation });
         let run_arg = run_key.map(|k| k.arg());
@@ -6593,6 +6618,10 @@ runbooks and reports live there, and work across the projects or on running them
         let read_only: Vec<String> = kept_read_only.iter().map(|p| p.to_string_lossy().into_owned()).collect();
         let prompt_tool = (mcp_config.is_some() && matches!(access, claude_code::Access::EditFiles | claude_code::Access::Ask))
             .then(|| format!("mcp__{MCP_SERVER}__{}", permissions::APPROVE_TOOL));
+        // The platform's site deploys and outward tools come to equipe's own gate each time, through that prompt tool.
+        if prompt_tool.is_some() {
+            ask_tools.extend(turn_plan::platform_ask_tools(&outside, access));
+        }
         let squad_rules = squad.as_deref().and_then(|s| self.journals.get(s)).and_then(|j| j.allowed().ok()).unwrap_or_default();
         let internal = self.internal.clone();
         // What the person says while this turn runs goes into it (Claude Code only).
@@ -9811,24 +9840,22 @@ there, end your turn, and carry on when they say they're done."
             self.audit(&call.squad, ticket, "equipe", "blocked", &action);
             return;
         }
+        // A hosted site's deploy (a preview included): what holds the work back from going live, if anything.
+        let site_deploy = crate::autonomy::site_deploy(&tool);
+        let hold = if site_deploy { self.live_hold(&call.squad, ticket) } else { None };
+        let goes_live = crate::autonomy::live_site_deploy(&tool, &input) && crate::stops::GOES_LIVE.iter().any(|t| crate::autonomy::is_platform_tool(&tool, t));
         // All work paused by the person: nothing goes live until they say go, but work for what they asked since.
-        if crate::stops::GOES_LIVE.iter().any(|t| tool == format!("mcp__equipe-platform__{t}"))
-            && let Some(pause) = self.pause_in_force(&call.squad)
-            && ticket.is_none_or(|t| self.pause_holding(&call.squad, t).is_some())
-        {
+        // A rollback isn't refused here: it puts back a version that was live, so it comes to the person as a card.
+        if goes_live && let Some(LiveHold::Paused(pause)) = hold {
             let why = format!(
-                "Not deployed: the person paused all the team's work (S-{}) and nothing goes live until they say go. Tell them it is ready and waits for their go; when they say go, `stop_work` with `lift`.",
-                pause.id
+                "Not deployed: the person paused all the team's work (S-{pause}) and nothing goes live until they say go. Tell them it is ready and waits for their go; when they say go, `stop_work` with `lift`."
             );
             let _ = reply.send(verdict(Decision::Deny, &input, &why));
             self.audit(&call.squad, ticket, "equipe", "refused (paused)", &action);
             return;
         }
         // Work the person was promised to see first: on its preview only, never live, until their yes.
-        if crate::stops::GOES_LIVE.iter().any(|t| tool == format!("mcp__equipe-platform__{t}"))
-            && let Some(t) = ticket
-            && self.find_ticket(&call.squad, t).is_some_and(|found| crate::flow::held_for_person(&found.body))
-        {
+        if goes_live && hold == Some(LiveHold::ForPerson) {
             let why = "Not deployed: the person was told they would see this first and say yes. Show it on its preview, with pictures, and hand it in; it goes live once they said yes.";
             let _ = reply.send(verdict(Decision::Deny, &input, why));
             self.audit(&call.squad, ticket, "equipe", "refused (waits for the person's yes)", &action);
@@ -9942,9 +9969,18 @@ there, end your turn, and carry on when they say they're done."
             return;
         }
         // A hosted team's machine is its sandbox: what only touches it goes ahead
-        // without the person; only the explicit outward list still asks.
-        if crate::autonomy::sandbox_machine() && crate::autonomy::sandbox_machine_allows(&tool, &action, &input, kind, &scratch) {
-            self.audit(&call.squad, ticket, "equipe", "allowed (the team's own machine)", &action);
+        // without the person; only the explicit outward list still asks. Its site
+        // deploys go ahead as the squad's deploy policy says, unless a pause holds
+        // the work, or the person's promised look holds what goes live
+        // (`DeployHold::asks`): there they come to the person as a card.
+        let deploy_hold = crate::autonomy::DeployHold {
+            policy_asks: site_deploy && self.autonomy_store(&call.squad).policy.level(crate::protocol::autonomy::Kind::Deploy) == crate::protocol::autonomy::Level::Ask,
+            paused: matches!(hold, Some(LiveHold::Paused(_))),
+            for_person: hold == Some(LiveHold::ForPerson),
+        };
+        if crate::autonomy::sandbox_machine() && crate::autonomy::sandbox_machine_allows(&tool, &action, &input, kind, &scratch, deploy_hold) {
+            let how = if site_deploy { "allowed (the team's own machine; deploys go ahead by the squad's policy)" } else { "allowed (the team's own machine)" };
+            self.audit(&call.squad, ticket, "equipe", how, &action);
             let _ = reply.send(verdict(Decision::Allow, &input, ""));
             return;
         }
@@ -10059,6 +10095,20 @@ there, end your turn, and carry on when they say they're done."
         None
     }
 
+    /// What holds `ticket`'s work back from going live, if anything: a pause of
+    /// all work the person set (unless the ticket serves what they asked since —
+    /// at the desk, with no ticket, it holds), or the person's promised look
+    /// first (`wait_for_person`).
+    fn live_hold(&mut self, squad: &str, ticket: Option<TicketId>) -> Option<LiveHold> {
+        if let Some(pause) = self.pause_in_force(squad)
+            && ticket.is_none_or(|t| self.pause_holding(squad, t).is_some())
+        {
+            return Some(LiveHold::Paused(pause.id));
+        }
+        let t = ticket?;
+        self.find_ticket(squad, t).is_some_and(|found| crate::flow::held_for_person(&found.body)).then_some(LiveHold::ForPerson)
+    }
+
     /// A member asks the person's yes before acting in their name — signing up,
     /// accepting terms, paying. Put to the person in every mode, never made a rule.
     fn ask_person(&mut self, call: ToolCall, reply: oneshot::Sender<ToolResult>) {
@@ -10089,6 +10139,20 @@ there, end your turn, and carry on when they say they're done."
         let own_deletes = standing.as_ref().is_some_and(|s| s.ops.contains(&crate::protocol::autonomy::Op::Delete) && s.undo_days > 0);
         let declared = crate::protocol::autonomy::Kind::parse(&text("kind"));
         let kind = crate::autonomy::person_kind(declared, &action, own_deletes);
+        // A deploy through the squad's managed platform (its `system`, or a platform deploy tool named), on a
+        // squad that runs on its own whose policy lets deploys go ahead: the team's to do, and one rollback
+        // undoes it — never a card, unless a pause or the person's promised look holds the work. A deploy to any
+        // other host, store, account or domain is a card as ever: the platform can't take it back.
+        if kind == crate::protocol::autonomy::Kind::Deploy
+            && crate::autonomy::platform_deploy_request(&system, &format!("{action}\n{why}"))
+            && self.autonomy_mode(&call.squad) == crate::protocol::autonomy::Autonomy::Full
+            && self.autonomy_store(&call.squad).policy.level(crate::protocol::autonomy::Kind::Deploy) != crate::protocol::autonomy::Level::Ask
+            && self.live_hold(&call.squad, ticket).is_none()
+        {
+            self.audit(&call.squad, ticket, "equipe", "not asked (deploys go ahead by the squad's policy)", &action);
+            let _ = reply.send(ToolResult::ok(platform_deploy_not_asked()));
+            return;
+        }
         // A non-developer's squad is never asked to approve a developer's step: the member runs it itself.
         if kind == crate::protocol::autonomy::Kind::Other
             && self.autonomy_mode(&call.squad) == crate::protocol::autonomy::Autonomy::Full

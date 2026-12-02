@@ -321,6 +321,24 @@ pub(super) fn ask_tools(browser: bool, mode: Mode, sandbox_machine: bool, profil
     }
 }
 
+/// equipe's platform tools that still come to equipe's own gate
+/// (`ask_permission`) each time, though the server's tools run on an allow
+/// rule in Auto: its site deploys (`deploy_main` included) — as the squad's
+/// deploy policy, a pause and the person's promised look say
+/// (`crate::autonomy::DeployHold`) — and its outward tools, which always ask
+/// (`crate::autonomy::platform_gated_tools`).
+/// Only where a prompt tool answers (`access` edits or asks); an ask rule
+/// outranks the server's allow rule. Codex asks a whole server, without the
+/// tool or its input, so it is left as it is.
+pub(super) fn platform_ask_tools(outside: &[(McpServer, Credential)], access: claude_code::Access) -> Vec<String> {
+    let prompted = matches!(access, claude_code::Access::EditFiles | claude_code::Access::Ask);
+    if prompted && outside.iter().any(|(server, _)| server.name == crate::build_ahead::PLATFORM_SERVER) {
+        crate::autonomy::platform_gated_tools()
+    } else {
+        Vec::new()
+    }
+}
+
 /// Whether the operating system fences the turn in: a member in Auto that may
 /// write. What it can't do inside the fence goes to the person. A hosted
 /// team's machine is the sandbox itself, with no fence inside it: what only
@@ -687,6 +705,27 @@ mod tests {
         assert!(ask_tools(true, Mode::Auto, true, &profiles).is_empty());
         assert!(ask_tools(true, Mode::Full, false, &profiles).is_empty());
         assert!(ask_tools(false, Mode::Auto, false, &profiles).is_empty());
+    }
+
+    #[test]
+    fn the_platforms_site_deploys_and_outward_tools_come_to_equipes_gate_wherever_a_prompt_tool_answers() {
+        let platform = [outside(crate::build_ahead::PLATFORM_SERVER)];
+        let gated = platform_ask_tools(&platform, claude_code::Access::EditFiles);
+        for name in crate::autonomy::PLATFORM_SITE_DEPLOY.iter().chain(crate::autonomy::PLATFORM_OUTWARD.iter()) {
+            assert!(gated.contains(&format!("mcp__equipe-platform__{name}")), "{name}: {gated:?}");
+        }
+        assert!(gated.contains(&"mcp__equipe-platform__deploy_main".to_owned()), "landed main put live comes to the gate too: {gated:?}");
+        assert!(!gated.iter().any(|t| t.ends_with("__generate_image") || t.ends_with("__qa_check")), "its other tools run on the allow rule");
+        assert_eq!(platform_ask_tools(&platform, claude_code::Access::Ask), gated);
+        // No prompt tool to answer: nothing added (a read-only turn refuses an ask; full bypasses).
+        assert!(platform_ask_tools(&platform, claude_code::Access::ReadOnly).is_empty());
+        assert!(platform_ask_tools(&platform, claude_code::Access::Full).is_empty());
+        // Without the platform's server, nothing.
+        assert!(platform_ask_tools(&[outside("mobbin")], claude_code::Access::EditFiles).is_empty());
+        assert!(platform_ask_tools(&[], claude_code::Access::EditFiles).is_empty());
+        // In Auto the server is allowed whole; the ask rules for its gated tools go beside that and outrank it.
+        let tools = claude_tools(ToolsFor { outside: &platform, ..tools(Mode::Auto) });
+        assert!(tools.allowed.contains(&"mcp__equipe-platform".to_owned()), "{:?}", tools.allowed);
     }
 
     #[test]

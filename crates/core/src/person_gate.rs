@@ -92,7 +92,14 @@ const VISIBLE_FILES: usize = 12;
 /// Kinds of file a screen is made of.
 const SCREEN_KINDS: &[&str] = &["tsx", "jsx", "vue", "svelte", "css", "scss", "html", "swift", "kt", "dart", "astro"];
 
-fn sign_in(text: &str) -> Option<Why> {
+/// The words of a deploy among [`SIGNS`]: where a squad runs on its own,
+/// checked code going live is the team's job and one rollback undoes it.
+const DEPLOY_SIGNS: &[&str] = &["deploy", "deployment"];
+
+/// The first reason [`SIGNS`] find in `text`, the signs in `skip` not looked
+/// for — so a path that names a deploy still shows what else it touches
+/// (`deploy/stripe.ts` is money).
+fn sign_in_but(text: &str, skip: &[&str]) -> Option<Why> {
     let text = text.to_lowercase();
     let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let has = |sign: &str| {
@@ -104,7 +111,7 @@ fn sign_in(text: &str) -> Option<Why> {
             words.iter().any(|w| *w == sign || w.strip_suffix('s') == Some(sign) || (sign.len() >= 6 && w.starts_with(sign)))
         }
     };
-    SIGNS.iter().find(|(_, signs)| signs.iter().any(|s| has(s))).map(|(why, _)| *why)
+    SIGNS.iter().find(|(_, signs)| signs.iter().any(|s| !skip.contains(s) && has(s))).map(|(why, _)| *why)
 }
 
 /// Whether a ticket needs the person's yes, and why — from what it is
@@ -146,6 +153,9 @@ pub fn weigh_change(ticket: &Ticket, changed: &[String], sql: &BTreeMap<String, 
 /// still does.
 pub fn weigh_change_for(ticket: &Ticket, changed: &[String], sql: &BTreeMap<String, String>, hands_off: bool) -> Option<Why> {
     let mut found: Vec<Why> = Vec::new();
+    // Code that names a deploy, in its title or a path, is no reason either where the squad runs on its own.
+    let skip: &[&str] = if hands_off && ticket.kind == TicketKind::Code { DEPLOY_SIGNS } else { &[] };
+    let sign_in = |text: &str| sign_in_but(text, skip);
     if ticket.kind == TicketKind::Action {
         found.push(Why::Outward);
     }
@@ -355,6 +365,25 @@ mod tests {
         // The PM's own `why` on code: going live or a new look asks nobody there; on a task or action it still does.
         assert!(!asks_hands_off(Why::Visible, TicketKind::Code) && !asks_hands_off(Why::Irreversible, TicketKind::Code));
         assert!(asks_hands_off(Why::Money, TicketKind::Code) && asks_hands_off(Why::Data, TicketKind::Code) && asks_hands_off(Why::Irreversible, TicketKind::Action));
+    }
+
+    #[test]
+    fn a_squad_running_on_its_own_never_holds_code_for_naming_a_deploy_and_still_sees_what_else_it_touches() {
+        let none = BTreeMap::new();
+        let titled = ticket("Deploy the new home page", "");
+        // Its title or a path names a deploy: on its own, no reason — as with the deploy label.
+        assert_eq!(weigh_change_for(&titled, &[], &none, true), None);
+        assert_eq!(weigh_change_for(&ticket("Fix the site", ""), &paths(&["scripts/deploy.sh", "deployment/notes.yaml"]), &none, true), None);
+        // A path naming a deploy still shows what else it touches, which a deploy word no longer hides.
+        assert_eq!(weigh_change_for(&titled, &paths(&["deploy/stripe.ts"]), &none, true), Some(Why::Money));
+        assert_eq!(weigh_change_for(&titled, &paths(&["src/lib/auth/session.ts"]), &none, true), Some(Why::Security), "not hidden behind Irreversible");
+        // The rest of what can't be taken back still holds it: infrastructure.
+        assert_eq!(weigh_change_for(&ticket("Fix the site", ""), &paths(&["infra/main.tf"]), &none, true), Some(Why::Irreversible));
+        // Elsewhere, and on a task or action, as before.
+        assert_eq!(weigh_change_for(&titled, &[], &none, false), Some(Why::Irreversible));
+        let mut task = ticket("Deploy the newsletter sign-up", "");
+        task.kind = TicketKind::Task;
+        assert_eq!(weigh_change_for(&task, &[], &none, true), Some(Why::Irreversible));
     }
 
     #[test]

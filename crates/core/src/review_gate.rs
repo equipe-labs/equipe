@@ -430,8 +430,8 @@ pub fn copy_dir(squad_dir: &std::path::Path, review: crate::protocol::TicketId) 
 /// copy, its notes and its pictures.
 pub fn reviewer_blocked(engine_server: &str) -> Vec<String> {
     let platform = |t: &str| format!("mcp__{}__{t}", crate::build_ahead::PLATFORM_SERVER);
-    let mut out: Vec<String> = crate::stops::GOES_LIVE.iter().map(|t| platform(t)).collect();
-    out.push(platform("rollback_site"));
+    // Its own list, not `stops::GOES_LIVE`: `deploy_main` there isn't one a reviewer's turn names yet.
+    let mut out: Vec<String> = ["deploy_site", "promote_version", "rollback_site"].iter().map(|t| platform(t)).collect();
     out.extend(["Bash(git push:*)", "Bash(git commit:*)"].map(str::to_owned));
     out.extend([crate::squad_secrets::SAVE, crate::squad_secrets::USE, crate::squad_secrets::WRITE, crate::secrets::ASK_SECRET].map(|t| format!("mcp__{engine_server}__{t}")));
     out
