@@ -242,6 +242,7 @@ impl Runtime {
             if let Some(known) = self.mcp.status.get_mut(squad) {
                 known.remove(&server.name);
             }
+            self.keep_mcp_seen_connected(squad, &server.name, false);
             if server.auth == McpAuth::Oauth && !now.iter().any(|s| s.same_place(&server)) {
                 mcp_oauth::forget(self.mcp_store().as_ref(), squad, &server.name);
             }
@@ -271,6 +272,7 @@ impl Runtime {
         if let Some(known) = self.mcp.status.get_mut(squad) {
             known.remove(name);
         }
+        self.keep_mcp_seen_connected(squad, name, false);
         self.close_mcp_cards(squad, name);
         let shared = self.journals.iter().any(|(other, j)| other != squad && j.mcp_servers().iter().any(|s| s.name == gone.name && s.url == gone.url && s.auth.is_engine()));
         let dir = sm::signin_dir(&self.config.home, squad);
@@ -451,6 +453,14 @@ impl Runtime {
         if statuses.iter().any(|s| s.state == McpState::Connected) && self.mcp.put_off.keys().any(|(q, n, _)| q == squad && *n == server.name) {
             self.clear_put_off(squad, &server.name);
         }
+        // Connected, or asking for a sign-in: remembered past a restart, for the turn before the next look.
+        if server.auth == McpAuth::Oauth {
+            if statuses.iter().any(|s| s.state == McpState::Connected) {
+                self.keep_mcp_seen_connected(squad, &server.name, true);
+            } else if statuses.iter().any(|s| s.state == McpState::NeedsSignIn) {
+                self.keep_mcp_seen_connected(squad, &server.name, false);
+            }
+        }
         self.mcp.status.entry(squad.to_owned()).or_default().insert(server.name.clone(), statuses);
         self.publish_mcp(squad);
     }
@@ -618,7 +628,8 @@ impl Runtime {
     /// The outside servers a member of `role` on `engine` gets this turn.
     /// One it gets that needs a sign-in (or its key) puts one card in front
     /// of the person (once) and isn't given; one not looked at yet is given
-    /// and looked at, the card following if it needs one.
+    /// and looked at, the card following if it needs one — unless what is
+    /// kept already says it needs a sign-in ([`Self::mcp_state_before_look`]).
     /// Those it doesn't get this turn come back too, each with why, for its charter ([`unavailable_note`]).
     pub(super) fn mcp_for_member(&mut self, squad: &str, id: SessionId) -> ForMember {
         let Some(session) = self.sessions.get(&id) else { return Default::default() };
@@ -679,7 +690,8 @@ impl Runtime {
         for server in mine {
             let kept = matches!(&server.auth, McpAuth::Key { secret, .. } if self.key_kept(squad, secret));
             let known = self.mcp.status.get(squad).and_then(|k| k.get(&server.name)).and_then(|all| all.iter().find(|s| s.engine == engine || server.auth.one_for_all())).cloned();
-            match sm::credential(&server, kept, known.as_ref().map(|s| s.state)) {
+            let state = self.mcp_state_before_look(squad, &server, known.as_ref().map(|s| s.state));
+            match sm::credential(&server, kept, state) {
                 credential @ (Credential::Engine | Credential::Proxy | Credential::Local) => given.push((server, credential)),
                 missing => {
                     let card_up = self.mcp_card_up(squad, &server.name, if server.auth.is_engine() { kind_of(engine) } else { Kind::EquipeMcp });
@@ -690,6 +702,33 @@ impl Runtime {
             }
         }
         (given, unavailable)
+    }
+
+    /// Where a server equipe signs in to itself stands for a turn, when this daemon hasn't looked at it yet
+    /// (it just started): from what is kept alone, with no call to the server ([`sm::before_look`]) — so the
+    /// turn gets the servers its next one will, and the engine's prompt cache holds between them.
+    fn mcp_state_before_look(&self, squad: &str, server: &McpServer, seen: Option<McpState>) -> Option<McpState> {
+        if server.auth != McpAuth::Oauth || !matches!(seen, None | Some(McpState::Unchecked)) {
+            return seen;
+        }
+        // equipe's own credentials file only (never the Keychain); one that can't be read is taken as signed in.
+        let signed_in = crate::mcp_keys::get(&self.config.home, squad, &mcp_oauth::secret_name(&server.name)).map_or(true, |kept| kept.is_some());
+        let connected = self.journals.get(squad).is_some_and(|j| j.mcp_seen_connected().contains(&server.name));
+        sm::before_look(signed_in, connected).or(seen)
+    }
+
+    /// Whether `name` was last seen connected, kept for after a restart ([`Self::mcp_state_before_look`]).
+    fn keep_mcp_seen_connected(&mut self, squad: &str, name: &str, connected: bool) {
+        let Some(journal) = self.journal(squad) else { return };
+        let mut seen = journal.mcp_seen_connected();
+        if seen.iter().any(|n| n == name) == connected {
+            return;
+        }
+        seen.retain(|n| n != name);
+        if connected {
+            seen.push(name.to_owned());
+        }
+        let _ = journal.set_mcp_seen_connected(&seen);
     }
 
     /// A proxy asks for its server's address and credential, for member

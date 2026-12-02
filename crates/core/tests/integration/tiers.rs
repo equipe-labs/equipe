@@ -199,6 +199,24 @@ fn raised(seen: &[Event]) -> bool {
     seen.iter().any(|e| matches!(e, Event::Notice { text, .. } if text.contains("stronger model")))
 }
 
+/// A ticket's run has an engine conversation of its own: its turns are kept under it, the first one too
+/// (which ends before that conversation has a name).
+#[tokio::test]
+async fn a_tickets_turns_are_kept_with_their_own_engine_conversation() {
+    let (handle, _events, home, _bin) = started("Add a hero", "A hero section on the landing page.").await;
+    let db = rusqlite::Connection::open(equipe_core::journal::squad_dir(&home, "acme").join("squad.db")).unwrap();
+    let mut kept: Vec<Option<String>> = Vec::new();
+    for _ in 0..300 {
+        kept = db.prepare("SELECT session FROM turns WHERE ticket = 1 ORDER BY rowid").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        if kept.first().is_some_and(Option::is_some) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(kept.first(), Some(&Some("sess-1".to_owned())), "{kept:?}");
+    handle.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_send_back_carries_on_in_the_same_conversation_and_only_the_same_failure_twice_climbs_once() {
     let (handle, mut events, home, bin) = started("Add a settings page", "Run `npm test` to check.").await;
