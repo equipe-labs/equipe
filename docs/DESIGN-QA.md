@@ -226,6 +226,23 @@ or their pictures change.
 
 Run it by hand on any worktree: `equipe design precheck --worktree . --base main --out /tmp/precheck`.
 
+**The same commit is not rendered twice.** A precheck of a worktree with nothing uncommitted (`git status` empty,
+untracked files counted), served by its own preview (no `--url`), is kept in `~/.equipe/cache/precheck/` (under `EQUIPE_HOME`
+when it is set) by what decides it: the committed trees of HEAD and of the base, the states asked for, the probe
+(`precheck.mjs`) and the Rust that plans, captures and judges (a hash of their sources built into equipe, so a dev
+build and a release never share an entry), equipe's version and the report's schema. The next precheck of the same trees copies the report and
+its pictures into its own `--out` (its ticket and commits put in, `secs` 0) instead of rendering again — a retry, the
+design QA session's pictures, a hand-in of an unchanged commit. Only a whole run is kept: no errors, no state left out,
+no picture failed, axe-core run, the base compared, within the time budget. The design captures it read from outside
+git (the base's and the branch's map pictures) are checked again by their bytes before an entry is used, and an entry
+missing any picture is not used. The latest 32 entries are kept. `--no-cache` renders again.
+
+What the key does not hold, and so an entry can outlive: files git ignores that the preview reads (`.env.local`,
+generated assets, `node_modules`, which a worktree clones from the main checkout and can drift from the lockfile),
+anything a state's shot command reads from outside the repository, and the Node, Chromium and font versions on the
+machine. After changing any of these, run with `--no-cache` to force a fresh render. `equipe design qa-replay`
+renders fresh by default, since it measures the precheck itself; `--cache` lets it reuse entries.
+
 ## The gate
 
 `crate::design_qa::gate` reads the report:
@@ -347,7 +364,8 @@ worktrees get them), runs the precheck and the gate there, and removes the workt
 worktrees are never touched; the journal is opened read-only. Without `--dry-run` a designer on the given model reads
 the report, its pictures and the diff (read-only tools: Read, Glob, Grep, `git diff/log/show`) and gives a verdict; its
 tokens are compared with the recorded ones. Everything is kept in `~/.equipe/design-qa-replay/<when>/replay.json`
-(or `--out`).
+(or `--out`). Each precheck renders fresh: the replay measures the precheck, so it doesn't read the precheck cache
+unless given `--cache`.
 
 ## Limitations
 
