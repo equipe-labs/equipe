@@ -21,8 +21,17 @@ impl Runtime {
     /// `squad`'s lanes, read from its journal the first time.
     pub(super) fn lanes(&mut self, squad: &str) -> &mut BTreeMap<String, Lane> {
         if !self.go_live.contains_key(squad) {
-            let kept = self.journals.get(squad).map(Journal::go_live).unwrap_or_default();
+            let mut kept = self.journals.get(squad).map(Journal::go_live).unwrap_or_default();
+            // Deploys a restart cut short go again at once (the next minute's `go_live_tick`): never lost to an update.
+            let resumed: Vec<String> = kept.iter_mut().filter_map(|(k, l)| l.resume().then(|| k.clone())).collect();
+            for key in &resumed {
+                crate::daemon_log!("equipe: {squad}: a deploy of {key} was cut short by a restart; it runs again now");
+            }
+            let changed = !resumed.is_empty();
             self.go_live.insert(squad.to_owned(), kept);
+            if changed {
+                self.keep_lanes(squad);
+            }
         }
         self.go_live.entry(squad.to_owned()).or_default()
     }
