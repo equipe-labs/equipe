@@ -94,9 +94,10 @@ similar ones; a set whose options are near-duplicates goes back before the perso
 Build each option as a real page, not a hand-drawn SVG or HTML picture: in the project's stack, on its own component
 library (or, where it has none, a proven open one for its stack, such as shadcn/ui on Radix for React with Tailwind),
 kept under `design/directions/<name>/`, so what the person picks is what ships. A wireframe may stay a sketch. On
-such a stack, look for a proven component in a component registry from the sources first (through its official MCP
-server or API when the squad has connected one; `equipe design component` pulls a public one with its source),
-restyle it to the project's tokens, and note its source and licence in the pattern's notes. Never paste a premium or
+such a stack, look for a proven component first: in the component library of the platform the squad runs on when the
+session has its tools (on equipe cloud, `ui_recommend` for a page's sections, then `ui_get_component` with
+`install: true`), then in a component registry from the sources (through its official MCP server or API when the squad
+has connected one; `equipe design component` pulls a public one with its source), restyle it to the project's tokens, and note its source and licence in the pattern's notes. Never paste a premium or
 paid component the squad hasn't licensed.
 
 Where the project deploys previews (a Vercel or Netlify preview deployment for each branch, say), push each option to
