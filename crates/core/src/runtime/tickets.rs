@@ -171,7 +171,7 @@ impl Runtime {
         } else {
             0
         };
-        let ticket = Ticket { summary: None,
+        let ticket = Ticket { extra: false, summary: None,
             id: 0,
             title: title.clone(),
             body: draft.body.trim().to_owned(),

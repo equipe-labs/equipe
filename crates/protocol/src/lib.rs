@@ -497,6 +497,13 @@ pub struct Ticket {
     /// from an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// Work the product can go live and be used without — polish, a
+    /// nice-to-have, an idea the team suggested itself — as its PM marked it.
+    /// While credits run low and the person has not said to keep everything
+    /// going, extra work waits and what is needed goes first. `false` (left
+    /// out, and from an older daemon): needed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub extra: bool,
 }
 
 /// One item of a ticket's checklist: a spec, the build, a check — done on
@@ -4637,7 +4644,7 @@ mod tests {
     }
 
     fn ticket(id: TicketId) -> Ticket {
-        Ticket { summary: None,
+        Ticket { extra: false, summary: None,
             id,
             title: "Landing hero".into(),
             body: "Headline, subline, one button.".into(),

@@ -30,9 +30,9 @@ pub(crate) fn light_copy(ticket: &Ticket) -> Ticket {
     }
     let Ticket {
         id, title, body: _, status, kind, label, owner, assignee, project, depends_on, branch, worktree, execution, merged, off_main, created_by, note: _, asks: _,
-        remaining: _, images: _, priority, rank, updated_at, started_at, app, design_qa, plan, model, landing, flow: _, summary,
+        remaining: _, images: _, priority, rank, updated_at, started_at, app, design_qa, plan, model, landing, flow: _, summary, extra,
     } = ticket;
-    Ticket { summary: summary.clone(),
+    Ticket { extra: *extra, summary: summary.clone(),
         id: *id,
         title: title.clone(),
         body: String::new(),
@@ -852,6 +852,7 @@ It waits on the board as a proposal until the PM or the person accepts it."
                     "kind": KIND_SCHEMA.clone(),
                     "project": { "type": "string", "description": "The project's name: for code, the repository it changes (needed when the squad has several); for a task or action, what it is about, if anything." },
                     "depends_on": { "type": "array", "items": { "type": "integer" }, "description": "Ticket numbers that must be done first." },
+                    "extra": { "type": "boolean", "description": "PM only: true for work the product can go live and be used without — polish, a nice-to-have, an idea the team suggested itself. Anything the person asked for, and anything the live product needs to work, is not extra. While credits run low, extra work waits and what is needed goes first." },
                     "proposal": { "type": "boolean", "description": "PM only: put it up as a proposal for the person to take on, rather than ready — when they asked you to shape it." },
                     "plan": { "type": "string", "description": "The plan it is cut from: its path, as `write_plan` gave it, or its slug. The ticket links to it, and is listed in its `tickets`." },
                     "tests": { "type": "array", "items": { "type": "string" }, "description": "With `plan`: the test plan's cases this ticket must pass (`TP-1`, `TP-3`). They are copied into its body, word for word, for its owner and QA." },
@@ -1423,6 +1424,7 @@ Examples: accept a proposal — {\"id\": 12, \"status\": \"todo\"}; retitle — 
                     "depends_why": { "type": "string", "description": "Why it must wait on what `depends_on` adds, when that isn't plain: a ticket of the person's request waits on work outside it only with a reason." },
                     "steps": STEPS_SCHEMA.clone(),
                     "plan_title": { "type": "string", "description": "The name of the plan this ticket's request is, in the person's language, as their card shows it. Give it whenever you revise the plan (steps added, replaced or merged) so the card never keeps the old plan's words." },
+                    "extra": { "type": "boolean", "description": "At any open status: true for work the product can go live and be used without — polish, a nice-to-have, an idea the team suggested itself. Anything the person asked for, and anything the live product needs to work, is not extra. While credits run low, extra work waits and what is needed goes first. false: needed." },
                     "blocked_on": crate::blocked_on::schema(),
                     "wait_for_person": { "type": "boolean", "description": "At any open status, only on a product that is already live (a first version goes out public at once): true when you told the person they will see it and say yes (or pick) before it is applied: it stays on its branch and preview — it never lands or goes live — until they say yes and you accept it with their words in `confirmed`. Never apply a look, a draft or an option to the live product before they picked it. false lets it go." },
                 },
@@ -2203,7 +2205,7 @@ mod tests {
     }
 
     fn ticket(id: TicketId, owner: &str) -> Ticket {
-        Ticket { summary: None,
+        Ticket { extra: false, summary: None,
             id,
             title: format!("ticket {id}"),
             body: String::new(),

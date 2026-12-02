@@ -249,7 +249,7 @@ mod tests {
     use equipe_protocol::{Priority, TicketKind};
 
     fn ticket(id: TicketId, status: TicketStatus, deps: &[TicketId]) -> Ticket {
-        Ticket { summary: None,
+        Ticket { extra: false, summary: None,
             id,
             title: format!("T{id}"),
             body: String::new(),

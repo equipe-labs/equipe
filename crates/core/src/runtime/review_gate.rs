@@ -136,6 +136,7 @@ impl Runtime {
                 Reviewer::Qa => say!(self, "ticket.review_qa_title", title = builder.title),
             };
             let review = Ticket {
+                extra: false,
                 summary: None,
                 id: 0,
                 title,

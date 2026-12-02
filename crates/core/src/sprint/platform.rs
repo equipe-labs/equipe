@@ -311,6 +311,9 @@ pub struct CloudFacts {
     pub waiting: Vec<String>,
     /// Whether the team's credits pause its work (`/v1/credits`); `None`: not known.
     pub paused: Option<bool>,
+    /// Whether extra work waits (`/v1/credits` `extras: "hold"`): credits run
+    /// low and the person has not said to keep everything going. `None`: not known.
+    pub extras_held: Option<bool>,
     /// The apps never published: only their private preview exists
     /// (`app_preview` in `/v1/resources`). Nothing of them is live.
     pub never_live: Vec<String>,
@@ -371,9 +374,17 @@ impl Platform {
                 waiting.extend(waiting_from(app, &v));
             }
         }
-        let paused = self.get("/v1/credits").await.ok().and_then(|v| v.get("paused").and_then(Value::as_bool));
-        Ok(CloudFacts { waiting, paused, never_live })
+        let credits = self.get("/v1/credits").await.ok();
+        let paused = credits.as_ref().and_then(|v| v.get("paused").and_then(Value::as_bool));
+        let extras_held = credits.as_ref().and_then(extras_held_from);
+        Ok(CloudFacts { waiting, paused, extras_held, never_live })
     }
+}
+
+/// Whether a `/v1/credits` answer holds extra work; `None` from a platform
+/// that doesn't say.
+pub fn extras_held_from(v: &Value) -> Option<bool> {
+    v.get("extras").and_then(Value::as_str).map(|e| e == "hold")
 }
 
 struct FactsCache {

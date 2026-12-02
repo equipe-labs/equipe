@@ -837,6 +837,8 @@ impl Journal {
         let _ = conn.execute("ALTER TABLE tickets ADD COLUMN started_at INTEGER", []);
         let _ = conn.execute("ALTER TABLE tickets ADD COLUMN app TEXT", []);
         let _ = conn.execute("ALTER TABLE tickets ADD COLUMN summary TEXT", []);
+        // Work the product can go live without (`Ticket::extra`); 0: needed, and every ticket from before.
+        let _ = conn.execute("ALTER TABLE tickets ADD COLUMN extra INTEGER NOT NULL DEFAULT 0", []);
         // The effort a member's turn ran at; `NULL`: the engine's own, or a turn from before.
         let _ = conn.execute("ALTER TABLE turns ADD COLUMN effort TEXT", []);
         // How turns on tickets ended when they didn't end as they should: no
@@ -2132,8 +2134,8 @@ impl Journal {
         let at = now();
         self.conn.execute(
             "INSERT INTO tickets (id, title, body, status, owner, assignee, project, depends_on, branch, created_by,
-                                  note, created_at, updated_at, kind, priority, rank, plan, label, app, started_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+                                  note, created_at, updated_at, kind, priority, rank, plan, label, app, extra, started_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
                      CASE WHEN ?4 = 'in_progress' THEN ?12 END)",
             params![
                 id,
@@ -2154,6 +2156,7 @@ impl Journal {
                 t.plan,
                 t.label.map(|l| l.key()),
                 t.app,
+                t.extra,
             ],
         )?;
         Ok(id as TicketId)
@@ -2165,7 +2168,7 @@ impl Journal {
             "UPDATE tickets SET title = ?1, body = ?2, status = ?3, owner = ?4, assignee = ?5, project = ?6,
                                 depends_on = ?7, branch = ?8, note = ?9, updated_at = ?10, merged = ?12, kind = ?13,
                                 off_main = ?14, priority = ?15, rank = ?16, remaining = ?17, images = ?18, design_qa = ?19, plan = ?20, label = ?21,
-                                app = COALESCE(?22, app), summary = ?23,
+                                app = COALESCE(?22, app), summary = ?23, extra = ?24,
                                 started_at = CASE WHEN started_at IS NULL AND ?3 = 'in_progress' THEN ?10 ELSE started_at END
              WHERE id = ?11",
             params![
@@ -2192,6 +2195,7 @@ impl Journal {
                 t.label.map(|l| l.key()),
                 t.app,
                 t.summary,
+                t.extra,
             ],
         )?;
         Ok(())
@@ -3004,11 +3008,11 @@ impl Journal {
             "SELECT t.id, t.title, t.body, t.status, t.owner, t.assignee, t.project, t.depends_on, t.branch, t.created_by, t.note, t.worktree, t.merged, t.kind, t.off_main, t.updated_at,
                     t.priority, t.rank, t.remaining, t.images, t.design_qa, t.plan, t.model,
                     e.state, e.session, e.operation, e.generation, e.heartbeat_at, e.lease_expires_at, e.reason, e.head, e.dirty, e.pause, t.label,
-                    e.waited_for, t.flow, t.started_at, t.app, t.summary
+                    e.waited_for, t.flow, t.started_at, t.app, t.summary, t.extra
              FROM tickets t LEFT JOIN ticket_executions e ON e.ticket = t.id {filter} ORDER BY t.id"
         ))?;
         let rows = stmt.query_map(args, |r| {
-            let mut t = Ticket { summary: r.get(38)?,
+            let mut t = Ticket { extra: r.get(39)?, summary: r.get(38)?,
                 id: r.get(0)?,
                 title: r.get(1)?,
                 body: r.get(2)?,
@@ -4450,7 +4454,7 @@ mod tests {
     }
 
     fn ticket(title: &str) -> Ticket {
-        Ticket { summary: None,
+        Ticket { extra: false, summary: None,
             id: 0,
             title: title.into(),
             body: "do it".into(),
@@ -4848,6 +4852,30 @@ mod tests {
         t.design_qa = None;
         j.save_ticket(&t).unwrap();
         assert_eq!(j.ticket(1).unwrap().unwrap().design_qa, None);
+    }
+
+    #[test]
+    fn extra_work_is_kept_and_tickets_from_before_are_needed() {
+        let home = temp_home();
+        let path = squad_dir(&home, "acme").join("squad.db");
+        {
+            let j = Journal::for_squad(&home, "acme").unwrap();
+            j.create_ticket(&Ticket { extra: true, ..ticket("Confetti") }).unwrap();
+            let mut t = j.ticket(1).unwrap().unwrap();
+            assert!(t.extra, "made extra, read back extra");
+            t.extra = false;
+            j.save_ticket(&t).unwrap();
+            assert!(!j.ticket(1).unwrap().unwrap().extra, "the PM's change is kept");
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE tickets DROP COLUMN extra;
+                 INSERT INTO tickets (id, title, body, status, created_by, created_at, updated_at, kind)
+                   VALUES (2, 'Old', '-', 'todo', 'pm', 1, 1, 'task');",
+            )
+            .unwrap();
+        }
+        let j = Journal::for_squad(&home, "acme").unwrap();
+        assert!(j.tickets().unwrap().iter().all(|t| !t.extra), "a journal from before has no extra work");
     }
 
     #[test]

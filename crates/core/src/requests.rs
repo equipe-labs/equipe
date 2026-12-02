@@ -1185,7 +1185,7 @@ mod tests {
     use crate::i18n::{Lang, core};
 
     fn ticket(id: TicketId, title: &str, status: TicketStatus) -> Ticket {
-        Ticket { summary: None,
+        Ticket { extra: false, summary: None,
             id,
             title: title.into(),
             body: String::new(),
