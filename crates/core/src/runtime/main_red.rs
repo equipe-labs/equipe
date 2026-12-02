@@ -156,7 +156,27 @@ it. Work that fails only this keeps landing — don't make anything depend on T-
 fn fixable_on_main(command: &str) -> bool {
     let first = command.split_whitespace().next().unwrap_or_default();
     let program = first.rsplit('/').next().unwrap_or(first);
-    program != "equipe"
+    program != "equipe" && !platform_advisory(command)
+}
+
+/// The platform's own quality checks (`qa_check`, the look check, a deploy's
+/// `design_check` and their rules), as a member names one in `failing_on_main`:
+/// advisory on what is already on main, never paid work for the team — equipe
+/// fixes or grandfathers what its own rules find. Matches what the cloud's
+/// runtime closes (`advisory-red`), so neither side opens one.
+fn platform_advisory(command: &str) -> bool {
+    const CHECKS: [&str; 8] = ["qa_check", "look_check", "look", "design_check", "glyph_icons", "glyph_icon", "weak_button_edge", "copy_prices"];
+    let words: Vec<&str> = command
+        .split(|c: char| c.is_whitespace() || c == '`')
+        .filter(|w| !w.is_empty())
+        .map(|w| w.strip_prefix("mcp__equipe-platform__").unwrap_or(w))
+        .collect();
+    let named = |w: &str| CHECKS.iter().any(|c| w.eq_ignore_ascii_case(c) || w.to_ascii_lowercase().starts_with(&format!("{c}:")) || w.to_ascii_lowercase().starts_with(&format!("{c}(")));
+    match words.as_slice() {
+        [first, ..] if named(first) => true,
+        [deploy, second, ..] if deploy.eq_ignore_ascii_case("deploy_site") && named(second) => true,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -169,5 +189,27 @@ mod fixable_tests {
         assert!(!fixable_on_main("/Users/x/.local/bin/equipe design critique"));
         assert!(fixable_on_main("npm test"));
         assert!(fixable_on_main("cargo test --workspace"));
+    }
+
+    #[test]
+    fn the_platforms_advisory_checks_never_open_a_main_red_ticket() {
+        for named in [
+            "qa_check",
+            "`qa_check` legal_pages",
+            "qa_check: glyph_icons",
+            "mcp__equipe-platform__qa_check",
+            "look check",
+            "look_check",
+            "design_check",
+            "deploy_site design_check",
+            "glyph_icons",
+            "weak_button_edge",
+            "COPY_PRICES",
+        ] {
+            assert!(!fixable_on_main(named), "{named}");
+        }
+        for project in ["npm run lint", "npm test -- qa_check", "lookup-tool", "deploy_site", "npx playwright test look.spec.ts"] {
+            assert!(fixable_on_main(project), "{project}");
+        }
     }
 }
