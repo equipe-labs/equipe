@@ -108,3 +108,4 @@ EQUIPE_RUN=acme:1:-
 TEMP=<home>/tmp/acme/pm
 TMP=<home>/tmp/acme/pm
 TMPDIR=<home>/tmp/acme/pm
+TZ=UTC

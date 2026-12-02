@@ -23,7 +23,9 @@ impl Runtime {
         }
         let kept = self.routines(squad);
         let waiting = self.routine_proposals(squad).clone();
-        let (routine, reason) = rules::check(args, &kept, &waiting, MAX_ROUTINES)?;
+        // Its time is the person's, never this machine's: kept in local time, as routines run.
+        let person = self.notify_settings(squad).utc_offset_secs;
+        let (routine, reason) = rules::check(args, &kept, &waiting, MAX_ROUTINES, person, crate::escalation::local_utc_offset(now_secs()))?;
         let title = routine.title.clone();
         let proposal = RoutineProposal { id: equipe_protocol::new_session_id(), routine, reason, by: member.to_owned(), session: id, proposed_at: now_secs() };
         self.routine_proposals(squad).push(proposal.clone());

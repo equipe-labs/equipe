@@ -6545,6 +6545,7 @@ runbooks and reports live there, and work across the projects or on running them
         // A member's commands know they are a member's: `equipe browser` refuses there.
         if let Some(m) = &session.member {
             env.push((guard::MEMBER_ENV.to_owned(), m.name.to_string()));
+            env.push(guard::member_tz());
             // And whose run they are, which outlives the shell that started them (`leftovers::orphans`).
             if let Some(squad) = squad.as_deref() {
                 env.push((crate::leftovers::RUN_ENV.to_owned(), crate::leftovers::run_tag(squad, id, ticket.map(u64::from))));

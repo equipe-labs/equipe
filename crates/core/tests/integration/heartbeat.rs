@@ -130,7 +130,9 @@ async fn the_pm_proposes_a_routine_and_only_the_persons_click_turns_it_on() {
     let (handle, mut events) = runtime::start(config(&busy_claude(), &home));
     start(&handle, &mut events, 1, "pm", &project).await;
     start(&handle, &mut events, 2, "qa", &project).await;
-    let weekly = json!({ "title": "의존성 점검", "prompt": "업데이트할 의존성을 찾아 줘", "every": "weekly", "weekday": 5, "hour": 16, "reason": "보안 패치가 밀려요" });
+    // The person's time zone, said here as this machine's so the card reads the same hour anywhere the test runs.
+    let offset = equipe_core::escalation::local_utc_offset(now()) / 60;
+    let weekly = json!({ "title": "의존성 점검", "prompt": "업데이트할 의존성을 찾아 줘", "every": "weekly", "weekday": 5, "hour": 16, "utc_offset_minutes": offset, "reason": "보안 패치가 밀려요" });
 
     // Only the PM proposes; a bad call is said why.
     let refused = tool(&handle, "qa", "propose_routine", weekly.clone()).await;

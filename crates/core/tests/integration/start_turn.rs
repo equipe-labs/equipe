@@ -597,6 +597,8 @@ async fn the_pms_desk_turns_tell_the_standing_rules_once_per_conversation_and_re
     assert_eq!((first.arg("--resume"), second.arg("--resume")), (None, Some("sess-1")));
     // A member's process says whose it is: what only the person may do refuses it (`person_only`).
     assert_eq!(first.env.get("EQUIPE_MEMBER").map(String::as_str), Some("pm"));
+    // And runs in UTC: this machine's time zone is where equipe runs, never the person's.
+    assert_eq!(first.env.get("TZ").map(String::as_str), Some("UTC"));
     pinned("pm_desk.first", &shape(&first, &names));
     pinned("pm_desk.second", &shape(&second, &names));
 }

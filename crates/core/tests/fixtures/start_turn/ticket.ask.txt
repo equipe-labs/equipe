@@ -112,3 +112,4 @@ EQUIPE_TICKET=T-1
 TEMP=<home>/tmp/acme/t1
 TMP=<home>/tmp/acme/t1
 TMPDIR=<home>/tmp/acme/t1
+TZ=UTC

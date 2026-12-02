@@ -84,8 +84,9 @@ they decide. Write the title and the prompt in the person's language; the prompt
                 "prompt": { "type": "string", "description": "What you are asked each time it runs, in the person's language." },
                 "every": { "type": "string", "enum": ["daily", "weekly"] },
                 "weekday": { "type": "integer", "minimum": 1, "maximum": 7, "description": "weekly: 1 Monday … 7 Sunday." },
-                "hour": { "type": "integer", "minimum": 0, "maximum": 23, "description": "The daemon machine's local time." },
+                "hour": { "type": "integer", "minimum": 0, "maximum": 23, "description": "In the person's own time zone, never this machine's." },
                 "minute": { "type": "integer", "minimum": 0, "maximum": 59, "description": "0 when left out." },
+                "utc_offset_minutes": { "type": "integer", "minimum": -720, "maximum": 840, "description": "The person's offset from UTC at that time, in minutes (-300 for New York in winter), from their words or their business's place. Left out: the time zone their screen reports, else UTC." },
                 "reason": { "type": "string", "description": "Why, in one line in the person's language." },
             },
             "required": ["title", "prompt", "every", "hour"],
@@ -94,15 +95,18 @@ they decide. Write the title and the prompt in the person's language; the prompt
 }
 
 /// A `propose_routine` call, checked against the routines kept and those
-/// already waiting: the routine to propose (`id` 0, on) and why.
-pub fn check(args: &Value, kept: &[Routine], waiting: &[RoutineProposal], most: usize) -> Result<(Routine, String), String> {
+/// already waiting: the routine to propose (`id` 0, on) and why. Its time is
+/// the person's — at their `utc_offset_minutes`, else `person_offset` (the
+/// offset their screen reported, seconds), else UTC — and is kept in this
+/// machine's local time (`machine_offset`, seconds), as routines run.
+pub fn check(args: &Value, kept: &[Routine], waiting: &[RoutineProposal], most: usize, person_offset: Option<i32>, machine_offset: i32) -> Result<(Routine, String), String> {
     let text = |key: &str| args.get(key).and_then(Value::as_str).map(str::trim).unwrap_or_default().to_owned();
     let number = |key: &str| args.get(key).and_then(Value::as_u64).and_then(|n| u8::try_from(n).ok());
     let (title, prompt) = (text("title"), text("prompt"));
     if title.is_empty() || prompt.is_empty() {
         return Err("Give the routine a `title` and a `prompt`: what you are asked each time.".into());
     }
-    let hour = number("hour").ok_or("Say at what `hour` it runs (0–23, the daemon machine's local time).")?;
+    let hour = number("hour").ok_or("Say at what `hour` it runs (0–23, in the person's time zone).")?;
     let minute = number("minute").unwrap_or(0);
     let when = match text("every").as_str() {
         "daily" => Schedule::Daily { hour, minute },
@@ -112,6 +116,14 @@ pub fn check(args: &Value, kept: &[Routine], waiting: &[RoutineProposal], most: 
     if !when.is_valid() {
         return Err("That isn't a time: an hour 0–23, a minute 0–59, a weekday 1–7.".into());
     }
+    let offset = match args.get("utc_offset_minutes") {
+        None | Some(Value::Null) => person_offset.unwrap_or(0),
+        Some(v) => match v.as_i64().filter(|m| (-720..=840).contains(m)) {
+            Some(m) => m as i32 * 60,
+            None => return Err("`utc_offset_minutes` is the person's offset from UTC in minutes, -720 to 840.".into()),
+        },
+    };
+    let when = shift(when, machine_offset - offset);
     let same = |t: &str| t.trim().eq_ignore_ascii_case(&title);
     if let Some(r) = kept.iter().find(|r| same(&r.title)) {
         return Err(format!("The squad already has the routine \"{}\"{}. Don't propose it again; the person changes it in its settings.", r.title, if r.on { "" } else { " (turned off)" }));
@@ -124,6 +136,22 @@ pub fn check(args: &Value, kept: &[Routine], waiting: &[RoutineProposal], most: 
     }
     let routine = Routine { id: 0, title, prompt, when, on: true, last_run: None, next_run: None };
     Ok((routine, text("reason")))
+}
+
+/// `when` moved by `secs` (whole minutes), across midnight and the week.
+pub fn shift(when: Schedule, secs: i32) -> Schedule {
+    const DAY: i32 = 24 * 60;
+    let (hour, minute) = when.hour_minute();
+    let day = match when {
+        Schedule::Weekly { weekday, .. } => i32::from(weekday) - 1,
+        Schedule::Daily { .. } => 0,
+    };
+    let at = (day * DAY + i32::from(hour) * 60 + i32::from(minute) + secs / 60).rem_euclid(7 * DAY);
+    let (hour, minute) = ((at % DAY / 60) as u8, (at % 60) as u8);
+    match when {
+        Schedule::Weekly { .. } => Schedule::Weekly { weekday: (at / DAY + 1) as u8, hour, minute },
+        Schedule::Daily { .. } => Schedule::Daily { hour, minute },
+    }
 }
 
 /// What is on the board to do: a ticket ready, under way or waiting on the
@@ -345,18 +373,34 @@ mod tests {
     #[test]
     fn a_proposed_routine_needs_a_title_a_prompt_and_a_time_and_isnt_one_already_there() {
         let args = json!({ "title": "월간 의존성 점검", "prompt": "의존성 업데이트 찾아줘", "every": "weekly", "weekday": 5, "hour": 16, "reason": "보안" });
-        let (r, why) = check(&args, &[], &[], 10).unwrap();
+        let (r, why) = check(&args, &[], &[], 10, None, 0).unwrap();
         assert_eq!((r.id, r.when, r.on, why.as_str()), (0, Schedule::Weekly { weekday: 5, hour: 16, minute: 0 }, true, "보안"));
-        assert!(check(&json!({ "title": " ", "prompt": "x", "every": "daily", "hour": 9 }), &[], &[], 10).is_err());
-        assert!(check(&json!({ "title": "t", "prompt": "x", "every": "weekly", "hour": 9 }), &[], &[], 10).unwrap_err().contains("weekday"));
-        assert!(check(&json!({ "title": "t", "prompt": "x", "every": "daily", "hour": 24 }), &[], &[], 10).is_err());
-        assert!(check(&json!({ "title": "t", "prompt": "x", "every": "hourly", "hour": 9 }), &[], &[], 10).is_err());
+        assert!(check(&json!({ "title": " ", "prompt": "x", "every": "daily", "hour": 9 }), &[], &[], 10, None, 0).is_err());
+        assert!(check(&json!({ "title": "t", "prompt": "x", "every": "weekly", "hour": 9 }), &[], &[], 10, None, 0).unwrap_err().contains("weekday"));
+        assert!(check(&json!({ "title": "t", "prompt": "x", "every": "daily", "hour": 24 }), &[], &[], 10, None, 0).is_err());
+        assert!(check(&json!({ "title": "t", "prompt": "x", "every": "hourly", "hour": 9 }), &[], &[], 10, None, 0).is_err());
         let kept = Routine { id: 1, ..r.clone() };
-        assert!(check(&args, std::slice::from_ref(&kept), &[], 10).unwrap_err().contains("already has"));
+        assert!(check(&args, std::slice::from_ref(&kept), &[], 10, None, 0).unwrap_err().contains("already has"));
         let waiting = RoutineProposal { id: 9, routine: r.clone(), reason: String::new(), by: "pm".into(), session: 1, proposed_at: 0 };
-        assert!(check(&args, &[], std::slice::from_ref(&waiting), 10).unwrap_err().contains("already waits"));
+        assert!(check(&args, &[], std::slice::from_ref(&waiting), 10, None, 0).unwrap_err().contains("already waits"));
         let other = json!({ "title": "다른 것", "prompt": "x", "every": "daily", "hour": 9 });
-        assert!(check(&other, &[kept], &[waiting], 2).unwrap_err().contains("up to 2"));
+        assert!(check(&other, &[kept], &[waiting], 2, None, 0).unwrap_err().contains("up to 2"));
+    }
+
+    #[test]
+    fn a_routines_time_is_the_persons_never_the_machines() {
+        let at = |args: Value, person, machine| check(&args, &[], &[], 10, person, machine).unwrap().0.when;
+        let daily = json!({ "title": "Digest", "prompt": "x", "every": "daily", "hour": 9 });
+        // A machine at UTC+9 and nothing known of the person: 09:00 UTC, kept as 18:00 there.
+        assert_eq!(at(daily.clone(), None, 9 * 3600), Schedule::Daily { hour: 18, minute: 0 });
+        // The offset their screen reported (New York, -5): 14:00 UTC, 23:00 on that machine.
+        assert_eq!(at(daily.clone(), Some(-5 * 3600), 9 * 3600), Schedule::Daily { hour: 23, minute: 0 });
+        // Their own words win, across the week: Monday 08:30 at UTC+5:30 is Monday 03:00 UTC, Sunday 19:00 at -8.
+        let weekly = json!({ "title": "W", "prompt": "x", "every": "weekly", "weekday": 1, "hour": 8, "minute": 30, "utc_offset_minutes": 330 });
+        assert_eq!(at(weekly, Some(-5 * 3600), -8 * 3600), Schedule::Weekly { weekday: 7, hour: 19, minute: 0 });
+        assert!(check(&json!({ "title": "t", "prompt": "x", "every": "daily", "hour": 9, "utc_offset_minutes": 2000 }), &[], &[], 10, None, 0).is_err());
+        let tool = tool().to_string();
+        assert!(tool.contains("never this machine's") && !tool.contains("daemon machine"), "{tool}");
     }
 
     #[test]
