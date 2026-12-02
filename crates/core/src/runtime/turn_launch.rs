@@ -351,6 +351,8 @@ impl ResponsesTurn {
 
 /// A turn on Claude Code.
 pub(super) struct ClaudeTurn {
+    /// Where it runs: the person's Claude Code, or a test's in memory ([`Seams::launcher`]).
+    pub launcher: std::sync::Arc<dyn crate::launcher::EngineLauncher>,
     pub id: SessionId,
     pub binary: String,
     pub lang: crate::i18n::Lang,
@@ -403,6 +405,7 @@ pub(super) struct ClaudeTurn {
 impl ClaudeTurn {
     pub(super) async fn run(self, internal: UnboundedSender<Internal>) {
         let Self {
+            launcher,
             id,
             binary,
             lang,
@@ -486,7 +489,7 @@ impl ClaudeTurn {
         let mut spent_told = 0u64;
         let mut guard = crate::loop_guard::Guard::default();
         let controls = claude_code::Controls { steering: Some(steer_rx), work_over: Some(over), wind_down: Some(wind_rx), ..Default::default() };
-        let outcome = claude_code::run_turn_with(&binary, &cwd, request, controls, |activity| {
+        let mut on_activity = |activity: Activity| {
             if matches!(activity, Activity::Text(_)) {
                 streamed = true;
             }
@@ -522,8 +525,8 @@ impl ClaudeTurn {
             if let Some(event) = activity_event(id, activity) {
                 emit(event);
             }
-        })
-        .await;
+        };
+        let outcome = launcher.run_claude_turn(&binary, &cwd, request, controls, &mut on_activity).await;
         // The engine is gone: nothing is bound to it any more.
         drop(bound);
         let claude_session = outcome.as_ref().ok().and_then(|turn| turn.session_id.clone());

@@ -778,13 +778,35 @@ impl Handle {
 
 /// Start the runtime on the current Tokio runtime.
 pub fn start(config: Config) -> (Handle, UnboundedReceiver<Event>) {
-    start_with_clock(config, std::sync::Arc::new(crate::clock::SystemClock))
+    start_with(config, Seams::default())
 }
 
 /// [`start`], with the time read from `clock` for the work that runs on one
 /// (`Runtime::now_secs`): a test's [`crate::clock::FakeClock`], moved on by
 /// hand instead of waiting.
 pub fn start_with_clock(config: Config, clock: std::sync::Arc<dyn crate::clock::Clock>) -> (Handle, UnboundedReceiver<Event>) {
+    start_with(config, Seams { clock, ..Seams::default() })
+}
+
+/// What the runtime reads the time from and starts its engines through: the
+/// system's in the daemon ([`Seams::default`]), a test's stand-ins otherwise.
+pub struct Seams {
+    /// What time it is, for the work that runs on a clock.
+    pub clock: std::sync::Arc<dyn crate::clock::Clock>,
+    /// Where Claude Code's turns and sign-in checks run: a test's
+    /// [`crate::launcher::FakeLauncher`] answers them in memory.
+    pub launcher: std::sync::Arc<dyn crate::launcher::EngineLauncher>,
+}
+
+impl Default for Seams {
+    fn default() -> Self {
+        Self { clock: std::sync::Arc::new(crate::clock::SystemClock), launcher: std::sync::Arc::new(crate::launcher::SystemLauncher) }
+    }
+}
+
+/// [`start`], on `seams`: a test's clock, a test's engine, or both.
+pub fn start_with(config: Config, seams: Seams) -> (Handle, UnboundedReceiver<Event>) {
+    let Seams { clock, launcher } = seams;
     let (req_tx, req_rx) = mpsc::unbounded_channel();
     let (evt_tx, evt_rx) = mpsc::unbounded_channel();
     let (internal_tx, internal_rx) = mpsc::unbounded_channel();
@@ -816,6 +838,7 @@ pub fn start_with_clock(config: Config, clock: std::sync::Arc<dyn crate::clock::
     let screens = std::sync::Arc::new(crate::screens::Screens::default());
     let mut runtime = Runtime {
         clock,
+        launcher,
         guards: Default::default(),
         telemetry,
         screens: screens.clone(),
@@ -1620,6 +1643,8 @@ struct Runtime {
     config: Config,
     /// What time it is, for the work that runs on a clock ([`Self::now_secs`]).
     clock: std::sync::Arc<dyn crate::clock::Clock>,
+    /// Where Claude Code's turns and sign-in checks run ([`Seams::launcher`]).
+    launcher: std::sync::Arc<dyn crate::launcher::EngineLauncher>,
     /// The waste stops and the squad's self-watch (`guards`).
     guards: guards::Guards,
     client: reqwest::Client,
@@ -3077,7 +3102,7 @@ impl Runtime {
 
     /// Whether no engine is signed in: neither Claude Code nor Codex.
     async fn nothing_signed_in(&mut self) -> bool {
-        first_ready_engine(&[Engine::Claude, Engine::Codex], &self.config.store, &self.config.claude_binary, &self.config.codex_binary).await.is_none()
+        first_ready_engine(&[Engine::Claude, Engine::Codex], &self.config.store, &*self.launcher, &self.config.claude_binary, &self.config.codex_binary).await.is_none()
     }
 
     /// The models the person's Codex CLI offers, its default first; kept a while.
@@ -5078,7 +5103,7 @@ runbooks and reports live there, and work across the projects or on running them
                     (None, _) if spec.access == Access::EditFiles => [Engine::Claude, Engine::Codex],
                     (None, _) => [Engine::Codex, Engine::Claude],
                 };
-                match first_ready_engine(&preference, &self.config.store, &self.config.claude_binary, &self.config.codex_binary).await {
+                match first_ready_engine(&preference, &self.config.store, &*self.launcher, &self.config.claude_binary, &self.config.codex_binary).await {
                     Some(engine) => engine,
                     // Nothing signed in, but a Token Factory key: Nemotron, on Codex's agent.
                     None if self.nebius_ready() => {
@@ -5196,7 +5221,7 @@ runbooks and reports live there, and work across the projects or on running them
                 }
             }
             Engine::Claude => {
-                match claude_code::auth_status(&self.config.claude_binary).await {
+                match self.launcher.claude_auth_status(&self.config.claude_binary).await {
                     Ok(Some(status)) if status.logged_in => {
                         if let Some(plan) = status.subscription_type {
                             self.plan_types.insert(Engine::Claude, plan);
@@ -6741,6 +6766,7 @@ runbooks and reports live there, and work across the projects or on running them
                 let (wind_tx, wind_rx) = oneshot::channel();
                 wind_down = Some(wind_tx);
                 let turn = turn_launch::ClaudeTurn {
+                    launcher: self.launcher.clone(),
                     id,
                     binary,
                     lang,
@@ -13612,7 +13638,7 @@ fn release(sandbox: &Sandbox) -> Option<String> {
 // threads, which they are not.
 
 /// The first engine in `preference` that is signed in.
-async fn first_ready_engine(preference: &[Engine], store: &CredentialStore, claude_binary: &str, codex_binary: &str) -> Option<Engine> {
+async fn first_ready_engine(preference: &[Engine], store: &CredentialStore, launcher: &dyn crate::launcher::EngineLauncher, claude_binary: &str, codex_binary: &str) -> Option<Engine> {
     for &engine in preference {
         let ready = match engine {
             // The person's Codex CLI, signed in; without it, equipe's own sign-in.
@@ -13622,7 +13648,7 @@ async fn first_ready_engine(preference: &[Engine], store: &CredentialStore, clau
                 Err(_) => false,
             },
             Engine::Claude => {
-                matches!(claude_code::auth_status(claude_binary).await, Ok(Some(status)) if status.logged_in)
+                matches!(launcher.claude_auth_status(claude_binary).await, Ok(Some(status)) if status.logged_in)
             }
         };
         if ready {
