@@ -527,6 +527,38 @@ async fn a_sign_in_card_the_person_let_go_is_not_put_up_again_by_members_after_a
     handle.shutdown().await;
 }
 
+/// A daemon that just started hasn't looked at the squad's servers yet. A member's first turn then gets
+/// the servers its next turn will (the engine's tools, and so its prompt cache, stay as they are): one
+/// equipe is signed in to is given on both, one it was never signed in to is left out of both.
+#[tokio::test]
+async fn a_restarted_daemons_first_turn_gets_the_servers_its_next_turn_does() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let fake = Fake::start().await;
+    let (handle, _events, _bin, home, _) = squad_with(&[(2, "designer")]).await;
+    let server = |name: &str| squad_mcp::server(name, Some(&fake.url("/mcp")), Some(&["designer".to_owned()]), None).unwrap();
+    handle.send(Command::AddMcpServer { squad: "acme".into(), server: server("kept"), sign_in: true });
+    let card = waiting_card(&handle, "equipe_mcp").await;
+    assert!(fake_mcp::browse(card.url.as_deref().unwrap()).await.contains("Signed in"));
+    overall(&handle, "kept", McpState::Connected).await;
+    handle.send(Command::AddMcpServer { squad: "acme".into(), server: server("docs"), sign_in: false });
+    overall(&handle, "docs", McpState::NeedsSignIn).await;
+    handle.shutdown().await;
+
+    // equipe starts again; the designer's turn comes before its first look at either server.
+    let (claude, bin) = fake_claude();
+    let (handle, mut events) = runtime::start(config(&claude, &home));
+    let first = turn(&handle, &mut events, &bin, 2).await;
+    assert_eq!(servers(&first)["kept"]["args"][1], "proxy");
+    assert!(servers(&first).get("docs").is_none(), "never signed in: not given for one turn only");
+    assert!(first.join("\n").contains("Not available this turn: `docs`"), "and the designer is told so");
+    // The look said the same: the next turn's servers are the first's.
+    overall(&handle, "kept", McpState::Connected).await;
+    overall(&handle, "docs", McpState::NeedsSignIn).await;
+    let second = turn(&handle, &mut events, &bin, 2).await;
+    assert_eq!(arg(&second, "--mcp-config"), arg(&first, "--mcp-config"));
+    handle.shutdown().await;
+}
+
 #[tokio::test]
 async fn the_pm_connects_a_server_only_on_the_persons_tap_and_takes_one_off_at_once() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

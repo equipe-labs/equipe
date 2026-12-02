@@ -904,6 +904,7 @@ pub fn start_with(config: Config, seams: Seams) -> (Handle, UnboundedReceiver<Ev
         operator_said: HashMap::new(),
         pm_woken: HashSet::new(),
         cache_short: HashMap::new(),
+        turns_unnamed: HashMap::new(),
         charter_prints: std::sync::Mutex::new(HashMap::new()),
         unseen_told: HashMap::new(),
         pm_batch: None,
@@ -1363,6 +1364,15 @@ impl Session {
     }
 }
 
+/// A turn kept in the journal before its engine conversation was known ([`Runtime::turns_unnamed`]).
+struct TurnUnnamed {
+    /// Its row in the journal's turns, where what it used was kept.
+    row: Option<i64>,
+    /// The prompt-cache lifetime it asked for (5 minutes: `true`).
+    short: Option<bool>,
+    ended: u64,
+}
+
 /// What a finished turn hands back to the loop.
 struct TurnDone {
     session: SessionId,
@@ -1696,6 +1706,9 @@ struct Runtime {
     /// The prompt-cache lifetime each running turn asked for (5 minutes: `true`), kept on its
     /// conversation as the turn ends (`Journal::cache_turn_ended`).
     cache_short: HashMap<SessionId, bool>,
+    /// Turns kept before their engine conversation had a name (a conversation's first turn ends before
+    /// `TurnDone` brings it): named, and their cache kept on that conversation, as the name arrives.
+    turns_unnamed: HashMap<SessionId, TurnUnnamed>,
     /// Each member's charter as its last turn sent it ([`Self::note_charter`]).
     charter_prints: std::sync::Mutex<HashMap<SessionId, CharterPrint>>,
     /// The pictures each conversation was last told the person can't see
@@ -2922,12 +2935,18 @@ impl Runtime {
                 }),
                 _ => None,
             };
+            // The engine conversation it ran in: a ticket's run has its own. Not known yet at the end of a
+            // conversation's first turn (`TurnDone` brings it): what is kept of the turn is named then.
+            let engine_session = match &session.work {
+                Some(work) => work.claude_session.clone(),
+                None => session.claude_session.clone(),
+            };
             // …and what it used, by kind, for where the plans went.
             let turn_use = match (&event, &turn) {
                 (Event::TurnEnded { usage: Some(u), .. }, Some(_)) => Some(journal::TurnUse {
                     // The effort it ran at, beside the model the engine named.
                     effort: effort_of(session),
-                    ..journal::TurnUse::of(session.engine, session.ran.clone().or_else(|| session.model.clone()), session.claude_session.clone(), u)
+                    ..journal::TurnUse::of(session.engine, session.ran.clone().or_else(|| session.model.clone()), engine_session.clone(), u)
                 }),
                 _ => None,
             };
@@ -2999,10 +3018,19 @@ impl Runtime {
                     let _ = journal.set_title_if_empty(id, title);
                 }
                 if let Some(turn) = &turn {
-                    let _ = journal.record_turn_use(turn, turn_use.as_ref());
+                    let row = journal.record_turn_use(turn, turn_use.as_ref()).ok().filter(|_| turn_use.is_some());
                     // The conversation's cache, kept as this turn left it, for its next turn's lifetime.
-                    if let (Some(short), Some(conversation)) = (self.cache_short.remove(&id), turn_use.as_ref().and_then(|u| u.session.as_deref())) {
-                        let _ = journal.cache_turn_ended(conversation, short, turn.ended);
+                    let short = self.cache_short.remove(&id);
+                    match engine_session.as_deref() {
+                        Some(conversation) => {
+                            if let Some(short) = short {
+                                let _ = journal.cache_turn_ended(conversation, short, turn.ended);
+                            }
+                        }
+                        None if session.engine == Engine::Claude => {
+                            self.turns_unnamed.insert(id, TurnUnnamed { row, short, ended: turn.ended });
+                        }
+                        None => {}
                     }
                     // Tokens spent on the premium family stay on the ticket, for the person to see.
                     if let (Some(ticket), Some(used)) = (turn.ticket, &turn_use)
@@ -6990,6 +7018,9 @@ runbooks and reports live there, and work across the projects or on running them
             }
         }
         let persist = self.config.persist;
+        // What the turn's end left for now: over with the turn, whether or not its conversation got a name.
+        self.cache_short.remove(&done.session);
+        let unnamed = self.turns_unnamed.remove(&done.session);
         let Some(session) = self.sessions.get_mut(&done.session) else {
             return;
         };
@@ -7021,6 +7052,15 @@ runbooks and reports live there, and work across the projects or on running them
             if let Some(squad) = &squad
                 && let Some(journal) = journal_for(&mut self.journals, &self.config.home, squad)
             {
+                // The turn that just ended, kept before its conversation had a name: named now.
+                if let Some(turn) = unnamed {
+                    if let Some(row) = turn.row {
+                        let _ = journal.set_turn_session(row, &engine_session);
+                    }
+                    if let Some(short) = turn.short {
+                        let _ = journal.cache_turn_ended(&engine_session, short, turn.ended);
+                    }
+                }
                 match done.ticket.filter(|_| in_work) {
                     Some(ticket) => {
                         let mut work = journal.ticket_work(ticket).unwrap_or_default();

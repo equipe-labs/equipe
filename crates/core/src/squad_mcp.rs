@@ -228,6 +228,14 @@ pub fn credential(server: &McpServer, kept: bool, state: Option<McpState>) -> Cr
     }
 }
 
+/// Where a server equipe signs in to itself ([`McpAuth::Oauth`]) stands before the daemon's first look at it
+/// since it started, from what is kept alone: `signed_in`, its tokens are kept; `connected`, it was last seen
+/// connected (one that asks for no sign-in keeps no tokens). Neither: it needs a sign-in, as the look will say —
+/// said now, so a member's turn isn't given a server that its next turn won't have. `None`: nothing against it.
+pub fn before_look(signed_in: bool, connected: bool) -> Option<McpState> {
+    (!signed_in && !connected).then_some(McpState::NeedsSignIn)
+}
+
 /// What a member's proxy entry runs: equipe's own binary, for this squad,
 /// member and home.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -858,6 +866,13 @@ mod tests {
         assert_eq!(m.auth, McpAuth::Oauth, "equipe signs in itself");
         assert_eq!(credential(&m, false, None), Credential::Proxy, "not looked at yet: given, the proxy says where it stands");
         assert_eq!(credential(&m, false, Some(McpState::NeedsSignIn)), Credential::NeedsSignIn);
+        // Before the daemon's first look: with no sign-in kept and never seen connected it is left out from
+        // the first turn on, as it will be after the look; signed in, or one that asks for none, it is given on both.
+        for (signed_in, connected, given) in [(false, false, false), (true, false, true), (false, true, true), (true, true, true)] {
+            let first = credential(&m, false, before_look(signed_in, connected));
+            let after_look = credential(&m, false, Some(if given { McpState::Connected } else { McpState::NeedsSignIn }));
+            assert_eq!((first == Credential::Proxy, &first), (given, &after_look), "signed in {signed_in}, seen connected {connected}");
+        }
         let claude = claude_entry(&m, &Credential::Proxy, &proxy());
         assert_eq!(claude, json!({ "type": "stdio", "command": "/opt/equipe", "args": ["mcp", "proxy", "--squad", "acme", "--server", "mobbin", "--member", "dana", "--home", "/h"] }));
         let codex = codex_entry(&m, false, &Credential::Proxy, &proxy());

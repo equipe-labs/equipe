@@ -1183,6 +1183,16 @@ impl Journal {
         self.set_meta("mcp_servers", &serde_json::to_string(servers).unwrap_or_default())
     }
 
+    /// The outside servers equipe signs in to itself that were last seen connected: what a daemon that
+    /// just started goes by until it has looked at them.
+    pub fn mcp_seen_connected(&self) -> Vec<String> {
+        self.meta("mcp_seen_connected").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+    }
+
+    pub fn set_mcp_seen_connected(&self, servers: &[String]) -> Result<()> {
+        self.set_meta("mcp_seen_connected", &serde_json::to_string(servers).unwrap_or_default())
+    }
+
     /// When the PM was last asked about the person's stale waits (unix seconds).
     pub fn stale_waits_asked_at(&self) -> Option<u64> {
         self.meta("stale_waits_asked_at").and_then(|at| at.parse().ok())
@@ -3157,11 +3167,11 @@ impl Journal {
     /// Keep a member's turn — who, on what, how long, how it ended, what it
     /// used — for the weekly retro. A quarter's worth is kept.
     pub fn record_turn(&self, t: &crate::retro::Turn) -> Result<()> {
-        self.record_turn_use(t, None)
+        self.record_turn_use(t, None).map(|_| ())
     }
 
     /// Keep a member's turn with what it used, by kind ([`TurnUse`]).
-    pub fn record_turn_use(&self, t: &crate::retro::Turn, used: Option<&TurnUse>) -> Result<()> {
+    pub fn record_turn_use(&self, t: &crate::retro::Turn, used: Option<&TurnUse>) -> Result<i64> {
         let n = |f: fn(&TurnUse) -> u64| used.map(|u| f(u) as i64);
         self.conn.execute(
             "INSERT INTO turns (member, role, ticket, began, ended, outcome, tokens, engine, model, session, input, output, cache_write, cache_write_long, cache_read, calls, effort)
@@ -3186,7 +3196,15 @@ impl Journal {
                 used.and_then(|u| u.effort.clone())
             ],
         )?;
+        let row = self.conn.last_insert_rowid();
         self.conn.execute("DELETE FROM turns WHERE ended < ?1", [now() - KEPT_FOR_RETROS])?;
+        Ok(row)
+    }
+
+    /// The engine conversation of the turn kept as `row` ([`Self::record_turn_use`]), where it wasn't known
+    /// when the turn ended (a conversation's first turn).
+    pub fn set_turn_session(&self, row: i64, session: &str) -> Result<()> {
+        self.conn.execute("UPDATE turns SET session = ?2 WHERE rowid = ?1 AND session IS NULL", params![row, session])?;
         Ok(())
     }
 
