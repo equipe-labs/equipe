@@ -645,7 +645,7 @@ fn signals(r: &Report, heavy: (u64, u64), cancelled: &[TicketRow], rework: &[Tic
 
 // ── rows from the journal ──
 
-fn has_column(conn: &Connection, table: &str, column: &str) -> bool {
+pub(crate) fn has_column(conn: &Connection, table: &str, column: &str) -> bool {
     let Ok(mut stmt) = conn.prepare(&format!("PRAGMA table_info({table})")) else { return false };
     let Ok(names) = stmt.query_map([], |r| r.get::<_, String>(1)) else { return false };
     names.flatten().any(|n| n == column)

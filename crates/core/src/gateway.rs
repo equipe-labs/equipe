@@ -605,6 +605,37 @@ async fn serve_client(
                     });
                 });
             }
+            // A squad's turns and its members' own doing, after a cursor: its journal read off the loop, read-only (`crate::journal_read`).
+            (Some(rpc::JOURNAL_TURNS), Some(id)) => {
+                let Some(ask) = message.params_as::<rpc::JournalTurnsAsk>() else {
+                    let _ = out_tx.send(Message::failure(id, -32602, "journal_turns needs { squad }"));
+                    continue;
+                };
+                let (home, out) = (home.clone(), out_tx.clone());
+                tokio::spawn(async move {
+                    let read = tokio::task::spawn_blocking(move || crate::journal_read::turns_of(&home, &ask)).await;
+                    let _ = out.send(match read {
+                        Ok(Ok(turns)) => Message::response(id, turns),
+                        Ok(Err(why)) => Message::failure(id, -32000, why),
+                        Err(_) => Message::failure(id, -32000, "the look at the squad's turns stopped"),
+                    });
+                });
+            }
+            (Some(rpc::JOURNAL_AUDIT), Some(id)) => {
+                let Some(ask) = message.params_as::<rpc::JournalAuditAsk>() else {
+                    let _ = out_tx.send(Message::failure(id, -32602, "journal_audit needs { squad }"));
+                    continue;
+                };
+                let (home, out) = (home.clone(), out_tx.clone());
+                tokio::spawn(async move {
+                    let read = tokio::task::spawn_blocking(move || crate::journal_read::audit_of(&home, &ask)).await;
+                    let _ = out.send(match read {
+                        Ok(Ok(audit)) => Message::response(id, audit),
+                        Ok(Err(why)) => Message::failure(id, -32000, why),
+                        Err(_) => Message::failure(id, -32000, "the look at the squad's journal stopped"),
+                    });
+                });
+            }
             (Some(rpc::SQUADS), Some(id)) => {
                 let home = home.clone();
                 let squads = tokio::task::spawn_blocking(move || squads(&home)).await.unwrap_or_default();
