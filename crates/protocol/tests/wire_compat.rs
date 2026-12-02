@@ -14,7 +14,7 @@
 //!   (`rpc::PROTOCOL`) and fails here first.
 
 use equipe_protocol::rpc::{
-    Hello, HelloParams, JournalAudit, JournalAuditAsk, JournalLandedAudit, JournalStopAudit, JournalTurn, JournalTurns,
+    features, Hello, HelloParams, JournalAudit, JournalAuditAsk, JournalLandedAudit, JournalStopAudit, JournalTurn, JournalTurns,
     JournalTurnsAsk,
 };
 use equipe_protocol::{
@@ -118,6 +118,36 @@ fn an_older_daemons_hello_and_snapshot_still_read() {
 }
 
 #[test]
+fn an_older_daemons_hello_has_no_features() {
+    let hello: Hello = parse(json!({
+        "version": "0.103.0",
+        "snapshot": { "squad": "acme", "sessions": [], "tickets": [], "approvals": [] }
+    }));
+    assert_eq!(hello.features, Vec::<String>::new(), "a daemon from before `features` lists none");
+}
+
+#[test]
+fn a_hello_without_features_leaves_the_field_off_the_wire() {
+    let sent = wire(&Hello { version: "0.103.0".into(), snapshot: Snapshot::default(), features: Vec::new() });
+    assert!(sent.get("features").is_none(), "an empty list is left off, as an older daemon sent it: {sent}");
+}
+
+#[test]
+fn a_hellos_features_go_over_the_wire_by_name_and_come_back() {
+    let hello = Hello { version: "0.104.0".into(), snapshot: Snapshot::default(), features: features::all() };
+    let sent = wire(&hello);
+    assert_eq!(sent["features"], json!(["journal_rpc", "role_instructions", "deploy_qa_evidence"]));
+    assert_eq!(parse::<Hello>(sent), hello);
+    // A name this build doesn't know still reads: a newer daemon may list more.
+    let newer: Hello = parse(json!({
+        "version": "9.0.0",
+        "snapshot": { "squad": "acme", "sessions": [], "tickets": [], "approvals": [] },
+        "features": ["journal_rpc", "from_the_future"]
+    }));
+    assert_eq!(newer.features, ["journal_rpc", "from_the_future"]);
+}
+
+#[test]
 fn an_older_daemons_conversation_lines_still_read() {
     let lines: Vec<Entry> = parse(json!([
         { "kind": "user", "text": "hi" },
@@ -193,7 +223,7 @@ fn a_snapshot_keeps_the_fields_older_screens_read() {
     let snapshot: Snapshot = parse(json!({
         "squad": "acme", "sessions": [an_early_session()], "tickets": [an_early_ticket()], "approvals": []
     }));
-    let sent = wire(&Hello { version: "0.103.0".into(), snapshot });
+    let sent = wire(&Hello { version: "0.103.0".into(), snapshot, features: Vec::new() });
     holds(&sent, &[("version", &["string"]), ("snapshot", &["object"])]);
     let snapshot = &sent["snapshot"];
     holds(

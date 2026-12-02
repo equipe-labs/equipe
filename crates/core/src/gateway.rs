@@ -380,7 +380,7 @@ async fn serve_client(
                     Some(legacy) => legacy.snapshot(snapshot),
                     None => snapshot,
                 };
-                let _ = out_tx.send(Message::response(id, Hello { version: version.clone(), snapshot }));
+                let _ = out_tx.send(Message::response(id, Hello { version: version.clone(), snapshot, features: rpc::features::all() }));
                 followed = Some(params.squad.clone());
                 // Where the person's screen is: what equipe shows them, and what members tell them, goes by it.
                 let place = crate::screens::Place::of(params.phone, params.remote, bridged);

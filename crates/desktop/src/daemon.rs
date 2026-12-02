@@ -633,7 +633,7 @@ mod tests {
     }
 
     fn hello(version: &str) -> Hello {
-        Hello { version: version.into(), snapshot: Snapshot { squad: "acme".into(), ..Default::default() } }
+        Hello { version: version.into(), snapshot: Snapshot { squad: "acme".into(), ..Default::default() }, features: Vec::new() }
     }
 
     /// A stand-in daemon: answers `squads` and `hello` (with `version`), sends
@@ -892,7 +892,7 @@ mod tests {
                         }
                         (Some(rpc::HELLO), Some(id)) => {
                             let asked: rpc::HelloParams = message.params_as().unwrap();
-                            let hello = Hello { version: "d".into(), snapshot: Snapshot { squad: asked.squad, ..Default::default() } };
+                            let hello = Hello { version: "d".into(), snapshot: Snapshot { squad: asked.squad, ..Default::default() }, features: Vec::new() };
                             writer.write_all(Message::response(id, hello).to_line().as_bytes()).await.unwrap();
                             if drop_after_hello {
                                 break;

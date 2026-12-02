@@ -1193,7 +1193,7 @@ mod tests {
     fn squad(sessions: Vec<SessionInfo>) -> Model {
         let mut model = Model::new("acme");
         let snapshot = Snapshot { squad: "acme".into(), sessions, projects: vec!["/code/site".into(), "/code/app".into()], ..Default::default() };
-        model.apply(Update::Attached(Hello { version: "x".into(), snapshot }), T0);
+        model.apply(Update::Attached(Hello { version: "x".into(), snapshot, features: Vec::new() }), T0);
         model
     }
 
@@ -1308,7 +1308,7 @@ mod tests {
         let shown = model.conversation(true).blocks;
         assert!(matches!(shown.last(), Some(Block::Outgoing { text, shown: Shown::Waiting, .. }) if text == said), "{shown:?}");
         // Back (a new daemon, which never heard of it): the conversation made, then the message — once.
-        model.apply(Update::Attached(Hello { version: "x".into(), snapshot: Snapshot { squad: "acme".into(), sessions: vec![session(1, "pm", SessionState::Ready)], ..Default::default() } }), T0);
+        model.apply(Update::Attached(Hello { version: "x".into(), snapshot: Snapshot { squad: "acme".into(), sessions: vec![session(1, "pm", SessionState::Ready)], ..Default::default() }, features: Vec::new() }), T0);
         let sent = model.take_to_send();
         assert!(
             matches!(&sent[..], [Command::NewConversation { session: made, .. }, Command::Say { session: to, text, nonce: Some(_), .. }] if *made == id && *to == id && text == said),

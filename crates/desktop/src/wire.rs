@@ -369,7 +369,7 @@ mod tests {
                 let message = Message::from_line(&line).unwrap();
                 match (message.method.as_deref(), message.id) {
                     (Some(rpc::SQUADS), Some(id)) => w.write_all(Message::response(id, squads(&["acme"], None)).to_line().as_bytes()).await.unwrap(),
-                    (Some(rpc::HELLO), Some(id)) => w.write_all(Message::response(id, Hello { version: "d".into(), snapshot: Default::default() }).to_line().as_bytes()).await.unwrap(),
+                    (Some(rpc::HELLO), Some(id)) => w.write_all(Message::response(id, Hello { version: "d".into(), snapshot: Default::default(), features: Vec::new() }).to_line().as_bytes()).await.unwrap(),
                     (Some(rpc::SCREEN_LOOK), None) => {
                         said.push(message.params_as::<ScreenLook>().expect("a look"));
                         return said;
@@ -400,7 +400,7 @@ mod tests {
                     // A busy Mac: the snapshot takes longer than any other step may.
                     (Some(rpc::HELLO), Some(id)) => {
                         tokio::time::sleep(Duration::from_millis(400)).await;
-                        w.write_all(Message::response(id, Hello { version: "d".into(), snapshot: Default::default() }).to_line().as_bytes()).await.unwrap();
+                        w.write_all(Message::response(id, Hello { version: "d".into(), snapshot: Default::default(), features: Vec::new() }).to_line().as_bytes()).await.unwrap();
                     }
                     _ => {}
                 }

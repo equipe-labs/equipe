@@ -189,6 +189,33 @@ async fn two_screens_watch_the_same_team() {
 }
 
 #[tokio::test]
+async fn a_screens_hello_hears_what_the_daemon_can_do() {
+    use equipe_core::protocol::rpc::{self, Hello, Message};
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    let (home, _project) = squad();
+    let claude = fake_claude(&slow_answer("0"));
+    let (socket, _daemon) = daemon(&home, &claude).await;
+    let (reader, mut writer) = tokio::net::UnixStream::connect(&socket).await.unwrap().into_split();
+    let mut lines = BufReader::new(reader).lines();
+    let hello = serde_json::json!({ "version": "test", "squad": "acme" });
+    writer.write_all(Message::request(1, rpc::HELLO, hello).to_line().as_bytes()).await.unwrap();
+    let answer = loop {
+        let message = Message::from_line(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        if message.id == Some(1) {
+            break message;
+        }
+    };
+    // The names as they go over the wire: a screen matches on these strings.
+    let sent = answer.result.clone().expect("a hello back");
+    let named: Vec<&str> = sent["features"].as_array().expect("features on the wire").iter().filter_map(|f| f.as_str()).collect();
+    for feature in ["journal_rpc", "role_instructions", "deploy_qa_evidence"] {
+        assert!(named.contains(&feature), "`{feature}` missing from hello: {named:?}");
+    }
+    assert_eq!(answer.result_as::<Hello>().unwrap().features, rpc::features::all());
+    gateway::shutdown(&socket).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_screen_says_its_language_when_it_attaches() {
     let (home, _project) = squad();
     let claude = fake_claude(&slow_answer("0"));

@@ -71,7 +71,8 @@ impl Demo {
         }
         let scene = self.scenes.entry(device.to_owned()).or_insert_with(Scene::new);
         scene.seen = now;
-        Hello { version: version.to_owned(), snapshot: scene.snapshot() }
+        // No features on purpose: the offline demo answers none of the daemon's extra requests.
+        Hello { version: version.to_owned(), snapshot: scene.snapshot(), features: Vec::new() }
     }
 
     /// A command from a phone: what happens at once. More may follow, from [`Demo::due`].
