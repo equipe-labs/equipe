@@ -435,7 +435,12 @@ pub fn cloud_answer(printed: &str) -> Option<CloudAnswer> {
     let list = |key: &str| value.get(key).and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
     let named = |e: &serde_json::Value| e.get("app").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
     let why = |e: &serde_json::Value| e.get("why").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
-    let live = list("deployed").iter().filter(|e| e.get("verified").and_then(serde_json::Value::as_bool) != Some(false)).map(named).collect();
+    // An app `unchanged` since its live build is live at this commit already: its folder did not move, only other folders
+    // or equipe's team notes did (CCB, 2026-12-02: the only app unchanged, another skipped, read as "put nothing live",
+    // and the person's live work read as "on main, not live yet").
+    let unchanged_list = list("unchanged");
+    let unchanged = unchanged_list.iter().filter_map(|e| e.as_str().map(str::to_owned).or_else(|| e.get("app").and_then(serde_json::Value::as_str).map(str::to_owned)));
+    let live = list("deployed").iter().filter(|e| e.get("verified").and_then(serde_json::Value::as_bool) != Some(false)).map(named).chain(unchanged).collect();
     let skipped = list("skipped")
         .iter()
         .map(|e| {
@@ -559,6 +564,10 @@ pub struct Lane {
     /// (`deploy_failed`, `deploy_blocked`, `deploy_invalid`, `deploy_waits`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck: Option<String>,
+    /// The landings a run carries while it runs, kept: a restart that ends the run (an engine update) leaves them here,
+    /// and [`Lane::resume`] puts them back as due at once, so an interrupted deploy is never lost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inflight: Option<Pending>,
     /// Its command runs now (not kept: a restart ends every run).
     #[serde(skip)]
     pub running: bool,
@@ -605,13 +614,36 @@ impl Lane {
     /// Its command starts: the landings it carries.
     pub fn start(&mut self) -> Vec<TicketId> {
         self.running = true;
-        self.pending.take().map(|p| p.tickets).unwrap_or_default()
+        let carried = self.pending.take().unwrap_or(Pending { first: 0, last: 0, tickets: Vec::new() });
+        let tickets = carried.tickets.clone();
+        self.inflight = Some(carried);
+        tickets
+    }
+
+    /// Read back after a restart: a run the restart ended goes again, due at
+    /// once, with the landings that came meanwhile. Whether there was one.
+    pub fn resume(&mut self) -> bool {
+        if self.running {
+            return false;
+        }
+        let Some(cut) = self.inflight.take() else { return false };
+        let mut tickets = cut.tickets;
+        if let Some(p) = self.pending.take() {
+            for t in p.tickets {
+                if !tickets.contains(&t) {
+                    tickets.push(t);
+                }
+            }
+        }
+        self.pending = Some(Pending { first: 0, last: 0, tickets });
+        true
     }
 
     /// Its command ended: `Ok(commit)` deployed, or why not. Whether this is
     /// news — a failure, or the first success after one.
     pub fn finished(&mut self, result: Result<&str, &str>, now: u64) -> bool {
         self.running = false;
+        self.inflight = None;
         match result {
             Ok(sha) => {
                 self.deployed = Some(sha.to_owned());
@@ -647,6 +679,12 @@ mod tests {
         let refused = r#"{"deployed":[],"skipped":[],"failed":[{"app":"shop","why":"speed_budget"}],"live":"not_published"}"#;
         assert_eq!(cloud_answer(refused).unwrap().failed.len(), 1);
         assert_eq!(cloud_answer("Done in 3s."), None, "no answer: the command's own success stands");
+        // CCB, 2026-12-02: main moved by a team-notes commit only; the app is unchanged since its live build, another
+        // app was built elsewhere. Live, not "put nothing live".
+        let notes_only = "{\n  \"deployed\": [],\n  \"unchanged\": [\n    \"free-football\"\n  ],\n  \"skipped\": [\n    {\n      \"app\": \"when2meet-evolved-spec\",\n      \"why\": \"its live version was not built from this repository\"\n    }\n  ],\n  \"failed\": []\n}";
+        let a = cloud_answer(notes_only).unwrap();
+        assert_eq!(a.live, vec!["free-football".to_owned()]);
+        assert_eq!(a.skipped.len(), 1);
     }
 
     #[test]
@@ -718,6 +756,17 @@ mod tests {
         lane.running = true;
         let kept: Lane = serde_json::from_str(&serde_json::to_string(&lane).unwrap()).unwrap();
         assert!(!kept.running, "a restart ends every run");
+        // A restart in the middle of a run (an engine update): the run goes again at once, with what came meanwhile.
+        let mut cut = Lane { quiet: 120, ..Lane::default() };
+        cut.landed(Some(7), 20_000);
+        assert_eq!(cut.start(), [7]);
+        cut.landed(Some(8), 20_010);
+        let mut back: Lane = serde_json::from_str(&serde_json::to_string(&cut).unwrap()).unwrap();
+        assert!(back.resume(), "the cut run is found");
+        assert!(back.is_due(20_011));
+        assert_eq!(back.start(), [7, 8]);
+        assert!(!back.finished(Ok("abc"), 20_100));
+        assert!(back.inflight.is_none() && !back.resume(), "a finished run is not run again");
         assert_eq!((kept.confirmed.as_deref(), kept.quiet), (Some("make deploy"), 120));
         let old: Lane = serde_json::from_str("{}").unwrap();
         assert_eq!(old.quiet, DEFAULT_QUIET);
