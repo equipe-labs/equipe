@@ -333,18 +333,27 @@ pub(super) fn fenced(member_rules: bool, access: claude_code::Access, mode: Mode
 /// Claude Code's deny rules for a member: directories added for reading stay
 /// read-only in every mode — unless the guard is asked, which keeps them read
 /// only itself (Claude Code's own rule for a directory takes `cp`'s source for
-/// a write) — and no other squad's home is read at all.
-pub(super) fn deny_rules(member_rules: bool, guarded: bool, add_dirs: &[PathBuf], other_homes: &[PathBuf]) -> Vec<String> {
+/// a write) — and no other squad's home is read at all. Every role's
+/// instructions folder (`instructions`) is never edited or written, guard or not:
+/// in Full mode nothing is asked, and a deny rule outranks the bypass.
+pub(super) fn deny_rules(member_rules: bool, guarded: bool, add_dirs: &[PathBuf], instructions: &[PathBuf], other_homes: &[PathBuf]) -> Vec<String> {
     if !member_rules {
         return Vec::new();
     }
     let rule = |tool: &str, dir: &Path| format!("{tool}(/{}/**)", dir.display());
-    add_dirs
+    let mut rules: Vec<String> = Vec::new();
+    for rule in add_dirs
         .iter()
         .filter(|_| !guarded)
+        .chain(instructions)
         .flat_map(|d| [rule("Edit", d), rule("Write", d)])
         .chain(other_homes.iter().flat_map(|d| [rule("Read", d), rule("Edit", d)]))
-        .collect()
+    {
+        if !rules.contains(&rule) {
+            rules.push(rule);
+        }
+    }
+    rules
 }
 
 /// What no fenced command reads: the person's browser sign-ins, equipe's
@@ -693,9 +702,20 @@ mod tests {
     fn read_dirs_stay_read_only_unless_the_guard_keeps_them() {
         let add = [PathBuf::from("/home/acme")];
         let others = [PathBuf::from("/home/other")];
-        assert_eq!(deny_rules(true, false, &add, &others), ["Edit(//home/acme/**)", "Write(//home/acme/**)", "Read(//home/other/**)", "Edit(//home/other/**)"]);
-        assert_eq!(deny_rules(true, true, &add, &others), ["Read(//home/other/**)", "Edit(//home/other/**)"]);
-        assert!(deny_rules(false, false, &add, &others).is_empty());
+        assert_eq!(deny_rules(true, false, &add, &[], &others), ["Edit(//home/acme/**)", "Write(//home/acme/**)", "Read(//home/other/**)", "Edit(//home/other/**)"]);
+        assert_eq!(deny_rules(true, true, &add, &[], &others), ["Read(//home/other/**)", "Edit(//home/other/**)"]);
+        assert!(deny_rules(false, false, &add, &[], &others).is_empty());
+    }
+
+    #[test]
+    fn every_roles_instructions_stay_unwritten_guard_or_not() {
+        let pm = PathBuf::from("/eq/squads/acme/members/pm/instructions");
+        let qa = PathBuf::from("/eq/squads/acme/members/qa/instructions");
+        let rules = ["Edit(//eq/squads/acme/members/pm/instructions/**)", "Write(//eq/squads/acme/members/pm/instructions/**)", "Edit(//eq/squads/acme/members/qa/instructions/**)", "Write(//eq/squads/acme/members/qa/instructions/**)"];
+        assert_eq!(deny_rules(true, true, std::slice::from_ref(&pm), &[pm.clone(), qa.clone()], &[]), rules);
+        // Its own, added to read, isn't said twice.
+        assert_eq!(deny_rules(true, false, std::slice::from_ref(&pm), &[pm.clone(), qa.clone()], &[]), rules);
+        assert!(deny_rules(false, true, &[], &[pm, qa], &[]).is_empty());
     }
 
     #[test]

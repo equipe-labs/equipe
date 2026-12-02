@@ -176,6 +176,44 @@ pub fn refusal(tool: &str, input: &Value, cwd: &Path, work: &Path, read_only: &[
     }
 }
 
+/// The first of `dirs` a tool call changes: a file edited or written inside
+/// one, or — in a shell command, read as [`refusal`] reads it, a `cd` moving the
+/// rest of the chain and a relative path taken from where it runs — a write
+/// whose target is one of them, is inside one, or is a folder above one (a
+/// `rm -rf`, `mv` or copy onto it). Lexical, like [`refusal`]: a caller passes
+/// each spelling of a folder it means (a link's real path too).
+pub fn changes_any(tool: &str, input: &Value, cwd: &Path, dirs: &[PathBuf]) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let hit = |path: &str, cwd: &Path| -> Option<PathBuf> {
+        let target = resolve(path, cwd, home.as_deref())?;
+        dirs.iter().find(|dir| target.starts_with(dir) || dir.starts_with(&target)).cloned()
+    };
+    match tool {
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
+            let path = ["file_path", "notebook_path"].iter().find_map(|key| input.get(*key).and_then(Value::as_str))?;
+            hit(path, cwd)
+        }
+        "Bash" => {
+            let command = input.get("command").and_then(Value::as_str)?;
+            let mut here = cwd.to_path_buf();
+            for c in parse(command) {
+                if let [cd, dir] = c.words.as_slice()
+                    && cd == "cd"
+                    && let Some(dir) = resolve(dir, &here, home.as_deref())
+                {
+                    here = dir;
+                    continue;
+                }
+                if let Some(dir) = writes(&c).iter().find_map(|target| hit(target, &here)) {
+                    return Some(dir);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 /// What a member is told when a command would search the whole disk or the
 /// whole home folder: where to look instead.
 fn scan_refused(program: &str, root: &str, work: &Path) -> String {
@@ -799,6 +837,35 @@ mod tests {
 
     fn bash(command: &str) -> Option<String> {
         refusal("Bash", &json!({ "command": command }), Path::new(WORK), Path::new(WORK), &[PathBuf::from(PROJECT)])
+    }
+
+    #[test]
+    fn a_write_onto_a_kept_folder_is_seen_however_the_command_spells_it() {
+        let kept = [PathBuf::from("/eq/squads/acme/members/pm/instructions")];
+        let changes = |command: &str| changes_any("Bash", &json!({ "command": command }), Path::new(WORK), &kept);
+        for command in [
+            "echo x > /eq/squads/acme/members/pm/instructions/CLAUDE.md",
+            "cp /tmp/CLAUDE.md /eq/squads/acme/members/pm/instructions",
+            "mkdir -p /eq/squads/acme/members/pm/instructions",
+            "cd /eq/squads/acme/members/pm && echo x > instructions/CLAUDE.md",
+            "cd /eq/squads/acme/members/pm/memory && mv ../instructions /tmp/gone",
+            "rm -rf /eq/squads/acme/members",
+            "cd /eq/squads/acme && rm -rf members/pm",
+        ] {
+            assert_eq!(changes(command).as_ref(), Some(&kept[0]), "{command}");
+        }
+        for command in [
+            "echo x > /eq/squads/acme/members/pm/memory/note.md",
+            "cd /eq/squads/acme/members/pm && echo x > memory/note.md",
+            "cat /eq/squads/acme/members/pm/instructions/CLAUDE.md",
+            "cp /eq/squads/acme/members/pm/instructions/CLAUDE.md /tmp/copy",
+            "rm -rf /eq/squads/acme/members/pm/instructions-old",
+        ] {
+            assert_eq!(changes(command), None, "{command}");
+        }
+        let edit = |path: &str| changes_any("Edit", &json!({ "file_path": path }), Path::new(WORK), &kept);
+        assert!(edit("/eq/squads/acme/members/pm/instructions/CLAUDE.md").is_some());
+        assert!(edit("/eq/squads/acme/members/pm/memory/MEMORY.md").is_none());
     }
 
     fn in_background(command: &str) -> Option<String> {

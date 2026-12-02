@@ -1163,6 +1163,180 @@ async fn at_its_desk_a_member_reads_every_project_and_gets_only_equipes_tools() 
     assert!(charter.contains("several projects: site, app") && charter.contains("`submit_for_review`"), "{charter}");
 }
 
+/// The folders a call was given to read (`--add-dir`).
+fn added_dirs(call: &[String]) -> Vec<&str> {
+    call.windows(2).filter(|w| w[0] == "--add-dir").map(|w| w[1].as_str()).collect()
+}
+
+#[tokio::test]
+async fn a_roles_instructions_are_read_by_that_roles_turns_alone_and_never_written() {
+    let repo = repo();
+    let (claude, recorded) = recording_claude(&answering("ok"));
+    let home = squad_home(&[&repo]);
+    let instructions = journal::member_instructions_dir(&home, "acme", "pm");
+    std::fs::create_dir_all(&instructions).unwrap();
+    std::fs::write(instructions.join("CLAUDE.md"), "Plan in small tickets.\n").unwrap();
+    let dir = instructions.to_str().unwrap();
+    let (handle, mut events) = runtime::start(with_tools(&claude, &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+
+    // The PM's desk reads them, and only reads them: the sandbox and equipe's guard both keep writes out…
+    handle.send(Command::Submit { session: 1, text: "what's next?".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::TurnEnded { session: 1, .. })).await;
+    let call = &calls(&recorded)[0];
+    assert!(added_dirs(call).contains(&dir), "{call:?}");
+    let settings = settings_of(call);
+    let deny_write = &settings["sandbox"]["filesystem"]["denyWrite"];
+    assert!(deny_write.as_array().unwrap().contains(&serde_json::json!(dir)), "{deny_write}");
+    let guard = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap();
+    assert!(guard.contains(&format!("--read-only {dir}")) || guard.contains(&format!("--read-only '{dir}'")), "{guard}");
+    // …while its memory, beside them, stays its own to write.
+    let memory = journal::member_memory_dir(&home, "acme", "pm");
+    assert!(!deny_write.to_string().contains(memory.to_str().unwrap()) && !guard.contains(memory.to_str().unwrap()), "{deny_write} {guard}");
+
+    // Another role never gets them: not at its desk, not on a ticket.
+    handle.send(Command::Submit { session: 2, text: "look around".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::TurnEnded { session: 2, .. })).await;
+    let members = home.join("squads/acme/members");
+    let reads_none = |call: &[String]| added_dirs(call).iter().all(|a| !Path::new(a).starts_with(&members));
+    let desk = calls(&recorded)[1].clone();
+    assert!(reads_none(&desk), "{:?}", added_dirs(&desk));
+    let on_ticket = first_ticket_turn(&handle, &mut events, &recorded, "frontend").await;
+    assert!(arg(&on_ticket, "-p").unwrap().contains("You're on T-1"), "{on_ticket:?}");
+    assert!(reads_none(&on_ticket), "{:?}", added_dirs(&on_ticket));
+    // Nor is the PM's memory ever passed along to it.
+    assert!(!desk.iter().chain(&on_ticket).any(|a| a.contains(memory.to_str().unwrap())), "{desk:?} {on_ticket:?}");
+
+    // And no member writes any role's: asked through equipe it is refused, never put to the person.
+    for (member, input) in [
+        ("frontend", serde_json::json!({ "tool_name": "Edit", "input": { "file_path": instructions.join("CLAUDE.md") }, "tool_use_id": "t" })),
+        ("pm", serde_json::json!({ "tool_name": "Bash", "input": { "command": format!("echo x >> {dir}/CLAUDE.md") }, "tool_use_id": "t" })),
+    ] {
+        let answer: serde_json::Value = serde_json::from_str(&tool(&handle, member, "approve", input).await.text).unwrap();
+        assert_eq!(answer["behavior"], "deny", "{answer}");
+        assert!(answer["message"].as_str().unwrap().contains("only read"), "{answer}");
+    }
+    assert!(handle.snapshot("acme").await.approvals.is_empty(), "nothing was put to the person");
+    handle.shutdown().await;
+}
+
+/// The guard's command line as the turn's settings carry it.
+fn guard_command(call: &[String]) -> String {
+    settings_of(call)["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn in_full_mode_no_member_writes_another_roles_instructions_nor_reads_them() {
+    let repo = repo();
+    let (claude, recorded) = recording_claude(&answering("ok"));
+    let home = squad_home(&[&repo]);
+    let pm = journal::member_instructions_dir(&home, "acme", "pm");
+    std::fs::create_dir_all(&pm).unwrap();
+    std::fs::write(pm.join("CLAUDE.md"), "Plan in small tickets.\n").unwrap();
+    let memory = journal::member_memory_dir(&home, "acme", "pm");
+    std::fs::create_dir_all(&memory).unwrap();
+    let (handle, mut events) = runtime::start(with_tools(&claude, &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+    // Full mode: nothing is asked, so nothing equipe answers can refuse it — the turn's own rules must.
+    handle.send(Command::SetMode { squad: "acme".into(), member: None, mode: Some(Mode::Full) });
+    until(&mut events, |e| matches!(e, Event::ModeChanged { .. })).await;
+
+    handle.send(Command::Submit { session: 2, text: "look around".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::TurnEnded { session: 2, .. })).await;
+    let call = calls(&recorded)[0].clone();
+    let dir = pm.to_str().unwrap();
+    // Not read by the frontend…
+    assert!(!added_dirs(&call).contains(&dir), "{:?}", added_dirs(&call));
+    // …and never written by it: Claude Code's deny rules, which outrank the bypass, and the guard's read-only list.
+    let deny = settings_of(&call)["permissions"]["deny"].clone();
+    for rule in [format!("Edit(/{dir}/**)"), format!("Write(/{dir}/**)")] {
+        assert!(deny.as_array().unwrap().contains(&serde_json::json!(rule)), "{rule} in {deny}");
+    }
+    assert!(guard_command(&call).contains(&format!(" --read-only {dir}")), "{}", guard_command(&call));
+    // The PM's memory is in none of it.
+    assert!(!call.iter().any(|a| a.contains(memory.to_str().unwrap())), "{call:?}");
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn no_member_writes_a_roles_instructions_however_its_command_spells_the_folder() {
+    let repo = repo();
+    let claude = fake_claude(true, "exec sleep 30");
+    let real = squad_home(&[&repo]);
+    // equipe's home as a link onto it, as on a hosted team's machine.
+    let home = scratch("linked").join("equipe");
+    std::os::unix::fs::symlink(&real, &home).unwrap();
+    for role in ["pm", "qa"] {
+        std::fs::create_dir_all(journal::member_memory_dir(&real, "acme", role)).unwrap();
+    }
+    let pm = journal::member_instructions_dir(&real, "acme", "pm");
+    std::fs::create_dir_all(&pm).unwrap();
+    std::fs::write(pm.join("CLAUDE.md"), "Plan in small tickets.\n").unwrap();
+    let (handle, mut events) = runtime::start(with_tools(&claude, &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+    let (spelled, real) = (home.join("squads/acme/members"), real.join("squads/acme/members"));
+    let bash = |command: String| serde_json::json!({ "tool_name": "Bash", "input": { "command": command }, "tool_use_id": "t" });
+    for (member, input) in [
+        // Onto the folder itself, no slash after it.
+        ("frontend", bash(format!("cp /tmp/CLAUDE.md {}", spelled.join("pm/instructions").display()))),
+        // A relative path after a `cd`.
+        ("pm", bash(format!("cd {} && echo x > instructions/CLAUDE.md", spelled.join("pm").display()))),
+        // A folder above it.
+        ("frontend", bash(format!("mv {} /tmp/elsewhere", spelled.display()))),
+        // Its real path, behind the link.
+        ("frontend", bash(format!("echo x >> {}", real.join("pm/instructions/CLAUDE.md").display()))),
+        ("frontend", serde_json::json!({ "tool_name": "Edit", "input": { "file_path": real.join("pm/instructions/CLAUDE.md") }, "tool_use_id": "t" })),
+        // A role with none yet: made by the person, not by a member.
+        ("frontend", bash(format!("mkdir -p {0} && echo x > {0}/CLAUDE.md", spelled.join("qa/instructions").display()))),
+    ] {
+        let answer: serde_json::Value = serde_json::from_str(&tool(&handle, member, "approve", input.clone()).await.text).unwrap();
+        assert_eq!(answer["behavior"], "deny", "{input} → {answer}");
+        assert!(answer["message"].as_str().unwrap().contains("only read"), "{input} → {answer}");
+    }
+    assert!(handle.snapshot("acme").await.approvals.is_empty(), "nothing was put to the person");
+
+    // Its memory beside them stays its own to write.
+    let note = bash(format!("cd {} && echo x > memory/note.md", spelled.join("pm").display()));
+    let answer: serde_json::Value = serde_json::from_str(&tool(&handle, "pm", "approve", note).await.text).unwrap();
+    assert_eq!(answer["behavior"], "allow", "{answer}");
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_roles_instructions_folder_is_added_only_once_it_holds_a_claude_md() {
+    let seen = scratch("instructions-env");
+    let script = format!("printf '%s' \"$CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD\" > '{}/claude-md'\n{}", seen.display(), answering("ok"));
+    let (claude, recorded) = recording_claude(&script);
+    // A squad with no project: nothing else is added to its PM's desk.
+    let home = scratch("home");
+    squads::create_without_project(&home, "acme").unwrap();
+    let (handle, mut events) = runtime::start(config(&claude, &home, false));
+    add(&handle, &mut events, 1, member(&scratch("elsewhere"), "pm")).await;
+    let turn = async |events: &mut UnboundedReceiver<Event>, n: usize| {
+        handle.send(Command::Submit { session: 1, text: format!("hi {n}"), about: None });
+        until(events, |e| matches!(e, Event::TurnEnded { session: 1, .. })).await;
+        (calls(&recorded)[n].clone(), std::fs::read_to_string(seen.join("claude-md")).unwrap())
+    };
+    let instructions = journal::member_instructions_dir(&home, "acme", "pm");
+
+    // No folder at all: as before.
+    let (call, env) = turn(&mut events, 0).await;
+    assert_eq!((added_dirs(&call), env.as_str()), (vec![], ""));
+    // The folder alone, or with other files in it: still nothing to read as instructions.
+    std::fs::create_dir_all(&instructions).unwrap();
+    std::fs::write(instructions.join("notes.md"), "-").unwrap();
+    let (call, env) = turn(&mut events, 1).await;
+    assert_eq!((added_dirs(&call), env.as_str()), (vec![], ""));
+    // With its CLAUDE.md: added, and Claude Code is told to read an added folder's CLAUDE.md.
+    std::fs::write(instructions.join("CLAUDE.md"), "Plan in small tickets.\n").unwrap();
+    let (call, env) = turn(&mut events, 2).await;
+    assert_eq!((added_dirs(&call), env.as_str()), (vec![instructions.to_str().unwrap()], "1"));
+    handle.shutdown().await;
+}
+
 #[tokio::test]
 async fn what_the_person_sends_from_their_phone_says_so_and_only_that() {
     let (claude, recorded) = recording_claude(&answering("ok"));
@@ -6609,6 +6783,9 @@ async fn in_risk_batch_a_definite_failure_is_refused_to_its_engineer_and_a_waive
     assert_eq!(Journal::for_squad(&home, "acme").unwrap().send_backs(1, equipe_core::protocol::tiers::SendBackReason::Correctness).unwrap(), 0, "a lint, not a send-back: no model escalation");
 
     // Handed in again with the findings waived: a designer judges them, in a light session.
+    let instructions = journal::member_instructions_dir(&home, "acme", "designer");
+    std::fs::create_dir_all(&instructions).unwrap();
+    std::fs::write(instructions.join("CLAUDE.md"), "Mind the spacing.\n").unwrap();
     let waived = tool(&handle, "frontend", "submit_for_review", serde_json::json!({
         "summary": "Settings built; the label is decorative.",
         "changes_screens": true,
@@ -6637,6 +6814,7 @@ async fn in_risk_batch_a_definite_failure_is_refused_to_its_engineer_and_a_waive
     assert_eq!(arg(&call, "--tools"), Some("Read,Glob,Grep"), "only looking");
     assert!(arg(&call, "--mcp-config").is_some_and(|c| c.contains("--qa-lite")), "only the light session's board tools");
     assert!(!call.iter().any(|a| a.contains("--plugin-dir")), "no skills");
+    assert!(!call.iter().any(|a| a.contains(instructions.to_str().unwrap())), "nor its role's standing instructions: {call:?}");
     handle.shutdown().await;
 }
 
