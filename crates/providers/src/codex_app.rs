@@ -959,7 +959,7 @@ impl TurnCollector {
                 let failed = status != "completed" || error.is_some() || result.and_then(|r| r.get("isError")).and_then(Value::as_bool) == Some(true);
                 let output = match error {
                     Some(error) => error.to_owned(),
-                    None if failed => mcp_text(result),
+                    None if failed || crate::turn::keeps_answer(&pending.name) => mcp_text(result),
                     None => String::new(),
                 };
                 vec![Activity::ToolDone(done(pending, !failed, None, ms, output, None))]
@@ -2235,7 +2235,18 @@ mod tests {
         let mut finished = call;
         finished["status"] = json!("completed");
         finished["result"] = json!({ "content": [{ "type": "text", "text": "T-4 cancelled." }] });
-        assert!(matches!(&c.on_notification("item/completed", &item("mcpToolCall", finished))[..], [Activity::ToolDone(d)] if d.ok && d.name == "mcp__equipe__update_ticket"));
+        assert!(matches!(&c.on_notification("item/completed", &item("mcpToolCall", finished))[..], [Activity::ToolDone(d)] if d.ok && d.name == "mcp__equipe__update_ticket" && d.output.is_empty()));
+        // The platform's evidence answers are kept whole: equipe reads them. Its other answers are not.
+        let answer = r#"{"ok":true,"checks":[]}"#;
+        for (n, (tool, kept)) in [("deploy_site", true), ("qa_check", true), ("promote_version", true), ("deploy_main", true), ("query_database", false), ("admin_sign_in", false)]
+            .into_iter()
+            .enumerate()
+        {
+            let call = json!({ "id": format!("m{}", n + 2), "server": "equipe-platform", "tool": tool, "arguments": {}, "status": "completed", "result": { "content": [{ "type": "text", "text": answer }] } });
+            let want = if kept { answer } else { "" };
+            let name = format!("mcp__equipe-platform__{tool}");
+            assert!(matches!(&c.on_notification("item/completed", &item("mcpToolCall", call))[..], [Activity::ToolDone(d)] if d.ok && d.name == name && d.output == want), "{tool}");
+        }
         let search = c.on_notification("item/completed", &item("webSearch", json!({ "id": "w1", "query": "codex app-server" })));
         assert_eq!(search[0], Activity::Tool { name: "WebSearch".into(), target: Some("codex app-server".into()), label: None, background: false });
         let plan = json!({ "threadId": "t", "plan": [{ "step": "Read the code", "status": "completed" }, { "step": "Write the test", "status": "inProgress" }, { "step": "Fix", "status": "pending" }] });

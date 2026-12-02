@@ -143,6 +143,21 @@ pub struct ToolDone {
     pub diff: Option<String>,
 }
 
+/// The platform tools whose answers equipe reads as evidence of the work
+/// (`flow::evidences_of`, the review gate): a deploy's address and checklist
+/// verdict, `qa_check`'s result, a version put live.
+pub const EVIDENCE_TOOLS: [&str; 4] = ["deploy_site", "qa_check", "promote_version", "deploy_main"];
+
+/// Whether a tool's answer is kept whole even when it succeeded: only the
+/// platform's [`EVIDENCE_TOOLS`], bare or as `mcp__equipe-platform__…`.
+/// Every other tool that succeeded answers with nothing — the platform's
+/// others too, whose answers (a database's rows, contacts, payments, sign-in
+/// or download links) nothing reads and the screens shouldn't carry.
+pub fn keeps_answer(tool: &str) -> bool {
+    let name = tool.strip_prefix("mcp__equipe-platform__").unwrap_or(tool);
+    EVIDENCE_TOOLS.contains(&name)
+}
+
 
 /// A plan's usage limits, as Codex reports them: its windows, of whatever
 /// length, and the plan.
@@ -194,3 +209,31 @@ impl Limits {
 /// Five hours and seven days, as windows are measured.
 pub const FIVE_HOURS: i64 = 300;
 pub const SEVEN_DAYS: i64 = 10_080;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_platforms_evidence_tools_keep_their_answers() {
+        for tool in EVIDENCE_TOOLS {
+            assert!(keeps_answer(tool), "{tool}");
+            assert!(keeps_answer(&format!("mcp__equipe-platform__{tool}")), "{tool}");
+        }
+        for tool in [
+            "mcp__equipe-platform__query_database",
+            "mcp__equipe-platform__admin_sign_in",
+            "mcp__equipe-platform__list_email_contacts",
+            "mcp__equipe-platform__list_payments",
+            "mcp__equipe-platform__export_database",
+            "mcp__equipe-platform__rollback_site",
+            "mcp__other__deploy_site",
+            "mcp__equipe__board",
+            "query_database",
+            "Read",
+            "deploy_site_extra",
+        ] {
+            assert!(!keeps_answer(tool), "{tool}");
+        }
+    }
+}

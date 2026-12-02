@@ -929,7 +929,7 @@ fn tool_done(pending: Pending, block: &Value, text: &str, structured: Option<&Va
         // What a command printed, and why anything failed. A file read or an
         // edit answers with the file, which the person doesn't need again.
         // A web search answers with the pages it found: those, as links.
-        output: if !ok || pending.name == "Bash" {
+        output: if !ok || pending.name == "Bash" || crate::turn::keeps_answer(&pending.name) {
             output.to_owned()
         } else if pending.name == "WebSearch" {
             web_sources(text, structured)
@@ -1592,6 +1592,28 @@ mod tests {
             "tool_use_result": { "structuredPatch": [{ "oldStart": 40, "oldLines": 1, "newStart": 40, "newLines": 1, "lines": ["-x", "+y"] }] },
             "message": { "content": [{ "type": "tool_result", "tool_use_id": "e2", "content": "ok" }] } })));
         assert_eq!(done[0].diff.as_deref(), Some("diff --git a//r/b.rs b//r/b.rs\n--- a//r/b.rs\n+++ b//r/b.rs\n@@ -40,1 +40,1 @@\n-x\n+y\n"));
+    }
+
+    #[test]
+    fn the_platforms_evidence_answers_are_kept_whole_and_other_tools_answers_are_not() {
+        let mut collector = TurnCollector::new();
+        let answer = r#"{"url":"https://x.equipe.page","live_check":{"ok":true},"qa":{"ok":true,"live":true,"checks":[]}}"#;
+        let kept = ["deploy_site", "qa_check", "promote_version", "deploy_main"];
+        let dropped = ["mcp__equipe-platform__query_database", "mcp__equipe-platform__admin_sign_in", "mcp__equipe__board"];
+        let names: Vec<String> = kept.iter().map(|t| format!("mcp__equipe-platform__{t}")).chain(dropped.iter().map(|t| (*t).to_owned())).collect();
+        let uses: Vec<Value> = names.iter().enumerate().map(|(n, name)| json!({ "type": "tool_use", "id": format!("t{n}"), "name": name, "input": {} })).collect();
+        collector.on_event(&json!({ "type": "assistant", "message": { "content": uses } }));
+        let results: Vec<Value> = (0..names.len())
+            .map(|n| json!({ "type": "tool_result", "tool_use_id": format!("t{n}"), "content": [{ "type": "text", "text": answer }] }))
+            .collect();
+        let done = done_of(collector.on_event(&json!({ "type": "user", "message": { "content": results } })));
+        assert_eq!(done.len(), names.len());
+        for d in &done[..kept.len()] {
+            assert_eq!((d.ok, d.output.as_str()), (true, answer), "{}: equipe reads it as evidence", d.name);
+        }
+        for d in &done[kept.len()..] {
+            assert_eq!((d.ok, d.output.as_str()), (true, ""), "{}: nothing reads it, the screens don't carry it", d.name);
+        }
     }
 
     #[test]

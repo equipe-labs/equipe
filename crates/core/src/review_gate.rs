@@ -169,25 +169,27 @@ pub fn is_deploy(tool: &str) -> bool {
     tool == "deploy_site" || tool.ends_with("__deploy_site")
 }
 
-/// What a `qa_check` answer says: `{ ok, url, checks: [{ key, ok, review?, detail }] }`.
-/// A call that errored, or an answer that can't be read, is [`QaSeen::Unavailable`].
-pub fn read_qa_check(ok_call: bool, output: &str) -> QaSeen {
-    let start = output.find('{');
-    let parsed: Option<Value> = start.and_then(|s| serde_json::from_str(output[s..].trim()).ok().or_else(|| {
-        let end = output.rfind('}')?;
-        serde_json::from_str(&output[s..=end]).ok()
-    }));
-    let Some(v) = parsed.filter(|v| v.get("ok").is_some()) else {
-        let first = output.lines().find(|l| !l.trim().is_empty()).unwrap_or("no answer").trim();
-        return QaSeen::Unavailable(first.chars().take(200).collect());
-    };
-    if !ok_call {
-        return QaSeen::Unavailable(v.get("error").and_then(Value::as_str).unwrap_or("the check could not run").chars().take(200).collect());
-    }
-    if v.get("ok").and_then(Value::as_bool) == Some(true) {
+/// The JSON object in a tool's answer, which may come wrapped in text.
+fn answer_object(output: &str) -> Option<Value> {
+    let start = output.find('{')?;
+    serde_json::from_str::<Value>(output[start..].trim())
+        .ok()
+        .or_else(|| {
+            let end = output.rfind('}').filter(|&end| end >= start)?;
+            serde_json::from_str(&output[start..=end]).ok()
+        })
+        .filter(Value::is_object)
+}
+
+/// A checklist verdict the platform gave, `{ ok, checks: [{ key, ok, review?, detail }] }`,
+/// as [`QaSeen::Passed`] only on `ok: true`, else [`QaSeen::Failed`] with its
+/// failed checks — a review finding never fails it. Shared by `qa_check` and
+/// the verdict bound to a `deploy_site`, so the two never read it differently.
+fn checklist_verdict(qa: &Value) -> QaSeen {
+    if qa.get("ok").and_then(Value::as_bool) == Some(true) {
         return QaSeen::Passed;
     }
-    let failed: Vec<String> = v
+    let failed: Vec<String> = qa
         .get("checks")
         .and_then(Value::as_array)
         .into_iter()
@@ -200,6 +202,63 @@ pub fn read_qa_check(ok_call: bool, output: &str) -> QaSeen {
         })
         .collect();
     QaSeen::Failed(if failed.is_empty() { vec!["qa_check: not ok".to_owned()] } else { failed })
+}
+
+/// What a `qa_check` answer says: `{ ok, url, checks: [{ key, ok, review?, detail }] }`.
+/// A call that errored, or an answer that can't be read, is [`QaSeen::Unavailable`].
+pub fn read_qa_check(ok_call: bool, output: &str) -> QaSeen {
+    let Some(v) = answer_object(output).filter(|v| v.get("ok").is_some()) else {
+        let first = output.lines().find(|l| !l.trim().is_empty()).unwrap_or("no answer").trim();
+        return QaSeen::Unavailable(first.chars().take(200).collect());
+    };
+    if !ok_call {
+        return QaSeen::Unavailable(v.get("error").and_then(Value::as_str).unwrap_or("the check could not run").chars().take(200).collect());
+    }
+    checklist_verdict(&v)
+}
+
+/// The checklist verdict a successful `deploy_site` carries for the version
+/// it put up: `{ url, version_id, live_check, qa: { ok, live, url, version_id, checks } }`.
+/// A pass counts only when the platform checked the live address serving
+/// this build (`qa.live`): a files-only pass, or one beside a live check that
+/// failed, is no evidence. A failure counts wherever it was found. `None`
+/// when the answer carries no verdict (an older platform, a clean preview):
+/// `qa_check` is still needed then.
+pub fn read_deploy_qa(ok_call: bool, output: &str) -> Option<QaSeen> {
+    if !ok_call {
+        return None;
+    }
+    let v = answer_object(output)?;
+    let qa = v.get("qa").filter(|q| q.get("ok").is_some_and(Value::is_boolean))?;
+    let seen = checklist_verdict(qa);
+    let live_failed = v.get("live_check").and_then(|c| c.get("ok")).and_then(Value::as_bool) == Some(false);
+    let live = qa.get("live").and_then(Value::as_bool) == Some(true);
+    match seen {
+        QaSeen::Passed if live && !live_failed => Some(QaSeen::Passed),
+        QaSeen::Passed => None,
+        failed => Some(failed),
+    }
+}
+
+/// What the review gate reads in a member's finished platform call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GateSeen {
+    /// A `deploy_site` that went up, with the checklist verdict it carries
+    /// for its version ([`read_deploy_qa`]), if any.
+    Deployed(Option<QaSeen>),
+    /// A `qa_check`'s word ([`read_qa_check`]).
+    Checked(QaSeen),
+}
+
+/// What a finished call tells the review gate, read from its whole answer —
+/// never the screens' cut copy, whose tail of a long pretty-printed answer
+/// starts inside it and parses as nothing. `None`: not the gate's (another
+/// tool, or a deploy that failed and changed nothing).
+pub fn gate_seen(tool: &str, ok_call: bool, output: &str) -> Option<GateSeen> {
+    if is_deploy(tool) {
+        return ok_call.then(|| GateSeen::Deployed(read_deploy_qa(ok_call, output)));
+    }
+    is_qa_check(tool).then(|| GateSeen::Checked(read_qa_check(ok_call, output)))
 }
 
 /// Why a builder's hand-in can't go in yet for want of evidence: it put the
@@ -396,6 +455,42 @@ mod tests {
     }
 
     #[test]
+    fn a_long_pretty_printed_answer_is_read_whole_where_the_screens_tail_reads_nothing() {
+        use crate::flow::{Evidence, evidences_of};
+        let tail = |text: &str| equipe_protocol::ToolOutcome::tail(text).0;
+        let pretty = |v: Value| {
+            let text = serde_json::to_string_pretty(&v).unwrap();
+            assert!(text.lines().count() > 250, "{} lines", text.lines().count());
+            text
+        };
+        let deploy = "mcp__equipe-platform__deploy_site";
+        let look: Vec<Value> = (0..50).map(|n| serde_json::json!({ "key": format!("look_{n}"), "ok": true, "detail": "as designed" })).collect();
+        let deployed = |qa: Value| {
+            pretty(serde_json::json!({ "url": "https://hero.example.app", "version_id": "v7", "live_check": { "ok": true }, "look_check": { "ok": true, "checks": look }, "qa": qa }))
+        };
+
+        let passed = deployed(serde_json::json!({ "ok": true, "live": true, "checks": [{ "key": "legal_pages", "ok": true }] }));
+        assert_eq!(gate_seen(deploy, true, &passed), Some(GateSeen::Deployed(Some(QaSeen::Passed))));
+        assert_eq!(evidences_of(deploy, true, &passed), [Evidence::Live, Evidence::Passed], "flow reads the same answer alike");
+        assert_eq!(gate_seen(deploy, true, &tail(&passed)), Some(GateSeen::Deployed(None)), "its tail: the verdict lost");
+
+        let failed = deployed(serde_json::json!({ "ok": false, "live": true, "checks": [{ "key": "legal_pages", "ok": false, "detail": "no /privacy" }] }));
+        assert_eq!(gate_seen(deploy, true, &failed), Some(GateSeen::Deployed(Some(QaSeen::Failed(vec!["legal_pages: no /privacy".into()])))));
+        assert_eq!(evidences_of(deploy, true, &failed), [Evidence::Live]);
+
+        let mut checks = vec![serde_json::json!({ "key": "legal_pages", "ok": false, "detail": "no /privacy" })];
+        checks.extend((0..70).map(|n| serde_json::json!({ "key": format!("check_{n}"), "ok": true })));
+        let qa = "mcp__equipe-platform__qa_check";
+        let check_failed = pretty(serde_json::json!({ "ok": false, "checks": checks }));
+        assert_eq!(gate_seen(qa, true, &check_failed), Some(GateSeen::Checked(QaSeen::Failed(vec!["legal_pages: no /privacy".into()]))));
+        assert!(evidences_of(qa, true, &check_failed).is_empty());
+        assert!(matches!(gate_seen(qa, true, &tail(&check_failed)), Some(GateSeen::Checked(QaSeen::Unavailable(_)))), "its tail: \"could not run\", which lets a hand-in through");
+
+        assert_eq!(gate_seen(deploy, false, &passed), None, "a failed deploy changes nothing");
+        assert_eq!(gate_seen("mcp__equipe-platform__query_database", true, &passed), None);
+    }
+
+    #[test]
     fn server_and_data_changes_get_the_security_review_and_product_changes_get_qa() {
         let both = |_: Reviewer| true;
         assert_eq!(needed("engineer", TicketKind::Code, &files(&["src/api/meetings.ts", "src/App.tsx"]), both), [Reviewer::Security, Reviewer::Qa]);
@@ -426,6 +521,32 @@ mod tests {
         assert_eq!(read_qa_check(true, bad), QaSeen::Failed(vec!["legal_pages: no /privacy".into(), "rename: \"Settle\" still shows 14 time(s)".into()]));
         assert!(matches!(read_qa_check(false, "Error: \"app\" has no deployed copy yet"), QaSeen::Unavailable(_)));
         assert!(is_qa_check("mcp__equipe-platform__qa_check") && is_deploy("mcp__equipe-platform__deploy_site") && !is_qa_check("qa_checks_list"));
+    }
+
+    #[test]
+    fn a_deploys_bound_verdict_counts_only_when_it_checked_the_live_build() {
+        let deploy = |qa: &str| format!(r#"Deployed. {{"url":"https://x.equipe.page","version_id":"v7","live_check":{{"ok":true}}{qa}}}"#);
+        let pass = deploy(r#","qa":{"ok":true,"live":true,"url":"https://x.equipe.page","version_id":"v7","checks":[{"key":"legal_pages","ok":true,"detail":"found"}]}"#);
+        assert_eq!(read_deploy_qa(true, &pass), Some(QaSeen::Passed));
+        let review_only = deploy(r#","qa":{"ok":true,"live":true,"checks":[{"key":"past_dates","ok":false,"review":true,"detail":"may accept past"}]}"#);
+        assert_eq!(read_deploy_qa(true, &review_only), Some(QaSeen::Passed), "a review finding never fails it");
+        let live_fail = deploy(r#","qa":{"ok":false,"live":true,"checks":[{"key":"legal_pages","ok":false,"detail":"no /privacy"},{"key":"copy_numbers","ok":false,"review":true}]}"#);
+        assert_eq!(read_deploy_qa(true, &live_fail), Some(QaSeen::Failed(vec!["legal_pages: no /privacy".into()])));
+        let files_fail = deploy(r#","qa":{"ok":false,"live":false,"checks":[{"key":"rename","ok":false,"detail":"\"Settle\" still shows"}]}"#);
+        assert_eq!(read_deploy_qa(true, &files_fail), Some(QaSeen::Failed(vec!["rename: \"Settle\" still shows".into()])), "a failure counts wherever it was found");
+        assert_eq!(read_deploy_qa(true, &deploy(r#","qa":{"ok":true,"live":false}"#)), None, "a files-only pass is no live evidence");
+        assert_eq!(read_deploy_qa(true, &deploy(r#","qa":{"ok":true}"#)), None, "nor one that doesn't say it was live");
+        assert_eq!(read_deploy_qa(true, &deploy("")), None, "an older platform, or a clean preview: qa_check is still needed");
+        assert_eq!(read_deploy_qa(true, &deploy(r#","qa":{"ok":"yes","live":true}"#)), None);
+        let not_served = r#"{"url":"https://x.equipe.page","live_check":{"ok":false},"qa":{"ok":true,"live":true,"checks":[]}}"#;
+        assert_eq!(read_deploy_qa(true, not_served), None, "the live address didn't serve this build: never a pass");
+        let not_served_failed = r#"{"url":"https://x.equipe.page","live_check":{"ok":false},"qa":{"ok":false,"live":false,"checks":[{"key":"legal_pages","ok":false}]}}"#;
+        assert_eq!(read_deploy_qa(true, not_served_failed), Some(QaSeen::Failed(vec!["legal_pages".into()])));
+        assert_eq!(read_deploy_qa(false, &pass), None, "a deploy that errored shows nothing");
+        for odd in ["", "no json here", "} then {", "{\"qa\":"] {
+            assert_eq!(read_deploy_qa(true, odd), None, "{odd:?}");
+            let _ = read_qa_check(true, odd);
+        }
     }
 
     #[test]
