@@ -1152,8 +1152,8 @@ mod tests {
             Command::SideChatSubmit { session: 1, side: 2, passage: "a".into(), text: "why?".into() },
             Command::CloseSideChat { side: 2 },
             // Stopping a kind of work cancels tickets; lifting it lets it back: the person's.
-            Command::StopWork { squad: "a".into(), request: Some(1), ticket: None, words: String::new() },
-            Command::LiftStop { squad: "a".into(), stop: 1 },
+            Command::StopWork { squad: "a".into(), request: Some(1), ticket: None, words: String::new(), by: None },
+            Command::LiftStop { squad: "a".into(), stop: 1, by: None },
         ];
         for command in &person_only {
             assert!(person_only_fn(command), "person-only: {command:?}");

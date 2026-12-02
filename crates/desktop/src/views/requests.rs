@@ -179,7 +179,7 @@ fn stop_row(shell: &Shell, stop: &Stop, cx: &mut Context<Shell>) -> AnyElement {
                 .cursor_pointer()
                 .hover(move |s| s.bg(p.wash).text_color(p.text))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.send_command(Command::LiftStop { squad: this.model.squad.clone(), stop: id });
+                    this.send_command(Command::LiftStop { squad: this.model.squad.clone(), stop: id, by: None });
                     cx.notify();
                 }))
                 .child(t!("requests.lift")),
@@ -291,7 +291,7 @@ fn stop_button(shell: &Shell, r: &Request, cx: &mut Context<Shell>) -> AnyElemen
         .on_click(cx.listener(move |this, _, _, cx| {
             if this.board.stop_asked == Some(id) {
                 this.board.stop_asked = None;
-                this.send_command(Command::StopWork { squad: this.model.squad.clone(), request: Some(id), ticket: None, words: String::new() });
+                this.send_command(Command::StopWork { squad: this.model.squad.clone(), request: Some(id), ticket: None, words: String::new(), by: None });
             } else {
                 this.board.stop_asked = Some(id);
             }

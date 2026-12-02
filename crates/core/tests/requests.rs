@@ -356,7 +356,7 @@ async fn a_stopped_kind_of_work_is_cancelled_and_turned_away_until_the_person_li
     }
 
     // "Stop this" on the request: its open tickets go, and the stop stays in force.
-    handle.send(Command::StopWork { squad: "acme".into(), request: Some(1), ticket: None, words: String::new() });
+    handle.send(Command::StopWork { squad: "acme".into(), request: Some(1), ticket: None, words: String::new(), by: None });
     let seen = until(&mut events, |e| matches!(e, Event::StopsChanged { stops, .. } if !stops.is_empty())).await;
     let Some(Event::StopsChanged { stops, .. }) = seen.last() else { unreachable!() };
     assert_eq!((stops[0].id, stops[0].words.as_str(), stops[0].terms.as_slice()), (1, "Tidy up the component gallery", &["component gallery".to_owned()][..]));
@@ -407,7 +407,7 @@ async fn a_stopped_kind_of_work_is_cancelled_and_turned_away_until_the_person_li
     assert!(!asked.is_error, "{asked:?}");
 
     // Lifted: that work may be filed again.
-    handle.send(Command::LiftStop { squad: "acme".into(), stop: 1 });
+    handle.send(Command::LiftStop { squad: "acme".into(), stop: 1, by: None });
     until(&mut events, |e| matches!(e, Event::StopsChanged { stops, .. } if stops.iter().all(|s| s.id != 1))).await;
     let lifted = tool(&handle, "pm", "create_ticket", json!({ "title": "Component gallery fonts", "body": "-", "kind": "task" })).await;
     assert!(!lifted.is_error, "{lifted:?}");
@@ -438,7 +438,7 @@ async fn stopped_from_a_screen_the_pm_says_so_and_undo_puts_the_work_back() {
     drain(&mut events);
 
     // "Stop this": cancelled, and the PM is handed a note to say so in one line (a turn of its own, not a later briefing).
-    handle.send(Command::StopWork { squad: "acme".into(), request: Some(1), ticket: None, words: String::new() });
+    handle.send(Command::StopWork { squad: "acme".into(), request: Some(1), ticket: None, words: String::new(), by: None });
     let seen = until(&mut events, |e| matches!(e, Event::SystemMessage { session: 1, text, .. } | Event::MessageQueued { session: 1, text, .. } if text.starts_with("[Stopped by the person]"))).await;
     let told = seen.iter().find_map(|e| match e {
         Event::SystemMessage { text, .. } | Event::MessageQueued { text, .. } if text.starts_with("[Stopped by the person]") => Some(text.clone()),
@@ -450,11 +450,54 @@ async fn stopped_from_a_screen_the_pm_says_so_and_undo_puts_the_work_back() {
     let stop = board.stops[0].id;
 
     // "Undo": lifted, and both pieces back on the board.
-    handle.send(Command::UndoStop { squad: "acme".into(), stop });
+    handle.send(Command::UndoStop { squad: "acme".into(), stop, by: None });
     until(&mut events, |e| matches!(e, Event::StopsChanged { stops, .. } if stops.is_empty())).await;
     let board = handle.snapshot("acme").await;
     assert!(board.tickets.iter().all(|t| t.status != TicketStatus::Cancelled), "{:?}", board.tickets);
     assert!(board.stops.is_empty());
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn equipe_setting_work_aside_while_credits_ran_out_is_never_shown_as_the_persons_stop() {
+    // CCB (2026-12-01): the cloud set old work aside when credits came back; the person's chat read "You cancelled T-39",
+    // "Stopped … until you lift it", and the PM was told "[Stopped by the person] … reply in one line".
+    // SAFETY: as above.
+    unsafe { std::env::set_var("EQUIPE_REQUEST_SETTLE", "0") };
+    let repo = repo();
+    let home = scratch("home");
+    squads::create(&home, "acme", &repo).unwrap();
+    let (claude, _calls) = recording_claude();
+    let (handle, mut events) = runtime::start(config(&claude, &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+    handle.send(Command::Submit { session: 1, text: "Build the RentWise site\n(LONG)".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::UserMessage { session: 1, .. })).await;
+    let made = tool(&handle, "pm", "create_ticket", json!({ "title": "Build the RentWise homepage", "body": "-", "owner": "frontend", "kind": "task", "request": 1 })).await;
+    assert!(!made.is_error, "{made:?}");
+    handle.send(Command::Interrupt { session: 1 });
+    until(&mut events, |e| matches!(e, Event::TurnEnded { session: 1, .. })).await;
+    drain(&mut events);
+
+    handle.send(Command::StopWork { squad: "acme".into(), request: None, ticket: Some(1), words: String::new(), by: Some("equipe".into()) });
+    let seen = until(&mut events, |e| matches!(e, Event::StopsChanged { stops, .. } if !stops.is_empty())).await;
+    let shown: Vec<String> = seen.iter().filter_map(|e| match e {
+        Event::Notice { text, .. } | Event::SystemMessage { text, .. } | Event::MessageQueued { text, .. } => Some(text.clone()),
+        _ => None,
+    }).collect();
+    assert!(!shown.iter().any(|t| t.contains("You cancelled") || t.contains("[Stopped by the person]") || t.contains("until you lift it")), "{shown:#?}");
+    assert!(shown.iter().any(|t| t.contains("credits ran out")), "{shown:#?}");
+    let board = handle.snapshot("acme").await;
+    assert_eq!(board.tickets[0].status, TicketStatus::Cancelled);
+    assert_eq!(board.stops[0].by, "equipe");
+    let stop = board.stops[0].id;
+
+    // Back when the person writes: equipe's own undo, said as such.
+    handle.send(Command::UndoStop { squad: "acme".into(), stop, by: Some("equipe".into()) });
+    let seen = until(&mut events, |e| matches!(e, Event::StopsChanged { stops, .. } if stops.is_empty())).await;
+    assert!(!seen.iter().any(|e| matches!(e, Event::Notice { text, .. } if text.contains("Lifted the stop"))), "{seen:#?}");
+    let board = handle.snapshot("acme").await;
+    assert_eq!(board.tickets[0].status, TicketStatus::Todo);
     handle.shutdown().await;
 }
 

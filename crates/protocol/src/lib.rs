@@ -1125,13 +1125,31 @@ pub enum Command {
         ticket: Option<TicketId>,
         #[serde(default)]
         words: String,
+        /// Who stops it: `None` the person; `Some("equipe")` equipe itself,
+        /// setting work aside while the team's credits ran out (the cloud's
+        /// credit return). equipe's own stop is never shown as the person's
+        /// ("You cancelled …"), and the PM is not told to answer for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
     /// The person lifts a stop: that work may be put on the board again.
-    LiftStop { squad: SquadName, stop: requests::StopId },
+    /// `by`: as in [`Command::StopWork`].
+    LiftStop {
+        squad: SquadName,
+        stop: requests::StopId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
     /// The person takes back a stop they just made ("Undo"): it is lifted,
     /// and the tickets it cancelled go back on the board, to go on from the
     /// work their branches kept. Answered by [`Event::StopsChanged`].
-    UndoStop { squad: SquadName, stop: requests::StopId },
+    /// `by`: as in [`Command::StopWork`].
+    UndoStop {
+        squad: SquadName,
+        stop: requests::StopId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
     /// The person changes a ticket's fields. Refused (an [`Event::Error`]) when
     /// a change doesn't make sense: a dependency loop, a member nobody is,
     /// a project the squad hasn't, work under way moved to another project.

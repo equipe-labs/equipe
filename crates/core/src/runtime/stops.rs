@@ -97,9 +97,12 @@ impl Runtime {
         stop.id = journal.stops().create(&stop).map_err(|e| e.to_string())?;
         // Its open tickets go now: whoever works one stops.
         let open: Vec<TicketId> = tickets.iter().filter(|t| !t.status.is_closed()).map(|t| t.id).collect();
+        let aside = by == rules::EQUIPE;
+        self.setting_aside = aside;
         for t in &open {
             self.cancel(squad, *t).await;
         }
+        self.setting_aside = false;
         stop.cancelled = open;
         if let Some(journal) = self.journals.get(squad) {
             let _ = journal.stops().set_cancelled(stop.id, &stop.cancelled);
@@ -156,6 +159,19 @@ Tell them in plain words what was under way and that it waits for their go. When
                 stop.words, stop.id
             )
         };
+        if aside {
+            // equipe's own stop (credits ran out): one plain line for the person, the PM told it is equipe's, no answer asked.
+            let shown = say!(self, "news.set_aside_stop", words = stop.words);
+            let line = format!(
+                "equipe set “{}” aside (S-{}) because the team's credits ran out: {cancelled}. It is not the person's stop: say nothing \
+to them about it. It comes back by itself when they write again; don't plan, file or follow it up meanwhile.",
+                stop.words, stop.id
+            );
+            self.brief_pm(squad, line, Some(shown));
+            crate::daemon_log!("equipe: {squad}: stop S-{} by equipe (credits): “{}”, {} ticket(s) set aside", stop.id, stop.words, stop.cancelled.len());
+            self.publish_stops(squad);
+            return Ok(stop);
+        }
         let shown = say!(self, "news.stopped", words = stop.words, count = stop.cancelled.len());
         if by == "you" {
             // Stopped from a screen ("Stop this" on the plan, the progress strip or the build card): the PM says so to the
@@ -177,21 +193,29 @@ done so far is kept, and they can ask for it again here any time. No tools, no o
     }
 
     /// The person's "Stop this" ([`Command::StopWork`]).
-    pub(super) async fn person_stops(&mut self, squad: &str, request: Option<RequestId>, ticket: Option<TicketId>, words: &str) {
+    /// `equipe`: equipe's own stop (the cloud sets work aside while credits ran out).
+    pub(super) async fn person_stops(&mut self, squad: &str, request: Option<RequestId>, ticket: Option<TicketId>, words: &str, equipe: bool) {
         if request.is_none() && ticket.is_none() && words.trim().is_empty() {
             return self.squad_error(squad, say!(self, "error.stop_what"));
         }
-        let all = request.is_none() && ticket.is_none() && rules::pauses_all(words);
-        if let Err(err) = self.stop_work(squad, "you", words, Vec::new(), Vec::new(), request, ticket, all, Vec::new()).await {
+        let all = !equipe && request.is_none() && ticket.is_none() && rules::pauses_all(words);
+        let by = if equipe { rules::EQUIPE } else { "you" };
+        if let Err(err) = self.stop_work(squad, by, words, Vec::new(), Vec::new(), request, ticket, all, Vec::new()).await {
             self.squad_error(squad, err);
         }
     }
 
     /// The person lifts stop `id` ([`Command::LiftStop`]): that work may be filed again.
-    pub(super) fn lift_stop(&mut self, squad: &str, id: StopId) {
+    /// `equipe`: equipe lifts its own stop (credits back, the piece has nothing left to do): the PM hears, the person sees nothing.
+    pub(super) fn lift_stop(&mut self, squad: &str, id: StopId, equipe: bool) {
         let Some(journal) = self.journal(squad) else { return };
         let Some(stop) = journal.stops().get(id) else { return };
         if !journal.stops().lift(id, now_secs()).unwrap_or(false) {
+            return;
+        }
+        if equipe {
+            self.brief_pm(squad, format!("equipe lifted its own stop on “{}” (S-{id}): that work stays closed, and may be filed again when it is asked for.", stop.words), None);
+            self.publish_stops(squad);
             return;
         }
         let line = if stop.all {
@@ -210,14 +234,16 @@ done so far is kept, and they can ask for it again here any time. No tools, no o
     /// The person's "Undo" on a stop they just made ([`Command::UndoStop`]):
     /// lifted, and what it cancelled back on the board, each to go on from
     /// its branch. A pause of all work is only lifted (nothing was cancelled).
-    pub(super) async fn undo_stop(&mut self, squad: &str, id: StopId) {
+    /// `equipe`: equipe puts back what it set aside itself (the person is back after credits ran out).
+    pub(super) async fn undo_stop(&mut self, squad: &str, id: StopId, equipe: bool) {
         let Some(stop) = self.journal(squad).and_then(|j| j.stops().get(id)) else { return };
         if !self.stops_in_force(squad).iter().any(|s| s.id == id) {
             return;
         }
         if stop.all {
-            return self.lift_stop(squad, id);
+            return self.lift_stop(squad, id, equipe);
         }
+        let who = if equipe { rules::EQUIPE } else { "you" };
         let Some(journal) = self.journal(squad) else { return };
         if !journal.stops().lift(id, now_secs()).unwrap_or(false) {
             return;
@@ -227,10 +253,14 @@ done so far is kept, and they can ask for it again here any time. No tools, no o
             let Some(mut ticket) = self.find_ticket(squad, *t).filter(|x| x.status == TicketStatus::Cancelled) else { continue };
             ticket.status = TicketStatus::Todo;
             ticket.assignee = None;
-            ticket.note = Some("Brought back by the person (they took back their stop): go on from the work on its branch.".into());
+            ticket.note = Some(if equipe {
+                "Back on the board: equipe had set it aside while credits ran out. Go on from the work on its branch.".into()
+            } else {
+                "Brought back by the person (they took back their stop): go on from the work on its branch.".into()
+            });
             if let Some(journal) = self.journal(squad) {
                 let _ = journal.save_ticket(&ticket);
-                let _ = journal.ticket_event(ticket.id, "you", "restored", "stop taken back");
+                let _ = journal.ticket_event(ticket.id, who, "restored", if equipe { "set aside while credits ran out" } else { "stop taken back" });
             }
             back.push(ticket.id);
             self.publish(Event::TicketChanged { squad: squad.to_owned(), ticket });
@@ -240,8 +270,12 @@ done so far is kept, and they can ask for it again here any time. No tools, no o
         } else {
             format!("back on the board: {} — each goes on from its branch", back.iter().map(|t| format!("T-{t}")).collect::<Vec<_>>().join(", "))
         };
-        let line = format!("The person took back their stop on “{}” (S-{id}): {again}. Carry on as before; no need to tell them.", stop.words);
-        let shown = say!(self, "news.stop_lifted", words = stop.words);
+        let line = if equipe {
+            format!("equipe put back what it set aside while credits ran out, “{}” (S-{id}): {again}. Carry on as before; no need to tell the person.", stop.words)
+        } else {
+            format!("The person took back their stop on “{}” (S-{id}): {again}. Carry on as before; no need to tell them.", stop.words)
+        };
+        let shown = if equipe { say!(self, "news.set_aside_back", words = stop.words) } else { say!(self, "news.stop_lifted", words = stop.words) };
         self.brief_pm(squad, line, Some(shown));
         crate::daemon_log!("equipe: {squad}: stop S-{id} taken back, {} ticket(s) back on the board", back.len());
         self.publish_stops(squad);
@@ -381,7 +415,7 @@ words that it is ready and waits for their go — never merge or deploy it befor
     /// `stop_work` with `lift`: the person said go (or lifts a stop) in their own words.
     fn lift_by_words(&mut self, squad: &str, id: StopId) -> Result<String, String> {
         let stop = self.journals.get(squad).and_then(|j| j.stops().get(id)).ok_or_else(|| format!("S-{id} isn't in force."))?;
-        self.lift_stop(squad, id);
+        self.lift_stop(squad, id, false);
         Ok(if stop.all {
             "Lifted: the team's work goes on — what was held starts, lands and goes live as usual. Tell the person in one plain line.".to_owned()
         } else {

@@ -837,6 +837,7 @@ pub fn start_with(config: Config, seams: Seams) -> (Handle, UnboundedReceiver<Ev
     let telemetry = if config.persist { crate::telemetry::Telemetry::start(&config.home, &config.client_version) } else { crate::telemetry::Telemetry::off() };
     let screens = std::sync::Arc::new(crate::screens::Screens::default());
     let mut runtime = Runtime {
+        setting_aside: false,
         clock,
         launcher,
         guards: Default::default(),
@@ -1640,6 +1641,9 @@ enum WorkEnd {
 type CharterPrint = (Option<String>, u64, usize);
 
 struct Runtime {
+    /// While equipe itself sets work aside (its own stop, credits ran out):
+    /// the tickets it cancels are equipe's, never "You cancelled …".
+    setting_aside: bool,
     config: Config,
     /// What time it is, for the work that runs on a clock ([`Self::now_secs`]).
     clock: std::sync::Arc<dyn crate::clock::Clock>,
@@ -3317,9 +3321,9 @@ impl Runtime {
             }
             Command::Cancel { squad, ticket } => self.cancel(&squad, ticket).await,
             Command::CreateTicket { squad, draft } => self.person_creates(&squad, draft).await,
-            Command::StopWork { squad, request, ticket, words } => self.person_stops(&squad, request, ticket, &words).await,
-            Command::LiftStop { squad, stop } => self.lift_stop(&squad, stop),
-            Command::UndoStop { squad, stop } => self.undo_stop(&squad, stop).await,
+            Command::StopWork { squad, request, ticket, words, by } => self.person_stops(&squad, request, ticket, &words, crate::stops::by_equipe(by.as_deref())).await,
+            Command::LiftStop { squad, stop, by } => self.lift_stop(&squad, stop, crate::stops::by_equipe(by.as_deref())),
+            Command::UndoStop { squad, stop, by } => self.undo_stop(&squad, stop, crate::stops::by_equipe(by.as_deref())).await,
             Command::EditTicket { squad, ticket, changes } => self.person_edits(&squad, ticket, changes).await,
             Command::EditTickets { squad, tickets, changes } => self.person_edits_many(&squad, tickets, changes).await,
             Command::MoveTicket { squad, ticket, status, before } => self.person_moves(&squad, ticket, status, before).await,
@@ -8436,6 +8440,10 @@ todo); or drop it if it's no longer wanted.]"
                 };
                 ("you", "accepted", line, news)
             }
+            WorkEnd::Cancelled if self.setting_aside => {
+                ticket.status = TicketStatus::Cancelled;
+                ("equipe", "set aside", format!("equipe set T-{} aside: the team's credits ran out", ticket.id), "news.set_aside")
+            }
             WorkEnd::Cancelled => {
                 ticket.status = TicketStatus::Cancelled;
                 ("you", "cancelled", format!("You cancelled T-{}", ticket.id), "news.cancelled")
@@ -8840,17 +8848,24 @@ with what else waits.]"
             ticket.off_main = None;
         }
         let verb = if status == TicketStatus::Done { "accepted" } else { "cancelled" };
+        // equipe's own stop while credits ran out: equipe set it aside, the person did nothing.
+        let aside = self.setting_aside && status != TicketStatus::Done;
         if let Some(journal) = self.journal(squad) {
             let _ = journal.save_ticket(&ticket);
             let _ = journal.set_ticket_work(ticket.id, &TicketWork { worktree: None, ..saved });
-            let _ = journal.ticket_event(ticket.id, "you", verb, "");
+            let _ = if aside { journal.ticket_event(ticket.id, "equipe", "set aside", "the team's credits ran out") } else { journal.ticket_event(ticket.id, "you", verb, "") };
         }
         let in_home = status == TicketStatus::Done && ticket.kind.in_home();
         let landed = if in_home { "; its work is in the squad's folder" } else { "" };
-        let line = format!("You {verb} T-{}{landed} · {}.", ticket.id, ticket.title);
+        let line = if aside {
+            format!("equipe set T-{} aside: the team's credits ran out · {}.", ticket.id, ticket.title)
+        } else {
+            format!("You {verb} T-{}{landed} · {}.", ticket.id, ticket.title)
+        };
         let news = match status {
             TicketStatus::Done if in_home => "news.accepted_home",
             TicketStatus::Done => "news.accepted",
+            _ if aside => "news.set_aside",
             _ => "news.cancelled",
         };
         let shown = self.said(news, &[("id", ticket.id.to_string()), ("title", ticket.title.clone())]);

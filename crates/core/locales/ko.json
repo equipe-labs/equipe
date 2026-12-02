@@ -1065,5 +1065,8 @@
   "role_name.security": "보안 담당",
   "role_name.data": "데이터 분석가",
   "role_name.marketing": "마케터",
-  "role_name.pm": "PM"
+  "role_name.pm": "PM",
+  "news.set_aside": "크레딧이 떨어져서 T-{id}을(를) 잠시 멈췄어요 · {title}. 돌아오시면 이어서 해요.",
+  "news.set_aside_stop": "크레딧이 떨어져서 “{words}”을(를) 잠시 멈췄어요. 돌아오시면 이어서 해요.",
+  "news.set_aside_back": "돌아오셔서 다시 진행해요: “{words}”."
 }

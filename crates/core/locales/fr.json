@@ -1077,5 +1077,8 @@
   "role_name.security": "expert sécurité",
   "role_name.data": "analyste de données",
   "role_name.marketing": "marketing",
-  "role_name.pm": "PM"
+  "role_name.pm": "PM",
+  "news.set_aside": "equipe a mis T-{id} en pause : les crédits de l'équipe sont épuisés · {title}. Ça reprend à votre retour.",
+  "news.set_aside_stop": "« {words} » en pause : les crédits de l'équipe sont épuisés. Ça reprend à votre retour.",
+  "news.set_aside_back": "Reprise maintenant que vous êtes là : « {words} »."
 }

@@ -1065,5 +1065,8 @@
   "role_name.security": "セキュリティ担当",
   "role_name.data": "データアナリスト",
   "role_name.marketing": "マーケター",
-  "role_name.pm": "PM"
+  "role_name.pm": "PM",
+  "news.set_aside": "チームのクレジットが切れたため T-{id} を一時停止しました · {title}。戻られたら再開します。",
+  "news.set_aside_stop": "チームのクレジットが切れたため「{words}」を一時停止しました。戻られたら再開します。",
+  "news.set_aside_back": "戻られたので再開します: 「{words}」。"
 }

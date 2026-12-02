@@ -1077,5 +1077,8 @@
   "role_name.security": "Sicherheitsexperte",
   "role_name.data": "Datenanalyst",
   "role_name.marketing": "Marketing",
-  "role_name.pm": "PM"
+  "role_name.pm": "PM",
+  "news.set_aside": "equipe hat T-{id} pausiert, weil das Guthaben des Teams aufgebraucht war · {title}. Es geht weiter, wenn du zurück bist.",
+  "news.set_aside_stop": "„{words}“ pausiert, weil das Guthaben des Teams aufgebraucht war. Es geht weiter, wenn du zurück bist.",
+  "news.set_aside_back": "Wieder dran, jetzt wo du da bist: „{words}“."
 }

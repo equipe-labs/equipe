@@ -1077,5 +1077,8 @@
   "role_name.security": "security engineer",
   "role_name.data": "data analyst",
   "role_name.marketing": "marketer",
-  "role_name.pm": "PM"
+  "role_name.pm": "PM",
+  "news.set_aside": "equipe set T-{id} aside while the team's credits ran out · {title}. It goes on when you're back.",
+  "news.set_aside_stop": "Paused “{words}” because the team's credits ran out. It goes on when you're back.",
+  "news.set_aside_back": "Back on the board now that you're here: “{words}”."
 }

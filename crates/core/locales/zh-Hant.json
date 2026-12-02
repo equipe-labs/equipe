@@ -1065,5 +1065,8 @@
   "role_name.security": "資安工程師",
   "role_name.data": "資料分析師",
   "role_name.marketing": "行銷",
-  "role_name.pm": "PM"
+  "role_name.pm": "PM",
+  "news.set_aside": "團隊額度用完了，T-{id} 已暫停 · {title}。你回來後會繼續。",
+  "news.set_aside_stop": "團隊額度用完了，「{words}」已暫停。你回來後會繼續。",
+  "news.set_aside_back": "你回來了，繼續進行：「{words}」。"
 }

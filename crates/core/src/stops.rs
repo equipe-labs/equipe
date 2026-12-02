@@ -51,6 +51,15 @@ fn terms(title: &str) -> Vec<String> {
 /// share (in at least half, two titles at least when there are two), the
 /// most shared and longest first, as one term — a ticket is of the chain
 /// when its title has every one. One title alone: its two longest words.
+/// Whether a stop command's `by` names equipe itself (setting work aside
+/// while the team's credits ran out), not the person.
+pub fn by_equipe(by: Option<&str>) -> bool {
+    by.is_some_and(|b| b.trim().eq_ignore_ascii_case("equipe"))
+}
+
+/// The one who stops work, as a stop records it: the person ("you") or equipe.
+pub const EQUIPE: &str = "equipe";
+
 pub fn terms_of(titles: &[&str]) -> Vec<String> {
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     for title in titles {

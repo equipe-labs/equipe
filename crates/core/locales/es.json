@@ -1077,5 +1077,8 @@
   "role_name.security": "experto en seguridad",
   "role_name.data": "analista de datos",
   "role_name.marketing": "marketing",
-  "role_name.pm": "PM"
+  "role_name.pm": "PM",
+  "news.set_aside": "equipe pausó T-{id} porque se acabaron los créditos del equipo · {title}. Sigue cuando vuelvas.",
+  "news.set_aside_stop": "Pausado “{words}” porque se acabaron los créditos del equipo. Sigue cuando vuelvas.",
+  "news.set_aside_back": "De vuelta ahora que estás aquí: “{words}”."
 }

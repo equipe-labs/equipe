@@ -1065,5 +1065,8 @@
   "role_name.security": "安全工程师",
   "role_name.data": "数据分析师",
   "role_name.marketing": "市场营销",
-  "role_name.pm": "PM"
+  "role_name.pm": "PM",
+  "news.set_aside": "团队额度用完了，T-{id} 已暂停 · {title}。你回来后会继续。",
+  "news.set_aside_stop": "团队额度用完了，“{words}”已暂停。你回来后会继续。",
+  "news.set_aside_back": "你回来了，继续进行：“{words}”。"
 }
