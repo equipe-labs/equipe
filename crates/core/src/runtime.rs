@@ -6298,11 +6298,15 @@ runbooks and reports live there, and work across the projects or on running them
         // A browser in any mode that may change things — signed in wherever the
         // person (or a teammate) signed in, if anywhere yet. In Auto and Full
         // it browses freely; in Ask each step comes to the person.
-        let wants_browser = board_tools && mode != Mode::ReadOnly && !lite;
+        let may_act = board_tools && mode != Mode::ReadOnly && !lite;
+        // Never the security reviewer's: it reads diffs and runs the project's
+        // static checks and scans, never a page, and a browser's tools would
+        // be paid for on every one of its turns.
+        let wants_browser = may_act && !session.member.as_ref().is_some_and(|m| roles::canonical(&m.role) == roles::SECURITY);
         // The Mac's desktop: everyone's once the person's Accessibility switch
         // is on, but whoever they turned it off for.
         let granted = self.desktop_granted();
-        let desktop = wants_browser
+        let desktop = may_act
             && cfg!(target_os = "macos")
             && squad.as_deref().zip(session.member.as_ref()).is_some_and(|(s, m)| self.journals.get(s).is_some_and(|j| j.desktop_enabled(&m.name, granted)));
         // A squad's mobile app: its QA and mobile members test it on the ticket's own phone.

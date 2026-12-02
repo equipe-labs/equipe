@@ -96,6 +96,8 @@ __KEEP_SESSIONS__
 
 __PROFILES__
 
+__SNAPSHOT_FILE__
+
 // Google's sign-in is this browser's own; the sign-ins file never carries it.
 const own = (domain) => /(^|\.)(google\.[a-z]{2,3}(\.[a-z]{2})?|youtube\.com|googleusercontent\.com)$/.test(String(domain).replace(/^\./, ''));
 
@@ -677,6 +679,8 @@ const startProfile = async (name, profile, STATE) => {
         // the tab it worked in is the one the screen follows.
         const call = backend.callTool.bind(backend);
         backend.callTool = async (name, args, signal) => {
+          // A page snapshot goes to a file, as an action's does (`snapshot-file.js`).
+          args = snapshotToFile(name, args);
           const no = gate(lane, { tool: name, args, targets: targetsOf(id, backend, name, args) });
           if (no) {
             lane.refused = true;

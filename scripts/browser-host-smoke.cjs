@@ -17,7 +17,17 @@ const { spawn } = require('node:child_process');
 const assets = path.join(__dirname, '..', 'crates', 'core', 'assets');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'equipe-host-smoke-'));
 const script = path.join(dir, 'browser-host.cjs');
-fs.writeFileSync(script, fs.readFileSync(path.join(assets, 'browser-host.cjs'), 'utf8').replace('__DRIVING__', fs.readFileSync(path.join(assets, 'driving.js'), 'utf8')).replace('__GATE__', fs.readFileSync(path.join(assets, 'gate.js'), 'utf8')).replace('__KEEP_SESSIONS__', fs.readFileSync(path.join(assets, 'keep-sessions.js'), 'utf8')));
+// The host's parts, written in as `host_script()` in crates/core/src/browser.rs
+// writes them; a placeholder left over fails here rather than at load.
+const parts = { __DRIVING__: 'driving.js', __GATE__: 'gate.js', __KEEP_SESSIONS__: 'keep-sessions.js', __PROFILES__: 'profiles.js', __SNAPSHOT_FILE__: 'snapshot-file.js' };
+let hostText = fs.readFileSync(path.join(assets, 'browser-host.cjs'), 'utf8');
+for (const [mark, file] of Object.entries(parts)) {
+  const part = fs.readFileSync(path.join(assets, file), 'utf8');
+  hostText = hostText.replace(mark, () => part); // a function, so `$&` in a part stays as written
+}
+const leftover = hostText.match(/^__[A-Z_]+__;?$/m);
+if (leftover) throw new Error(`browser-host.cjs has a part this script does not write in: ${leftover[0]}`);
+fs.writeFileSync(script, hostText);
 fs.writeFileSync(path.join(dir, 'state.json'), '{"cookies":[],"origins":[]}');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
