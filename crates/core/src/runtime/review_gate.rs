@@ -7,12 +7,13 @@
 //! [`ROUNDS`] rounds, and a later round only for the reviewers that sent it
 //! back: then it goes on to the PM with what is still open.
 //!
-//! The platform's `qa_check` is watched as members run it: its last answer
+//! The platform's `qa_check` is watched as members run it (and the verdict a
+//! `deploy_site` carries for the version it put up): its last answer
 //! is kept on the ticket, a builder that deployed its work can't hand it in
 //! until it passes, and the PM can't accept work whose last check failed.
 
 use super::*;
-use crate::review_gate::{self, QaSeen, ROUNDS, Reviewer};
+use crate::review_gate::{self, GateSeen, QaSeen, ROUNDS, Reviewer};
 
 impl Runtime {
     /// Whether `squad` has a member reviewing as `reviewer`.
@@ -320,24 +321,24 @@ impl Runtime {
         }
     }
 
-    /// A tool's answer in a member's run: the platform's `qa_check` kept on
-    /// its ticket and its run, a deploy noted (a check before it no longer counts).
-    pub(super) fn platform_tool_seen(&mut self, id: SessionId, tool: &str, outcome: &equipe_protocol::ToolOutcome) {
-        let deploy = review_gate::is_deploy(tool);
-        if !deploy && !review_gate::is_qa_check(tool) {
-            return;
-        }
+    /// What a member's platform call told the gate ([`review_gate::gate_seen`],
+    /// from its whole answer): a `qa_check` kept on its ticket and its run, a
+    /// deploy noted (a check before it no longer counts) — with the checklist
+    /// verdict the deploy carries for its own version, when it has one: kept
+    /// as a `qa_check` would be, so a deploy that passed live needs no second check.
+    pub(super) fn platform_tool_seen(&mut self, id: SessionId, seen: GateSeen) {
         let Some(session) = self.sessions.get_mut(&id) else { return };
         let squad = session.squad.clone();
         let Some(work) = session.work.as_mut() else { return };
-        if deploy {
-            if outcome.ok {
+        let seen = match seen {
+            GateSeen::Deployed(verdict) => {
                 work.deployed = true;
                 work.qa = None;
+                let Some(seen) = verdict else { return };
+                seen
             }
-            return;
-        }
-        let seen = review_gate::read_qa_check(outcome.ok, &outcome.output);
+            GateSeen::Checked(seen) => seen,
+        };
         let ticket = work.ticket;
         work.qa = Some(seen.clone());
         // Kept for the PM's acceptance: the change itself, or the one a review checks.

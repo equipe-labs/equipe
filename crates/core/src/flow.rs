@@ -366,9 +366,22 @@ pub enum Evidence {
 /// The platform tools a member's run shows its work with.
 const PLATFORM: &str = "mcp__equipe-platform__";
 
-/// The [`Evidence`] in a finished tool call, if any: its name, whether it
-/// succeeded, and what it answered.
-pub fn evidence_of(tool: &str, ok: bool, output: &str) -> Option<Evidence> {
+/// The [`Evidence`] in a finished tool call: its name, whether it succeeded,
+/// and what it answered. A live `deploy_site` whose bound checklist verdict
+/// passed on the live build ([`crate::review_gate::read_deploy_qa`]) shows
+/// both that it went live and that the checklist passed — no second
+/// `qa_check` needed to tick the items short of going live.
+pub fn evidences_of(tool: &str, ok: bool, output: &str) -> Vec<Evidence> {
+    let Some(first) = evidence_of(tool, ok, output) else { return Vec::new() };
+    let mut shown = vec![first];
+    if first == Evidence::Live && tool.strip_prefix(PLATFORM) == Some("deploy_site") && crate::review_gate::read_deploy_qa(ok, output) == Some(crate::review_gate::QaSeen::Passed) {
+        shown.push(Evidence::Passed);
+    }
+    shown
+}
+
+/// The one [`Evidence`] a finished tool call shows by its kind, if any.
+fn evidence_of(tool: &str, ok: bool, output: &str) -> Option<Evidence> {
     let name = tool.strip_prefix(PLATFORM)?;
     if !ok {
         return None;
@@ -381,8 +394,8 @@ pub fn evidence_of(tool: &str, ok: bool, output: &str) -> Option<Evidence> {
         return None;
     }
     match name {
-        // Its answer says `ok` for the whole checklist; a failed one says what to fix next.
-        "qa_check" => (compact.contains("\"ok\":true") && !compact.contains("\"ok\":false") && !output.contains("Fix every failed check")).then_some(Evidence::Passed),
+        // The gate's own reading of its checklist: a review finding beside a pass fails nothing.
+        "qa_check" => (crate::review_gate::read_qa_check(ok, output) == crate::review_gate::QaSeen::Passed).then_some(Evidence::Passed),
         // Only an answer with the address it is at: a refusal is no deploy.
         "deploy_site" if compact.contains("\"url\":\"http") => Some(if compact.contains("\"preview\":true") { Evidence::Preview } else { Evidence::Live }),
         "promote_version" => Some(Evidence::Live),
@@ -1136,7 +1149,7 @@ mod tests {
         let preview = r#"{"app":"asap","url":"https://review--asap.example.app","preview":true}"#;
         let live = r#"{"app":"asap","url":"https://asap.example.app","version":"v12"}"#;
         assert_eq!(evidence_of("mcp__equipe-platform__qa_check", true, qa_pass), Some(Evidence::Passed));
-        assert_eq!(evidence_of("mcp__equipe-platform__qa_check", true, &format!("{{\"text\":{}}}", serde_json::to_string(qa_pass).unwrap())), Some(Evidence::Passed), "JSON inside a text");
+        assert_eq!(evidence_of("mcp__equipe-platform__qa_check", true, &format!("{{\"text\":{}}}", serde_json::to_string(qa_pass).unwrap())), None, "a verdict only quoted inside another JSON, as the gate reads it");
         assert_eq!(evidence_of("mcp__equipe-platform__qa_check", true, qa_fail), None, "a failed check shows nothing");
         assert_eq!(evidence_of("mcp__equipe-platform__deploy_site", true, preview), Some(Evidence::Preview));
         assert_eq!(evidence_of("mcp__equipe-platform__deploy_site", true, live), Some(Evidence::Live));
@@ -1159,6 +1172,53 @@ mod tests {
         assert_eq!(flow.progress(), (4, 6));
         // Going live ticks the go-live item, whoever holds it.
         assert_eq!(ticked_by(&flow, "equipe", Evidence::Live), vec![5]);
+    }
+
+    #[test]
+    fn a_qa_check_reads_as_the_gate_reads_it() {
+        let qa = "mcp__equipe-platform__qa_check";
+        // A review finding stands beside a pass: the checklist passed, as the gate says.
+        let with_review = r#"{"ok":true,"checks":[{"key":"loads","ok":true},{"key":"past_dates","ok":false,"review":true,"detail":"2024 in the footer"}]}"#;
+        assert_eq!(crate::review_gate::read_qa_check(true, with_review), crate::review_gate::QaSeen::Passed);
+        assert_eq!(evidences_of(qa, true, with_review), [Evidence::Passed]);
+        let pretty = serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(with_review).unwrap()).unwrap();
+        assert_eq!(evidences_of(qa, true, &pretty), [Evidence::Passed], "pretty-printed");
+        // Anything the gate doesn't read as a pass shows nothing.
+        let failed = r#"{"ok":false,"checks":[{"key":"legal_pages","ok":false,"detail":"no /privacy"}]}"#;
+        assert!(evidences_of(qa, true, failed).is_empty());
+        assert!(evidences_of(qa, true, r#"{"ok":false,"error":"the app has no deployed copy"}"#).is_empty());
+        assert!(evidences_of(qa, true, "qa_check could not reach the app").is_empty());
+        assert!(evidences_of(qa, false, r#"{"ok":true,"checks":[]}"#).is_empty(), "a failed call");
+    }
+
+    #[test]
+    fn a_live_deploy_whose_bound_checklist_passed_shows_both() {
+        let deploy = "mcp__equipe-platform__deploy_site";
+        let live = |qa: &str| format!(r#"{{"url":"https://asap.example.app","version_id":"v12","live_check":{{"ok":true}}{qa}}}"#);
+        let passed = live(r#","qa":{"ok":true,"live":true,"url":"https://asap.example.app","version_id":"v12","checks":[{"key":"loads","ok":true}]}"#);
+        let shown = evidences_of(deploy, true, &passed);
+        assert_eq!(shown, [Evidence::Live, Evidence::Passed]);
+        // Each ticks its own items: going live, and the holder's items short of it.
+        let mut flow = t65();
+        let mut ticks: Vec<usize> = shown.iter().flat_map(|e| ticked_by(&flow, "frontend", *e)).collect();
+        ticks.sort_unstable();
+        assert_eq!(ticks, vec![1, 2, 3, 5, 6]);
+        tick(&mut flow, &ticks, &[], Vec::new(), "frontend").unwrap();
+        assert_eq!(flow.progress(), (5, 6), "all but the designer's");
+        // A verdict read only by its words, not as the answer's own JSON, is no pass.
+        assert_eq!(evidences_of(deploy, true, &format!("{{\"text\":{}}}", serde_json::to_string(&passed).unwrap())), [Evidence::Live]);
+
+        // Never a pass but one checked live on this build.
+        let failed = live(r#","qa":{"ok":false,"live":true,"checks":[{"key":"legal_pages","ok":false,"detail":"no /privacy"}]}"#);
+        assert_eq!(evidences_of(deploy, true, &failed), [Evidence::Live]);
+        assert_eq!(evidences_of(deploy, true, &live(r#","qa":{"ok":true,"live":false}"#)), [Evidence::Live], "a files-only pass");
+        assert_eq!(evidences_of(deploy, true, &live("")), [Evidence::Live], "no verdict: an older platform");
+        let preview = r#"{"url":"https://review--asap.example.app","preview":true,"qa":{"ok":true,"live":true,"checks":[]}}"#;
+        assert_eq!(evidences_of(deploy, true, preview), [Evidence::Preview]);
+        let unserved = r#"{"url":"https://asap.example.app","live_check":{"ok":false},"qa":{"ok":true,"live":true,"checks":[]}}"#;
+        assert!(evidences_of(deploy, true, unserved).is_empty(), "the live address didn't serve it: nothing");
+        assert!(evidences_of(deploy, false, &passed).is_empty());
+        assert_eq!(evidences_of("mcp__equipe-platform__qa_check", true, r#"{"ok":true,"checks":[]}"#), [Evidence::Passed], "qa_check as before");
     }
 
     #[test]

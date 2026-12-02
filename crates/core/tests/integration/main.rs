@@ -16,6 +16,7 @@ mod big_squad;
 mod board_retry;
 mod codex;
 mod decide;
+mod deploy_qa;
 mod design_session;
 mod growth;
 mod heartbeat;

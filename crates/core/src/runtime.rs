@@ -1385,9 +1385,12 @@ type MergeResult = Result<(String, Option<Result<(), String>>), String>;
 
 enum Internal {
     Event(Box<Event>),
-    /// A member's finished tool call showed its work ([`crate::flow::evidence_of`]),
+    /// A member's finished tool call showed its work ([`crate::flow::evidences_of`]),
     /// read from its whole answer before the screens' copy is cut.
     Evidence { session: SessionId, evidence: crate::flow::Evidence },
+    /// What a member's finished platform call tells the review gate
+    /// ([`crate::review_gate::gate_seen`]), read from the same whole answer.
+    GateSeen { session: SessionId, seen: crate::review_gate::GateSeen },
     /// A kept key's removal from the secret store, done off the loop.
     SquadSecretDeleted { squad: String, name: String, gone: Result<(), String> },
     /// A member's desk turn's changes to the squad's folder, saved off the loop.
@@ -2122,6 +2125,7 @@ impl Wake {
             Wake::Internal(Internal::SquadSecretDeleted { .. }) => Borrowed("a key removed"),
             Wake::Internal(Internal::Event(_)) => Borrowed("an engine's event"),
             Wake::Internal(Internal::Evidence { .. }) => Borrowed("a tool call that showed the work"),
+            Wake::Internal(Internal::GateSeen { .. }) => Borrowed("a platform call the review gate reads"),
             Wake::Internal(Internal::EngineStarted { .. }) => Borrowed("an engine's start"),
             Wake::Internal(Internal::TurnSettled { .. }) => Borrowed("a settled turn ended"),
             Wake::Internal(Internal::TurnSpent { .. }) => Borrowed("a turn's spend"),
@@ -2419,11 +2423,7 @@ impl Runtime {
                             // A page a member showed the person: served for their screen, before
                             // the screen reads it; the member hears at once if nobody can see it.
                             let shown = match &event {
-                                Event::ToolResult { session, outcome, tool, .. } => {
-                                    // The platform's checklist and deploys, kept as evidence of done (`review_gate`).
-                                    self.platform_tool_seen(*session, tool, outcome);
-                                    self.member_showed(*session, outcome).map(|note| (*session, note))
-                                }
+                                Event::ToolResult { session, outcome, .. } => self.member_showed(*session, outcome).map(|note| (*session, note)),
                                 _ => None,
                             };
                             self.publish(event);
@@ -2438,6 +2438,8 @@ impl Runtime {
                 }
                 Internal::DeskSaved { session, name, saved } => self.desk_saved(session, &name, saved),
                 Internal::Evidence { session, evidence } => self.evidence_shown(session, evidence),
+                // The platform's checklist and deploys, kept as evidence of done (`review_gate`).
+                Internal::GateSeen { session, seen } => self.platform_tool_seen(session, seen),
                 Internal::EngineStarted { session, pid } => self.engine_started(session, pid),
                 Internal::TurnSettled { session, why } => self.turn_settled(session, &why),
                 Internal::TurnSpent { session, tokens } => self.turn_spent(session, tokens),
@@ -14028,12 +14030,18 @@ fn plan_step(step: equipe_providers::turn::PlanStep) -> equipe_protocol::PlanSte
 }
 
 /// A finished tool call of session `id` that showed its work: told to the
-/// loop with the call's whole answer read, not the screens' cut copy.
+/// loop with the call's whole answer read, not the screens' cut copy — for
+/// its checklist ([`crate::flow::evidences_of`]) and the review gate
+/// ([`crate::review_gate::gate_seen`]) alike, so the two read one answer.
+/// Sent before the call's event, so the loop has it by the time the screens do.
 fn evidence_in(internal: &UnboundedSender<Internal>, id: SessionId, activity: &Activity) {
-    if let Activity::ToolDone(done) = activity
-        && let Some(evidence) = crate::flow::evidence_of(&done.name, done.ok, &done.output)
-    {
-        let _ = internal.send(Internal::Evidence { session: id, evidence });
+    if let Activity::ToolDone(done) = activity {
+        for evidence in crate::flow::evidences_of(&done.name, done.ok, &done.output) {
+            let _ = internal.send(Internal::Evidence { session: id, evidence });
+        }
+        if let Some(seen) = crate::review_gate::gate_seen(&done.name, done.ok, &done.output) {
+            let _ = internal.send(Internal::GateSeen { session: id, seen });
+        }
     }
 }
 
