@@ -23,7 +23,7 @@ use equipe_core::t;
 use serde::{Deserialize, Serialize};
 
 /// Where the relay is, unless `EQUIPE_RELAY` says otherwise.
-pub const DEFAULT_RELAY: &str = "https://relay.equipe.im";
+pub const DEFAULT_RELAY: &str = "https://relay.equipe.app";
 
 /// This machine with the relay: its id and token there, its key pair, and the
 /// devices paired with it. Kept where only the person can read it.

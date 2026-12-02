@@ -26,7 +26,9 @@ use std::ops::Range;
 /// The URL scheme the app registers.
 pub const SCHEME: &str = "equipe";
 
-/// Where the https form lives (the page reads `location.hash`).
+/// Where the https form lives (the page reads `location.hash`). It stays on
+/// equipe.im until the page is served on equipe.app too; [`parse`] already
+/// reads both domains.
 pub const WEB_BASE: &str = "https://equipe.im/o/";
 
 /// What a link points at.
@@ -149,10 +151,11 @@ fn next_start(lower: &str, from: usize) -> Option<(usize, usize)> {
         let skipped = rest.len() - rest.trim_start_matches('/').len();
         rest[skipped..].starts_with("open/").then_some((start, start + "equipe:".len() + skipped + "open/".len()))
     });
-    let web = ["https://equipe.im/o", "http://equipe.im/o", "https://www.equipe.im/o", "equipe.im/o"]
+    let web = ["equipe.im", "equipe.app"]
         .iter()
+        .flat_map(|domain| [format!("https://{domain}/o"), format!("http://{domain}/o"), format!("https://www.{domain}/o"), format!("{domain}/o")])
         .filter_map(|prefix| {
-            lower[from..].match_indices(prefix).find_map(|(i, _)| {
+            lower[from..].match_indices(prefix.as_str()).find_map(|(i, _)| {
                 let start = from + i;
                 // Not the tail of another word (`notequipe.im/o`).
                 if start > 0 && lower.as_bytes()[start - 1].is_ascii_alphanumeric() {
@@ -413,6 +416,16 @@ mod tests {
         assert_eq!(&text[found[0].0.clone()], uri);
         assert_eq!(&text[found[1].0.clone()], "equipe://open/web/status");
         assert_eq!(found[1].1.target, Target::Status);
+    }
+
+    #[test]
+    fn the_https_form_on_either_domain_reads_the_same() {
+        let link = ticket();
+        let web = link.web();
+        for text in [web.replace("equipe.im", "equipe.app"), web.replace("https://equipe.im", "https://www.equipe.app"), web.replace("https://equipe.im", "equipe.app")] {
+            assert_eq!(parse(&text).as_ref(), Some(&link), "{text}");
+        }
+        assert_eq!(parse("notequipe.app/o/#web/ticket/3"), None);
     }
 
     #[test]

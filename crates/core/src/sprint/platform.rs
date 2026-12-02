@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use super::data::{Fut, ProductData};
 use crate::metrics::day_string;
 
-pub const DEFAULT_URL: &str = "https://platform.equipe.im";
+pub const DEFAULT_URL: &str = "https://platform.equipe.app";
 const SOURCE: &str = "equipe platform";
 
 /// A team's connection to the platform. No `Debug`: it holds the key.

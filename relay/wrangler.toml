@@ -2,8 +2,13 @@ name = "equipe-relay"
 main = "src/index.ts"
 compatibility_date = "2026-10-01"
 
-# The relay's address: equipe's own domain (the zone is on this account).
-routes = [{ pattern = "relay.equipe.im", custom_domain = true }]
+# The relay's addresses: equipe's own domains (both zones are on this account).
+# relay.equipe.app is the default for new installs; relay.equipe.im stays for
+# machines and phones paired before the move, so never drop it.
+routes = [
+  { pattern = "relay.equipe.im", custom_domain = true },
+  { pattern = "relay.equipe.app", custom_domain = true },
+]
 # Only there: no workers.dev address.
 workers_dev = false
 

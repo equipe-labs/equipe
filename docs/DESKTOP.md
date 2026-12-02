@@ -63,7 +63,7 @@ Screen design: the squad's `outputs/T-54 desktop screen design/spec.md`.
   (`install::find_cli` — only for the target "this Mac": PATH, then `~/.local/bin`, `/opt/homebrew/bin`,
   `/usr/local/bin`, `~/.cargo/bin` — an app opened from Finder has no shell
   PATH), it shows how to install instead: the install.sh line with a copy
-  button, the Homebrew line, and a link to equipe.im.
+  button, the Homebrew line, and a link to equipe.app.
 
 ## Remote: a daemon over SSH
 

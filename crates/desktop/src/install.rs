@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 /// The one line that installs equipe (README "Install").
 pub const INSTALL_COMMAND: &str = "curl -fsSL https://github.com/equipe-labs/equipe/releases/latest/download/install.sh | sh";
 /// Where the install page is.
-pub const SITE: &str = "https://equipe.im";
+pub const SITE: &str = "https://equipe.app";
 
 /// The `equipe` binary on `path` (a PATH value) or in the usual install
 /// folders under `home`, if any — else the one the app carries.

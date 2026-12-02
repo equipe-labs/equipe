@@ -589,7 +589,7 @@ jobs:
           cat > tap/Formula/equipe.rb <<EOF
           class Equipe < Formula
             desc "Full software squad of AI agents, on your own Claude Code and Codex plans"
-            homepage "https://equipe.im"
+            homepage "https://equipe.app"
             version "${version}"
             license "MIT"
 
@@ -641,7 +641,7 @@ jobs:
             url "${url}/equipe-#{arch}.dmg"
             name "equipe"
             desc "Desktop app for a squad of AI agents on your own Claude Code and Codex plans"
-            homepage "https://equipe.im"
+            homepage "https://equipe.app"
 
             auto_updates true
             depends_on macos: ">= :monterey"

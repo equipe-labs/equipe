@@ -852,7 +852,7 @@ fn phones(shell: &Shell, connected: bool, cx: &mut Context<Shell>) -> Section {
             let relay = list.relay.trim_start_matches("https://").trim_start_matches("http://").to_owned();
             if list.connected { t!("pair.foot_connected", relay = relay) } else { t!("pair.foot", relay = relay) }
         }
-        _ => t!("pair.foot", relay = "relay.equipe.im"),
+        _ => t!("pair.foot", relay = "relay.equipe.app"),
     };
     Section::new(t!("pair.section"), lines).foot(foot)
 }
@@ -1250,7 +1250,7 @@ fn about(shell: &Shell, cx: &mut Context<Shell>) -> Vec<Section> {
         Line::new(label, desc).words(url).control(ui::button(p, id, Kind::Ghost, t!("settings.open")).icon(Icon::External).on_click(move |_, _, cx| cx.open_url(url)))
     };
     let links = vec![
-        link("site", t!("settings.link_site"), "equipe.im", crate::install::SITE),
+        link("site", t!("settings.link_site"), "equipe.app", crate::install::SITE),
         link("github", "GitHub", "github.com/equipe-labs/equipe", "https://github.com/equipe-labs/equipe"),
         link("docs", t!("settings.link_docs"), t!("settings.link_docs_desc"), "https://github.com/equipe-labs/equipe/tree/main/docs"),
         link("licence", t!("settings.link_licence"), t!("settings.link_licence_desc"), "https://github.com/equipe-labs/equipe/blob/main/LICENSE"),

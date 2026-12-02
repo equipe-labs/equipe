@@ -36,7 +36,7 @@ equipe demo reset --new-code        # …and a new code: the old one stops worki
 registration and keys, 0600), `demo.json` (the code's secret, 0600), `pairing-url.txt` and
 `pairing-qr.svg` (the code, for the review forms), `demo.sock` (for `reset`) and `uploads/`
 (what phones attached, emptied by `reset`). The first
-`serve` registers with the relay (`EQUIPE_RELAY`, else `https://relay.equipe.im`).
+`serve` registers with the relay (`EQUIPE_RELAY`, else `https://relay.equipe.app`).
 
 The code survives restarts and upgrades; only `reset --new-code` or deleting `demo.json`
 changes it. After that, the review notes must get the new one.
