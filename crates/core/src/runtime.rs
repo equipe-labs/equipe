@@ -6590,7 +6590,8 @@ runbooks and reports live there, and work across the projects or on running them
         let deny = turn_plan::deny_rules(member_rules, guarded, &add_dirs, &instructions, &other_homes);
         let mut hooks = guarded.then(|| self.config.equipe_binary.as_deref().map(|binary| guard::hooks(binary, &cwd, &kept_read_only))).flatten();
         // A screenshot it already looked at isn't read again: it is in its
-        // context, and each model call pays for it again (`image_repeat`).
+        // context, and each model call pays for it again (`image_repeat`); the
+        // same hook refuses an unchanged text file read again (`read_repeat`).
         if let (Some(hooks), Some(binary), Some(dir)) = (hooks.as_mut(), self.config.equipe_binary.as_deref(), scratch.as_deref()) {
             crate::image_repeat::add_hook(hooks, binary, dir);
         }

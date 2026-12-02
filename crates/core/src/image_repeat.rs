@@ -66,11 +66,11 @@ fn quote(word: &str) -> String {
     }
 }
 
-fn is_image(path: &Path) -> bool {
+pub(crate) fn is_image(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "gif", "webp"].iter().any(|k| e.eq_ignore_ascii_case(k)))
 }
 
-fn sha(bytes: &[u8]) -> String {
+pub(crate) fn sha(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     ring::digest::digest(&ring::digest::SHA256, bytes).as_ref().iter().fold(String::new(), |mut s, b| {
         let _ = write!(s, "{b:02x}");
