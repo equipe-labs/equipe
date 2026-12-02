@@ -4068,7 +4068,7 @@ mod tests {
     }
 
     pub(super) fn ticket(id: TicketId, status: TicketStatus) -> Ticket {
-        Ticket { summary: None,
+        Ticket { extra: false, summary: None,
             id,
             title: format!("ticket {id}"),
             body: String::new(),

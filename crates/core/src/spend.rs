@@ -475,7 +475,7 @@ mod tests {
     }
 
     fn ticket() -> Ticket {
-        Ticket { summary: None,
+        Ticket { extra: false, summary: None,
             id: 7,
             title: "Verify the checkout flow".into(),
             body: String::new(),

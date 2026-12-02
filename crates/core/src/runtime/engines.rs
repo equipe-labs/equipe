@@ -1044,9 +1044,9 @@ impl Runtime {
         // loop: it can take seconds (or hang), and the loop answers screens.
         if !self.engines.claude_looking && self.engines.claude_ready.is_none_or(|(at, _)| at.elapsed() >= READY_FOR) {
             self.engines.claude_looking = true;
-            let (binary, internal) = (self.config.claude_binary.clone(), self.internal.clone());
+            let (launcher, binary, internal) = (self.launcher.clone(), self.config.claude_binary.clone(), self.internal.clone());
             tokio::spawn(async move {
-                let ok = matches!(tokio::time::timeout(SERVER_WAIT, claude_code::auth_status(&binary)).await, Ok(Ok(Some(status))) if status.logged_in);
+                let ok = matches!(tokio::time::timeout(SERVER_WAIT, launcher.claude_auth_status(&binary)).await, Ok(Ok(Some(status))) if status.logged_in);
                 let _ = internal.send(super::Internal::ClaudeReady(ok));
             });
         }
@@ -1860,7 +1860,7 @@ mod tests {
     }
 
     fn ticket(body: &str) -> Ticket {
-        Ticket { summary: None,
+        Ticket { extra: false, summary: None,
             id: 42,
             title: "Rate limit the login".into(),
             body: body.into(),
