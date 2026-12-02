@@ -3191,7 +3191,7 @@ mod tests {
     }
 
     fn hello(sessions: Vec<SessionInfo>) -> Update {
-        Update::Attached(Hello { version: "x".into(), snapshot: Snapshot { squad: "acme".into(), sessions, ..Default::default() } })
+        Update::Attached(Hello { version: "x".into(), snapshot: Snapshot { squad: "acme".into(), sessions, ..Default::default() }, features: Vec::new() })
     }
 
     fn approval(id: u64, session: SessionId) -> Approval {
@@ -3365,7 +3365,7 @@ mod tests {
         pm.asked_model = Some("opus".into());
         let mut snapshot = Snapshot { squad: "acme".into(), sessions: vec![pm], ..Default::default() };
         snapshot.role_models = vec![equipe_core::protocol::RoleModel { role: "qa".into(), engine: Engine::Claude, model: Some("claude-opus-5-5".into()), effort: None }];
-        model.apply(Update::Attached(Hello { version: "x".into(), snapshot }), T0);
+        model.apply(Update::Attached(Hello { version: "x".into(), snapshot, features: Vec::new() }), T0);
         assert_eq!((model.members[0].model.as_deref(), model.members[0].asked.as_deref()), (Some("claude-opus-4-8"), Some("opus")));
         assert_eq!(model.role_models.len(), 1);
         // Set to the newest by its id: once it runs as that, nothing is kept apart.
@@ -3407,7 +3407,7 @@ mod tests {
             browsers_shown: true,
             ..Default::default()
         };
-        model.apply(Update::Attached(Hello { version: "0.37.0+1".into(), snapshot }), T0);
+        model.apply(Update::Attached(Hello { version: "0.37.0+1".into(), snapshot, features: Vec::new() }), T0);
         assert_eq!(model.daemon_version, "0.37.0+1");
         assert_eq!((model.mode, model.member_modes.get(&2), model.member_modes.get(&1)), (Mode::ReadOnly, Some(&Mode::Ask), None));
         assert_eq!(model.efforts.get(&2).map(String::as_str), Some("high"));
@@ -3525,7 +3525,7 @@ mod tests {
         let mut again = Model::new("acme");
         again.selected = Some(2);
         let snapshot = Snapshot { squad: "acme".into(), sessions: vec![session(1, "pm", "pm", SessionState::Ready), session(12, "backend", "backend", SessionState::Ready)], hand_overs: vec![moved(2, 12, (Engine::Claude, Engine::Codex), Some(42))], ..Default::default() };
-        again.apply(Update::Attached(Hello { version: "x".into(), snapshot }), T0);
+        again.apply(Update::Attached(Hello { version: "x".into(), snapshot, features: Vec::new() }), T0);
         assert_eq!(again.team(), [1, 12]);
         assert_eq!(again.moves_into(12).len(), 1);
         assert_eq!(again.selected, Some(12), "the window was on its old session: on the one it carries on in, not the PM");
@@ -3540,7 +3540,7 @@ mod tests {
         // Claude, then Codex, then Claude again.
         let moves = vec![moved(29, 30, (Engine::Claude, Engine::Codex), None), moved(30, 3, (Engine::Codex, Engine::Claude), Some(42))];
         let snapshot = Snapshot { squad: "acme".into(), sessions: vec![session(1, "pm", "pm", SessionState::Ready), backend], hand_overs: moves, ..Default::default() };
-        model.apply(Update::Attached(Hello { version: "x".into(), snapshot }), T0);
+        model.apply(Update::Attached(Hello { version: "x".into(), snapshot, features: Vec::new() }), T0);
         model.select(3);
         // Asked of the daemon once each, oldest first.
         assert_eq!(model.hand_overs_wanted(), [30, 3]);
@@ -3634,7 +3634,7 @@ mod tests {
         let review = |ticket, verdict| CodeReview { ticket, model: "nvidia/mock".into(), verdict, summary: "s".into(), ..Default::default() };
         let mut model = Model::new("acme");
         let snapshot = Snapshot { squad: "acme".into(), reviews: vec![review(3, ReviewVerdict::Risky)], ..Default::default() };
-        model.apply(Update::Attached(Hello { version: "x".into(), snapshot }), T0);
+        model.apply(Update::Attached(Hello { version: "x".into(), snapshot, features: Vec::new() }), T0);
         assert_eq!(model.reviews.get(&3).map(|r| r.verdict), Some(ReviewVerdict::Risky));
         let rev = model.board_rev;
         model.apply(Update::Event(Event::CodeReviewed { squad: "acme".into(), review: review(3, ReviewVerdict::LooksGood) }), T0);
@@ -3730,7 +3730,7 @@ mod tests {
     #[test]
     fn a_ticket_missing_from_the_snapshot_is_found_again_by_its_lookup_and_only_a_real_absence_reads_not_found() {
         let mut model = Model::new("acme");
-        let tickets = |ids: &[u32]| Update::Attached(Hello { version: "x".into(), snapshot: Snapshot { squad: "acme".into(), tickets: ids.iter().map(|i| ticket(*i, "todo", None)).collect(), ..Default::default() } });
+        let tickets = |ids: &[u32]| Update::Attached(Hello { version: "x".into(), snapshot: Snapshot { squad: "acme".into(), tickets: ids.iter().map(|i| ticket(*i, "todo", None)).collect(), ..Default::default() }, features: Vec::new() });
         // The first snapshot lacks T-513, which the board has.
         model.apply(tickets(&[1]), T0);
         assert!(model.tickets.iter().all(|t| t.id != 513) && !model.absent.contains(&513), "not yet asked: not 'gone'");
@@ -3753,7 +3753,7 @@ mod tests {
     #[test]
     fn a_late_answer_shows_the_ticket_though_the_first_look_got_none() {
         let mut model = Model::new("acme");
-        model.apply(Update::Attached(Hello { version: "x".into(), snapshot: Snapshot { squad: "acme".into(), tickets: vec![ticket(1, "todo", None)], ..Default::default() } }), T0);
+        model.apply(Update::Attached(Hello { version: "x".into(), snapshot: Snapshot { squad: "acme".into(), tickets: vec![ticket(1, "todo", None)], ..Default::default() }, features: Vec::new() }), T0);
         // The lookup for T-42 got no answer: nothing said it is gone.
         assert!(!model.absent.contains(&42) && model.tickets.iter().all(|t| t.id != 42));
         // Much later the ticket and its record arrive: the card has its ticket, and nothing reads absent.
@@ -4435,7 +4435,7 @@ mod tests {
         model.apply(Update::Event(Event::PacingChanged { squad: "other".into(), pacing: vec![] }), T0);
         assert_eq!(model.pacing, vec![paced], "another squad's");
         let snapshot = Snapshot { squad: "acme".into(), parallel: Parallel::max(3, 9), ..Default::default() };
-        model.apply(Update::Attached(Hello { version: "x".into(), snapshot }), T0);
+        model.apply(Update::Attached(Hello { version: "x".into(), snapshot, features: Vec::new() }), T0);
         assert_eq!(model.parallel, Parallel::max(3, 9), "the snapshot's on attaching");
     }
 

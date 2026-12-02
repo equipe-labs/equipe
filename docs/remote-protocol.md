@@ -67,7 +67,7 @@ Plaintext is UTF-8 JSON:
 | `rpc` | answer |
 |---|---|
 | `{ "id", "method": "squads" }` (no `squad`) | `result`: `[{ "name", "projects": [<project names>] }]` |
-| `{ "id", "method": "hello", "params": { "version", "squad" } }`, `squad` set too | `result`: `{ "version", "snapshot" }`; from then on the squad's `event`s, with `squad` set. A device may follow several squads; a second `hello` for one replaces the first. Error `-32602` "no such squad"; `-32000` when the daemon couldn't follow it |
+| `{ "id", "method": "hello", "params": { "version", "squad" } }`, `squad` set too | `result`: `{ "version", "snapshot", "features"?, "uploads" }`; `features` names what the daemon can do (`role_instructions`, `deploy_qa_evidence`; absent when none, e.g. an older daemon), filtered by the relay to what a device can use through it, so the daemon-only `journal_rpc` is never listed; `uploads` — see [Attachments](#attachments). From then on the squad's `event`s, with `squad` set. A device may follow several squads; a second `hello` for one replaces the first. Error `-32602` "no such squad"; `-32000` when the daemon couldn't follow it |
 | `{ "id", "method": "read_image", "params": { "squad", "path", "max"? } }`, `squad` set too | `result`: a member's picture — see "A member's pictures" |
 | `{ "id", "method": "list_images", "params": { "squad", "folder", "max"? } }`, `squad` set too | `result`: the pictures in a folder a reply names — see "A member's pictures" |
 | `{ "id", "method": "metrics.summary", "params": { "squad", "project"? } }`, `squad` set too | `result`: the project's numbers this week beside the last — see "The project's numbers" |

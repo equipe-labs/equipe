@@ -1103,7 +1103,7 @@ fn message_vectors() -> Value {
     ask(&mut core, &mut examples, "squads", None, json!({ "jsonrpc": "2.0", "id": 1, "method": "squads" }));
     let out = ask(&mut core, &mut examples, "hello", Some(SQUAD), json!({ "jsonrpc": "2.0", "id": 2, "method": "hello", "params": { "version": "equipe-app/1.0 (ios)", "squad": SQUAD } }));
     let [Action::Open { id, .. }] = &out[..] else { panic!() };
-    let answered = relay_frames(&core.opened(&device_id(), SQUAD, id, Ok(Hello { version: "0.10.1".into(), snapshot: snapshot() })));
+    let answered = relay_frames(&core.opened(&device_id(), SQUAD, id, Ok(Hello { version: "0.10.1".into(), snapshot: snapshot(), features: Vec::new() })));
     examples["hello"]["daemon"]["answers"] = opened(&answered[0]);
     ask(&mut core, &mut examples, "hello: no such squad", Some("nope"), json!({ "jsonrpc": "2.0", "id": 3, "method": "hello", "params": { "version": "equipe-app/1.0 (ios)", "squad": "nope" } }));
     let failed = relay_frames(&core.opened(&device_id(), "home", &json!(9), Err("the daemon couldn't follow home".into())));
