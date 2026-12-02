@@ -22,6 +22,7 @@ mod heartbeat;
 mod image_loading;
 mod kept;
 mod lanes;
+mod launcher;
 mod member_note;
 mod members_without_phone;
 mod next_wake;
