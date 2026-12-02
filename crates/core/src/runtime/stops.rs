@@ -294,7 +294,8 @@ done so far is kept, and they can ask for it again here any time. No tools, no o
     pub(super) fn pause_holding(&self, squad: &str, ticket: TicketId) -> Option<Stop> {
         let pause = self.pause_in_force(squad)?;
         let journal = self.journals.get(squad)?;
-        let request = journal.requests().of_ticket(ticket);
+        // An independent review serves what the change it checks serves (one made before reviews joined their request too).
+        let request = journal.requests().of_ticket(ticket).or_else(|| journal.independent_review(ticket).and_then(|r| journal.requests().of_ticket(r.ticket)));
         // What the person kept going ("stop the other work"): it, and the rest of its request.
         if pause.keep.contains(&ticket) || request.is_some_and(|r| pause.keep.iter().any(|k| journal.requests().of_ticket(*k) == Some(r))) {
             return None;

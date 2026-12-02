@@ -38,7 +38,7 @@ fn write_script(path: &Path, script: &str) {
 
 /// A stand-in `claude` that writes down every turn's arguments (the prompt
 /// first, as `-p`), one file a call; a prompt saying LONG keeps its turn
-/// going a long while, one saying SLOW a few seconds, and a ticket's run
+/// going a long while, one saying SLOW a few seconds, one saying PAGE changes a page of the product, and a ticket's run
 /// leaves a change in its worktree.
 fn recording_claude() -> (PathBuf, PathBuf) {
     let calls = scratch("calls");
@@ -48,7 +48,7 @@ fn recording_claude() -> (PathBuf, PathBuf) {
 if [ \"$2\" = --input-format ] && IFS= read -r line; then set -- -p \"$(printf '%s' \"$line\" | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"message\"][\"content\"], end=\"\")')\" \"$@\"; fi\n\
 n=0\nwhile ! mkdir '{dir}/.n-'$n 2>/dev/null; do n=$((n+1)); done\n\
 for a in \"$@\"; do printf '%s\\n<<arg>>\\n' \"$a\"; done > '{dir}/.call-'$$\nmv '{dir}/.call-'$$ '{dir}/call-'$(printf %03d $n)-$$\n\
-case \"$*\" in *LONG*) exec sleep 30;; *SLOW*) sleep 3; echo made > HERO.md;; *\"You're on T-\"*) echo made > HERO.md;; esac\n\
+case \"$*\" in *LONG*) exec sleep 30;; *SLOW*) sleep 3; echo made > HERO.md;; *PAGE*) echo '<h1>Hero</h1>' > index.html;; *\"You're on T-\"*) echo made > HERO.md;; esac\n\
 cat <<EOF\n{{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-test\",\"session_id\":\"sess-1\"}}\n\
 {{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\",\"usage\":{{\"input_tokens\":3,\"output_tokens\":1}}}}\nEOF\n",
         dir = calls.display()
@@ -724,5 +724,52 @@ async fn a_requests_ticket_isnt_chained_behind_other_work_and_a_member_unblocks_
     assert!(t5.depends_on.is_empty(), "{t5:?}");
     let refused = tool(&handle, "designer", "unblock", json!({ "id": 5, "on": [1], "why": "again" })).await;
     assert!(refused.is_error, "{refused:?}");
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_qa_review_of_work_asked_after_a_pause_starts_while_the_pause_holds_the_rest() {
+    // Team Aman (2026-12-02): a PM's "no other work" pause from three days before was still in force. What the person
+    // asked for since went on and was handed in, but each QA run ("Test run: …") was made without the request it
+    // checks, so the pause held it unstarted for 9 hours and none of the three changes landed.
+    // SAFETY: as above.
+    unsafe { std::env::set_var("EQUIPE_REQUEST_SETTLE", "0") };
+    let repo = repo();
+    let home = scratch("home");
+    squads::create(&home, "acme", &repo).unwrap();
+    let (claude, _calls) = recording_claude();
+    let (handle, mut events) = runtime::start(config(&claude, &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+    add(&handle, &mut events, 3, member(&repo, "qa")).await;
+    handle.send(Command::SetSelfLand { squad: "acme".into(), on: false });
+
+    handle.send(Command::Submit { session: 1, text: "Please pause all work right now and don't start anything new.\n(LONG)".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::UserMessage { session: 1, .. })).await;
+    let paused = tool(&handle, "pm", "stop_work", json!({ "words": "stop the book buttons", "terms": ["book"] })).await;
+    assert!(!paused.is_error, "{paused:?}");
+    assert!(handle.snapshot("acme").await.stops.iter().any(|s| s.all));
+    handle.send(Command::Interrupt { session: 1 });
+    until(&mut events, |e| matches!(e, Event::TurnEnded { session: 1, .. })).await;
+
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    // Asked after the pause (a second on: the pause and the request are timed in seconds): its ticket starts, and so does the QA run of its hand-in.
+    handle.send(Command::Submit { session: 1, text: "The FAQ has a spelling mistake in its second answer; correct it when you can.\n(LONG)".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::UserMessage { session: 1, .. })).await;
+    let made = tool(&handle, "pm", "create_ticket", json!({ "title": "Fix the FAQ typo", "body": "PAGE", "owner": "frontend", "request": 2 })).await;
+    assert!(!made.is_error, "{made:?}");
+    until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
+    let handed = tool(&handle, "frontend", "submit_for_review", json!({ "summary": "Typo fixed.", "changes_screens": false })).await;
+    assert!(!handed.is_error, "{handed:?}");
+    let seen = until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.title.starts_with("Test run: Fix the FAQ typo"))).await;
+    let review = seen
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::TicketChanged { ticket, .. } if ticket.title.starts_with("Test run: Fix the FAQ typo") => Some(ticket.id),
+            _ => None,
+        })
+        .expect("a QA review ticket");
+    until(&mut events, |e| matches!(e, Event::WorkStarted { ticket, .. } if *ticket == review)).await;
     handle.shutdown().await;
 }

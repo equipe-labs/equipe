@@ -197,6 +197,12 @@ impl Runtime {
                 });
             }
             let _ = journal.start_independent_review(id, builder.id, reviewer.code(), round);
+            // It checks work for the person's request, so it goes with that request as equipe's own check: a pause of
+            // the other work never holds it while the work it checks goes on (team Aman, 2026-12-02: three QA runs sat
+            // unstarted for 9 hours behind a pause from 3 days before, and their changes never landed).
+            if let Some(request) = journal.requests().of_ticket(builder.id) {
+                let _ = journal.requests().link(request, id, Some(builder.id), equipe_protocol::requests::Link::Check, now_secs());
+            }
             let _ = journal.ticket_event(id, "equipe", "created", &format!("{} of T-{}, round {round}", reviewer.what(), builder.id));
             let _ = journal.ticket_event(builder.id, "equipe", "review asked", &format!("{} on T-{id}, round {round}", reviewer.what()));
             let made_ticket = journal.ticket(id).ok().flatten().unwrap_or(Ticket { id, ..review });
