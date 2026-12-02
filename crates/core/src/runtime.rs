@@ -107,6 +107,7 @@ mod follow_ups;
 mod requests;
 mod flow;
 mod stops;
+mod extras;
 mod settled;
 mod person_gate;
 mod usage_digest;
@@ -838,6 +839,7 @@ pub fn start_with_clock(config: Config, clock: std::sync::Arc<dyn crate::clock::
         asked_site: HashMap::new(),
         verify_back: HashMap::new(),
         finished_in_hands: HashSet::new(),
+        extras_waiting: HashSet::new(),
         host_pages: HashMap::new(),
         looked_first: HashMap::new(),
         recent_asks: crate::logins::RecentAsks::default(),
@@ -1971,6 +1973,9 @@ struct Runtime {
     verify_back: HashMap<String, (String, std::time::Instant)>,
     /// Lanes whose sign-in was seen finished while in the person's hands.
     finished_in_hands: HashSet<String>,
+    /// Squads whose extra work waits while credits run low, as their PM was
+    /// last told (`extras`).
+    extras_waiting: HashSet<String>,
     /// Each lane's pages as the host last told them, with what was read off
     /// them, and its member's tab: for a hand-back whose page is loaded already.
     host_pages: HashMap<String, (Vec<browser::HostPage>, Option<u64>)>,
@@ -7408,6 +7413,8 @@ runbooks and reports live there, and work across the projects or on running them
         self.hold_for_pause(squad, &mut tickets);
         // Work nobody asked for waits for the person's yes (`scope_gate`).
         self.hold_unrequested(squad, &mut tickets);
+        // Extra work waits while credits run low, unless the person said to keep everything going (`extras`).
+        self.hold_extras_when_low(squad, &mut tickets);
         let single_project = self.projects(squad).len() == 1;
         // Members equipe once brought in for a rush finish what they hold and take nothing new.
         let helpers = self.journals.get(squad).map(Journal::helpers).unwrap_or_default();
@@ -11260,7 +11267,9 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 let owner = board::arg_str(&args, "owner").map(str::to_owned).or_else(|| just_do.then(|| member.clone()));
                 // A designer's ticket from the ticket it is on keeps where it came from (`follow_ups`).
                 let filing = if idea { None } else { self.follow_up_filing(&squad, id, &args)? };
-                let mut ticket = Ticket { summary: None,
+                // Work the product can go live without, as the PM marks it (`Ticket::extra`).
+                let extra = is_pm && args.get("extra").and_then(Value::as_bool).unwrap_or(false);
+                let mut ticket = Ticket { extra, summary: None,
                     id: 0,
                     title: title.to_owned(),
                     body: body.to_owned(),
@@ -11452,6 +11461,14 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 if let Some(hold) = args.get("wait_for_person").and_then(Value::as_bool) {
                     let said = self.hold_for_person(&squad, &member, ticket_id, hold)?;
                     let other = args.as_object().is_some_and(|o| o.keys().any(|k| k != "id" && k != "wait_for_person"));
+                    if !other {
+                        return Ok(said);
+                    }
+                }
+                // Needed or extra (`Ticket::extra`), at any status still open.
+                if let Some(extra) = args.get("extra").and_then(Value::as_bool) {
+                    let said = self.mark_extra(&squad, &member, ticket_id, extra)?;
+                    let other = args.as_object().is_some_and(|o| o.keys().any(|k| k != "id" && k != "extra"));
                     if !other {
                         return Ok(said);
                     }
@@ -12505,6 +12522,28 @@ works — no private preview first and no yes needed. Hold only a change to a pr
             format!("T-{ticket} waits for the person's yes: it stays on its branch and preview until you accept it with their words in `confirmed`.")
         } else {
             format!("T-{ticket} is no longer held: it lands as any work does.")
+        })
+    }
+
+    /// Mark an open ticket as extra — work the product can go live without — or
+    /// as needed (`Ticket::extra`). While credits run low, extra work waits.
+    pub(super) fn mark_extra(&mut self, squad: &str, by: &str, ticket: TicketId, extra: bool) -> Result<String, String> {
+        let journal = self.journal(squad).ok_or("The board can't be opened.")?;
+        let mut found = journal.ticket(ticket).ok().flatten().ok_or_else(|| format!("There is no T-{ticket}."))?;
+        if found.status.is_closed() {
+            return Err(format!("T-{ticket} is closed already."));
+        }
+        if found.extra == extra {
+            return Ok(format!("T-{ticket} is {} already.", if extra { "extra" } else { "needed" }));
+        }
+        found.extra = extra;
+        journal.save_ticket(&found).map_err(|e| e.to_string())?;
+        let _ = journal.ticket_event(ticket, by, if extra { "marked extra" } else { "marked needed" }, "");
+        self.publish(Event::TicketChanged { squad: squad.to_owned(), ticket: found });
+        Ok(if extra {
+            format!("T-{ticket} is extra: while credits run low it waits, and what is needed goes first.")
+        } else {
+            format!("T-{ticket} is needed: it goes ahead even while credits run low.")
         })
     }
 

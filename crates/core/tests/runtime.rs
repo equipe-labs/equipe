@@ -1456,7 +1456,7 @@ async fn work_not_on_main_says_why_can_be_kept_on_its_branch_and_settles_when_no
         let journal = Journal::for_squad(&home, "acme").unwrap();
         for id in [1, 2, 3] {
             let made = journal
-                .create_ticket(&Ticket { summary: None,
+                .create_ticket(&Ticket { extra: false, summary: None,
                     id: 0,
                     title: format!("Piece {id}"),
                     body: "-".into(),
@@ -1547,7 +1547,7 @@ async fn dependencies_that_conflict_hold_the_ticket_and_say_why() {
         let journal = Journal::for_squad(&home, "acme").unwrap();
         for id in [1, 2] {
             let made = journal
-                .create_ticket(&Ticket { summary: None,
+                .create_ticket(&Ticket { extra: false, summary: None,
                     id: 0,
                     title: format!("Piece {id}"),
                     body: "-".into(),
@@ -6817,7 +6817,7 @@ async fn a_design_qa_whose_precheck_a_restart_cut_short_waits_for_it_and_never_s
     {
         // As a restart leaves it: T-1 waits on design QA T-2, whose precheck the journal says runs.
         let journal = Journal::for_squad(&home, "acme").unwrap();
-        let ticket = |title: &str, status, kind, owner: &str| Ticket { summary: None,
+        let ticket = |title: &str, status, kind, owner: &str| Ticket { extra: false, summary: None,
             id: 0,
             title: title.into(),
             body: "-".into(),
@@ -6875,7 +6875,7 @@ async fn a_design_qa_whose_precheck_a_restart_cut_short_waits_for_it_and_never_s
 /// design QA ticket T-2 made under risk-based routing for `risk`.
 fn held_by_an_open_design_qa(home: &Path, site: &Path, risk: &str) {
     let journal = Journal::for_squad(home, "acme").unwrap();
-    let ticket = |title: &str, status, kind, owner: &str| Ticket { summary: None,
+    let ticket = |title: &str, status, kind, owner: &str| Ticket { extra: false, summary: None,
         id: 0,
         title: title.into(),
         body: "-".into(),
@@ -7037,7 +7037,7 @@ async fn a_project_taken_off_the_squad_leaves_its_list_and_its_folder_stays() {
 fn ticket_in(home: &Path, squad: &str, project: &Path, worktree: &Path) {
     let journal = Journal::for_squad(home, squad).unwrap();
     let id = journal
-        .create_ticket(&Ticket { summary: None,
+        .create_ticket(&Ticket { extra: false, summary: None,
             id: 0,
             title: "Piece".into(),
             body: "-".into(),
@@ -8077,6 +8077,27 @@ async fn a_conversation_whose_first_turn_failed_is_named_after_the_persons_first
 
 
 #[tokio::test]
+async fn the_pm_marks_extra_work_and_can_mark_it_needed_again_while_it_runs() {
+    let repo = repo();
+    let claude = fake_claude(true, &answering("ok"));
+    let (handle, mut events) = runtime::start(config(&claude, &squad_home(&[&repo]), false));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    handle.send(Command::Submit { session: 1, text: "Let's build the website for the launch next week".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::TurnEnded { session: 1, .. })).await;
+    let made = tool(&handle, "pm", "create_ticket", serde_json::json!({ "title": "Add a confetti burst on sign-up", "body": "-", "owner": "frontend", "extra": true })).await;
+    assert!(!made.is_error, "{made:?}");
+    let needed = tool(&handle, "pm", "create_ticket", serde_json::json!({ "title": "Sign-up works on phones", "body": "-", "owner": "frontend" })).await;
+    assert!(!needed.is_error, "{needed:?}");
+    let board = handle.snapshot("acme").await.tickets;
+    let extra_of = |id| board.iter().find(|t| t.id == id).map(|t| t.extra);
+    assert_eq!((extra_of(1), extra_of(2)), (Some(true), Some(false)), "extra only when the PM says");
+    let marked = tool(&handle, "pm", "update_ticket", serde_json::json!({ "id": 1, "extra": false })).await;
+    assert!(!marked.is_error && marked.text.contains("needed"), "{marked:?}");
+    assert!(!handle.snapshot("acme").await.tickets.into_iter().find(|t| t.id == 1).unwrap().extra);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_title_is_a_short_outcome_in_the_squads_language_and_a_rename_keeps_the_old_one() {
     let repo = repo();
     let claude = fake_claude(true, &answering("ok"));
@@ -8165,7 +8186,7 @@ async fn the_pm_retitles_open_tickets_that_break_the_rule_and_equipe_applies_onl
 
 /// A ticket as the board had it before the title rule: written straight into the journal.
 fn old_ticket(title: &str) -> Ticket {
-    Ticket { summary: None,
+    Ticket { extra: false, summary: None,
         id: 0,
         title: title.into(),
         body: "-".into(),

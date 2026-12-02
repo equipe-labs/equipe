@@ -490,7 +490,7 @@ the project's checks on that merge where it declares them, the design precheck w
 run the tests, and hand it in. Then, if the change is still wanted, fix it on a new branch.",
             say!(self, "ticket.revert_body", id = ticket, name = member)
         );
-        let revert = Ticket { summary: None,
+        let revert = Ticket { extra: false, summary: None,
             id: 0,
             title: title.clone(),
             body,
