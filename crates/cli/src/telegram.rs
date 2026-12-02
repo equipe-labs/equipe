@@ -1038,7 +1038,7 @@ mod tests {
     }
 
     fn ticket(id: TicketId, status: TicketStatus) -> Ticket {
-        Ticket {
+        Ticket { extra: false, summary: None,
             id,
             title: "Sign-in page".into(),
             body: String::new(),
@@ -1060,6 +1060,8 @@ mod tests {
             asks: vec![],
             label: None, remaining: Vec::new(), images: Vec::new(),
             updated_at: None,
+            started_at: None,
+            app: None,
             priority: Default::default(), rank: 0,
         }
     }

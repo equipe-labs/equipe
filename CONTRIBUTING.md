@@ -88,3 +88,21 @@ These protect the people who run equipe. Pull requests that weaken them won't be
 - A maintainer will review. We may ask for changes; that's normal.
 
 By contributing, you agree that your contribution is licensed under the project's MIT licence.
+
+## If you have write access
+
+Maintainers on the `dev` team follow the same rules, plus these:
+
+- **One worktree per task** (`git worktree add ../equipe-<topic> -b <topic> origin/main`). Others, people and agents,
+  work in the same repository at once. Point `CARGO_TARGET_DIR` at one shared folder so worktrees don't each fill the
+  disk with a `target/`.
+- **Pull requests by default.** Small, obvious fixes may go straight to `main`, but only after the CI commands above
+  pass locally.
+- **Never rewrite shared history**: no rebasing or force-pushing `main` or someone else's branch. Catch up with
+  `git merge origin/main`.
+- **Don't use a bare `git stash`**; the stash is shared by every worktree. Commit work in progress instead.
+- **Run tests at low priority** (`nice -n 10`) and never several full test runs at once on one machine.
+- **Releases** follow [docs/RELEASING.md](docs/RELEASING.md). A pull request that changes what people see carries a
+  `## For users` section; it becomes the release notes.
+- **This repository is public.** Never commit customer data, internal addresses, keys, metrics or plans that aren't
+  public yet.

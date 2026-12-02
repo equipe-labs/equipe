@@ -333,6 +333,8 @@ fn blocks(facts: &Facts, rows: &Rows, tiles: &Tiles, now: u64) -> Vec<Block> {
     for ((why, engine), g) in groups {
         let (severity, handling, goto, at) = match why {
             PauseWhy::EngineLimit => (Severity::Amber, Handling::Fixed, None, g.resumes.iter().max().copied()),
+            // The week's improvements amount: as the person set it, nothing wrong; it goes on when the week starts over.
+            PauseWhy::Allowance => (Severity::Info, Handling::Fixed, None, g.resumes.iter().min().copied()),
             PauseWhy::Retrying => (Severity::Amber, Handling::Resolving, None, g.resumes.iter().min().copied()),
             PauseWhy::SquadPaused => (Severity::Red, Handling::Resolving, None, None),
             PauseWhy::SignIn => (Severity::Amber, Handling::You { action: Action::Open }, Some(Goto::Logins), None),
@@ -519,7 +521,7 @@ mod tests {
     const NOW: u64 = 1_794_000_000;
 
     fn ticket(id: TicketId, status: TicketStatus) -> Ticket {
-        Ticket {
+        Ticket { extra: false, summary: None,
             id,
             title: format!("Ticket {id}"),
             body: String::new(),
@@ -542,6 +544,8 @@ mod tests {
             priority: Priority::Normal,
             rank: 0,
             updated_at: Some(NOW - 10 * MINUTE),
+            started_at: None,
+            app: None,
             design_qa: None, landing: false,
             plan: None,
             model: None,

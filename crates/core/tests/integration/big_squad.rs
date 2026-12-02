@@ -6,7 +6,7 @@
 //! Not run by default (it seeds a large journal and takes a minute):
 //!
 //! ```sh
-//! cargo test -p equipe-core --release --test big_squad -- --ignored --nocapture
+//! cargo test -p equipe-core --release --test integration -- big_squad:: --ignored --nocapture
 //! ```
 //!
 //! Each line it prints is one measurement: what was asked, how long it took

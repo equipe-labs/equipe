@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Willow Yoga Studio</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main>
+    <h1>Willow Yoga Studio</h1>
+    <p class="lead">Small classes in a quiet home studio in Portland.</p>
+    <h2>This week</h2>
+    <ul id="classes"></ul>
+    <h2>Book a spot</h2>
+    <form id="book">
+      <label>Your name <input name="name" required></label>
+      <label>Email <input name="email" type="email" required></label>
+      <label>Class <select name="classId" id="class-pick"></select></label>
+      <button type="submit">Book</button>
+    </form>
+    <p id="message" role="status"></p>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>

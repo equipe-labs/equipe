@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn only_an_unstarted_follow_up_takes_more_findings() {
-        let mut t = Ticket {
+        let mut t = Ticket { extra: false, summary: None,
             id: 9,
             title: "Polish".into(),
             body: String::new(),
@@ -324,6 +324,8 @@ mod tests {
             remaining: Vec::new(),
             images: Vec::new(),
             updated_at: None,
+            started_at: None,
+            app: None,
             priority: Default::default(),
             rank: 0,
             kind: crate::protocol::TicketKind::Code,

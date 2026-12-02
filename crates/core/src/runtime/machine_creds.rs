@@ -7,6 +7,9 @@ use crate::machine_creds as mc;
 
 use super::*;
 
+/// The briefing block that names the machine's own credentials.
+pub(super) const MACHINE_PART: &str = "machine";
+
 impl Runtime {
     /// What this machine has, by name and shape. On the person's own setup
     /// (no `person_home` given) the daemon's environment is read and the tools
@@ -22,6 +25,19 @@ impl Runtime {
     /// The line a member's briefing carries about them, if any.
     pub(super) fn machine_briefing(&mut self) -> Option<String> {
         mc::briefing(&self.machine_inventory())
+    }
+
+    /// That line as a block in front of member `id`'s message ([`turn_context`]): for a member with the
+    /// board's tools, not a light design QA session. Its body is `None` while there is nothing to tell —
+    /// or nothing known yet, the tools still being asked — and then nothing is said: it isn't "gone".
+    pub(super) fn machine_part(&mut self, id: SessionId) -> Option<turn_context::Part> {
+        let session = self.sessions.get(&id)?;
+        let lite = session.work.as_ref().is_some_and(|w| w.lite);
+        let board_tools = session.member.is_some() && has_tools(session) && self.config.equipe_binary.is_some();
+        if !board_tools || lite {
+            return None;
+        }
+        Some(turn_context::Part::told(MACHINE_PART, self.machine_briefing()))
     }
 
     /// `cli_sign_in` held back while a credential for that tool already works here.

@@ -634,6 +634,8 @@ fn nothing_accepts_or_merges_but_the_persons_commands() {
             // conflict (`off_main: failed`), tried again a few times — never a new one.
             "runtime.rs: self.merge(&squad, ticket, push);",
             "runtime.rs: None => self.close_ticket(squad, found, TicketStatus::Done),",
+            // Only read: the finished tickets whose spend estimates a new one's (`scope_gate`).
+            "runtime.rs: let done: Vec<TicketId> = tickets.iter().filter(|t| t.status == TicketStatus::Done).map(|t| t.id).rev().take(40).collect();",
             "tickets.rs: board::Move::Accept => self.accept(squad, id, crate::telemetry::Accepter::Person).await,",
             "tickets.rs: board::Move::SendBack => self.reopen(squad, id, String::new()).await,",
             // The person's own words (`Say`), as their card's buttons would: run by `runtime/words.rs` only.
@@ -670,6 +672,29 @@ async fn landing_squad() -> (Handle, UnboundedReceiver<Event>, PathBuf) {
     add(&handle, &mut events, 2, member(&repo, "frontend")).await;
     add(&handle, &mut events, 3, member(&repo, "designer")).await;
     (handle, events, repo)
+}
+
+#[tokio::test]
+async fn work_handed_in_with_something_left_never_lands_by_itself_until_it_is_handed_in_whole() {
+    let (handle, mut events, repo) = landing_squad().await;
+    tool(&handle, "pm", "create_ticket", json!({ "title": "Hero", "body": "-", "owner": "frontend" })).await;
+    until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
+    let handed = tool(&handle, "frontend", "submit_for_review", json!({ "summary": "Hero built.", "changes_screens": false, "left": "The sign-up button doesn't save yet." })).await;
+    assert!(!handed.is_error, "{handed:?}");
+    until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::Review)).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(status(&handle, 1).await, TicketStatus::Review, "held for the PM: its main action doesn't work yet");
+    assert!(Process::new("git").arg("-C").arg(&repo).args(["show", "main:HERO.md"]).output().map(|o| !o.status.success()).unwrap_or(true), "not on main");
+    // Sent back for the function, then handed in whole: it lands by its member as any work.
+    let back = tool(&handle, "pm", "comment", json!({ "id": 1, "text": "Make the sign-up button save first.", "review": "changes" })).await;
+    assert!(!back.is_error, "{back:?}");
+    until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::InProgress)).await;
+    run_idle(&handle, 1).await;
+    let whole = tool_on(&handle, "frontend", 1, "submit_for_review", json!({ "summary": "Sign-up saves.", "changes_screens": false })).await;
+    assert!(!whole.is_error, "{whole:?}");
+    until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.merged == Some(true))).await;
+    assert_eq!(status(&handle, 1).await, TicketStatus::Done);
+    handle.shutdown().await;
 }
 
 #[tokio::test]
@@ -1062,5 +1087,49 @@ async fn a_second_pass_saying_something_is_missing_goes_to_the_pm_not_to_another
     let again = tool(&handle, "pm", "update_ticket", json!({ "id": 1, "blocked_on": { "role": "backend", "what": "Admin status endpoint, read-only" } })).await;
     assert!(again.text.contains("Found T-2"), "{again:?}");
     assert_eq!(handle.snapshot("acme").await.tickets.len(), 2);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_first_version_goes_out_public_and_only_a_live_products_change_waits_for_a_yes() {
+    // The owner, 2026-11-28: a new product's first version deploys public at once — no private preview first, no yes.
+    let repo = repo();
+    let home = scratch("home");
+    squads::create(&home, "acme", &repo).unwrap();
+    let (handle, mut events) = runtime::start(config(&claude(), &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    let made = tool(&handle, "pm", "create_ticket", json!({ "title": "First version of the shop", "body": "Build it.", "owner": "frontend", "wait_for_person": true })).await;
+    assert!(!made.is_error, "{made:?}");
+    let first = equipe_core::journal::Journal::for_squad(&home, "acme").unwrap().ticket(1).unwrap().unwrap();
+    assert!(!equipe_core::flow::held_for_person(&first.body), "a first version isn't held: {}", first.body);
+    let refused = tool(&handle, "pm", "update_ticket", json!({ "id": 1, "wait_for_person": true })).await;
+    assert!(refused.is_error && refused.text.contains("never been live"), "{refused:?}");
+
+    // Once the product went live, a change the PM promised to show first waits for the person's yes.
+    let deploy: equipe_core::protocol::deploys::Deploy = serde_json::from_value(json!({ "id": 1, "project": "repo", "path": repo, "to": "abc1234", "at": 1 })).unwrap();
+    equipe_core::journal::Journal::for_squad(&home, "acme").unwrap().set_deploys(&[deploy]).unwrap();
+    let held = tool(&handle, "pm", "create_ticket", json!({ "title": "New hero for the shop", "body": "Look A.", "owner": "frontend", "wait_for_person": true })).await;
+    assert!(!held.is_error, "{held:?}");
+    let second = equipe_core::journal::Journal::for_squad(&home, "acme").unwrap().ticket(2).unwrap().unwrap();
+    assert!(equipe_core::flow::held_for_person(&second.body), "{}", second.body);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn done_work_that_changed_no_code_has_nothing_to_merge_and_raises_no_error() {
+    // Team Aman's T-66, 2026-11-28: "Put asap live on its free address" changed no code; merging it failed with
+    // "T-66 has no branch to merge" and the PM's turn ended in the catch-up fallback.
+    let repo = repo();
+    let home = scratch("home");
+    squads::create(&home, "acme", &repo).unwrap();
+    let journal = equipe_core::journal::Journal::for_squad(&home, "acme").unwrap();
+    let t = equipe_core::protocol::Ticket { project: Some(repo.clone()), ..serde_json::from_value(json!({ "id": 0, "title": "Put the shop live on its free address", "body": "-", "status": "done", "owner": null, "assignee": null, "project": null, "depends_on": [], "branch": null, "created_by": "pm", "note": null })).unwrap() };
+    let id = journal.create_ticket(&t).unwrap();
+    drop(journal);
+    let (handle, mut events) = runtime::start(config(&claude(), &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    handle.send(Command::Merge { squad: "acme".into(), ticket: id, push: false });
+    let seen = until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == id && ticket.merged == Some(true)) || matches!(e, Event::Error { .. })).await;
+    assert!(!seen.iter().any(|e| matches!(e, Event::Error { .. })), "{seen:#?}");
     handle.shutdown().await;
 }

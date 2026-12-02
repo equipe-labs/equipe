@@ -194,6 +194,11 @@ pub struct Request {
     /// longer, then not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_at: Option<u64>,
+    /// The plan's name as the PM last gave it, in the person's language:
+    /// renamed with the plan when it is revised, so a card never keeps the
+    /// old plan's words. `None`: none given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_title: Option<String>,
 }
 
 /// What a request's news is about, the most telling first: one line says it
@@ -265,6 +270,16 @@ pub struct Stop {
     /// New tickets of it turned away since.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub refused: u32,
+    /// A pause of all the team's work ("pause everything", "wait for my
+    /// go-ahead"): no ticket starts and nothing lands or goes live — equipe's
+    /// own checks and routines too — until the person says go, but work for
+    /// what they ask after it began.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all: bool,
+    /// A pause of all work but this ("stop the other work"): these tickets,
+    /// and the rest of the person's requests they serve, go on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep: Vec<TicketId>,
 }
 
 fn is_zero(n: &u32) -> bool {

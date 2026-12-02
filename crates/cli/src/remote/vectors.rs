@@ -851,7 +851,7 @@ fn plan(engine: Engine, five_hour: u8, week: u8) -> EnginePlan {
 }
 
 fn ticket(status: TicketStatus) -> Ticket {
-    Ticket {
+    Ticket { extra: false, summary: None,
         id: 38,
         title: "로그인 API".into(),
         body: "이메일 로그인, 토큰 발급.".into(),
@@ -873,6 +873,8 @@ fn ticket(status: TicketStatus) -> Ticket {
         asks: vec![],
         label: None, remaining: Vec::new(), images: Vec::new(),
         updated_at: None,
+        started_at: None,
+        app: None,
         priority: Default::default(), rank: 0,
     }
 }
@@ -906,6 +908,7 @@ fn snapshot() -> Snapshot {
         requests: Vec::new(),
         stops: Vec::new(),
         decided: Vec::new(),
+        returns: Vec::new(),
         sessions: vec![
             SessionInfo {
                 session: 1001,

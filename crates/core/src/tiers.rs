@@ -26,6 +26,7 @@
 //! | Design QA (squad policy `economy`, the default; `crate::design_qa::tier_for`) | standard; deep for a redesign, round 2+, or a precheck that needs judgment | Sonnet · medium (Opus · high) | Sol · low (Sol · high) |
 //! | QA, security review | standard for a narrow checklist or small diff (QA); else strong; deep with a risk tag | Sonnet · medium / Opus · medium | Sol · low / Sol · medium |
 //! | Design work | strong (the starter brand included, `crate::design_tier`, never lowered); standard for a small one | Opus · medium | Sol · medium |
+//! | A logo round (`crate::design_tier::logo_work`: the platform's `logo_round` does the work) | standard; a tier up after the person turns down two rounds | Sonnet · medium | Sol · low |
 //! | Code: a feature, an unclear spec, or several areas | strong | Opus · medium | Sol · medium |
 //! | Code: routine — one area, small diff, clear acceptance criteria | standard | Sonnet · medium | Sol · low |
 //! | Tests added, chores (deps, config), copy, i18n, docs, changelog | standard | Sonnet · medium | Sol · low |
@@ -37,23 +38,31 @@
 //! A hosted squad (on equipe credits, [`Work::hosted`]) differs in a few
 //! cells ([`hosted`]): a faithful copy (an imported site) and server-side
 //! work that is not a foundation run standard, deployed or not; a few words
-//! or a link run light. Screens a person sees keep the table's tiers. Its role defaults are
+//! or a link run light; QA without a risk tag runs standard. Screens a person sees keep the table's tiers. Its role defaults are
 //! equipe's, not the person's, so they are no floor.
 //!
 //! The squad's choice [`ModelChoice::Best`] puts every lane on strong at
 //! least — the person's "most careful" setting.
 //!
-//! Max is reached only by escalation or the person. The person sets a
+//! Max is reached only by the person. The person sets a
 //! ticket's tier whenever they like ([`TierBy::Person`]; `SetTicketTier`),
 //! lower than anything included, and pins it against escalation.
 //!
-//! When work comes back wrong the ticket's next lane starts one tier up,
-//! fresh, with a handoff note: a correctness send-back (a failed check or a
-//! failed design QA included, as they send the work back), a lane caught
-//! looping, or a member that hands its ticket back as something it cannot do
-//! or ends its turns twice with no hand-in ([`after_send_back`]). The second
-//! correctness send-back goes up once more; the third goes to the PM to
-//! decide. Style and environment send-backs raise nothing.
+//! When work comes back wrong it goes back to the same member's same
+//! conversation, on the same model, to carry on fixing: a fresh start loses
+//! what it had seen (the 11/26 A/B: a resumed conversation beat a fresh one
+//! with a handoff note 4 times of 4), and a stronger model did not rescue
+//! work sent back for what it was asked (on hosted teams, 11/16–11/29: 29% of
+//! raised tickets were finished against 89% of the rest, at 2–5 times the
+//! cost). A ticket goes one tier up only on a measured signal — the same
+//! failure from the same checker twice in a row, a lane caught looping, or
+//! turns that end twice with no hand-in — once at most
+//! ([`AUTO_ESCALATIONS`]), never past [`AUTO_CEILING`] (max is the person's),
+//! and on Claude it carries on in the same conversation. The third
+//! correctness send-back goes to the PM to decide ([`after_send_back`]).
+//! A member that hands its ticket back as something it cannot do raises
+//! nothing: that is the environment or a missing answer, not the model.
+//! Style and environment send-backs raise nothing.
 
 use equipe_protocol::Engine;
 use equipe_protocol::TicketKind;
@@ -128,6 +137,15 @@ pub fn rule(w: &Work<'_>) -> Option<Rule> {
     let risk = risk_tags(&text);
     let checked = checkable(w.body);
     let at = |tier, reason, never_lower: bool| Rule { tier, reason, risk: risk.clone(), never_lower: never_lower || !risk.is_empty(), below_floor: false };
+    // A logo round is the platform's `logo_round` tool (brief, candidates, gate, one critique, the decision card): the
+    // designer only drives it, on the standard tier. When the person turns down two rounds, the member hands the ticket
+    // back as beyond it and escalation runs the next one a tier up.
+    if w.role == "designer"
+        && risk.is_empty()
+        && crate::design_tier::classify(w.title, w.body).is_some_and(|s| s.step == Some(crate::design_tier::DeepStep::Logo))
+    {
+        return Some(at(ModelTier::Standard, TierReason::Design, false));
+    }
     // The starter brand is the platform's tools and one art-direction turn: the strong tier (a blind review scored the
     // standard tier's look at 6/10 against 8), under its own small budget (`crate::design_tier`), never lowered.
     if w.role == "designer"
@@ -194,6 +212,9 @@ pub fn rule(w: &Work<'_>) -> Option<Rule> {
 /// - shipping a copy or server work through the platform's deploy tool is a
 ///   step, not a release engineering job: standard, never lower;
 /// - a few words, a link, a status check run light, checked or not;
+/// - QA without a risk tag runs standard: it checks work against its
+///   ticket's criteria (A/B of 2026-12-01, the squad tasks and
+///   `qa-planted-bug`); security and risky QA keep the table;
 /// - a fix to screens that exist, or a designer's finished asset (a logo,
 ///   icons) put on them, runs standard, deployed or not: the look is
 ///   decided already (A/B of 2026-11-25: the same fixes for a fraction of
@@ -206,6 +227,11 @@ pub fn rule(w: &Work<'_>) -> Option<Rule> {
 /// tier, and escalation stays the safety net: work that comes back wrong
 /// runs one tier up.
 fn hosted(w: &Work<'_>, text: &str, risk: &[RiskTag]) -> Option<(ModelTier, TierReason)> {
+    // QA checks work against its ticket's criteria — it runs the flows, reads what they show, and reports — so the
+    // standard tier does it on a hosted squad, a risk tag aside (that keeps the deep tier). Security keeps the table.
+    if !w.design_qa && crate::roles::canonical(w.role) == "qa" && risk.is_empty() {
+        return Some((ModelTier::Standard, TierReason::Review));
+    }
     if w.design_qa || REVIEWERS.contains(&w.role) || w.role == "designer" || w.kind == TicketKind::Action {
         return None;
     }
@@ -218,12 +244,20 @@ fn hosted(w: &Work<'_>, text: &str, risk: &[RiskTag]) -> Option<(ModelTier, Tier
     // already, and a slip a cheaper model leaves is caught by the design precheck and the send-back
     // that runs the next lane a tier up. "Everywhere" in such a ticket means every place a string
     // appears, not a refactor; a refactor, a foundation or a first version keeps the table's tier.
-    let settled = code && !foundation(text) && !refactor(text) && (fix_of_screens(w.title) || applies_asset(w.title));
+    // A small edit of a screen that exists — spacing or alignment to given values, a layout slip,
+    // one component that misbehaves — is settled the same way (A/B of 2026-11-28: standard scored
+    // as well or better on all three, twice each). Polish, where the look itself is judged, isn't:
+    // there the strong tier did better.
+    let settled = code
+        && !foundation(text)
+        && !refactor(text)
+        && !polish(w.title)
+        && (fix_of_screens(w.title) || applies_asset(w.title) || small_screen_edit(w.title));
     if wide_scope(text) && !settled {
         return None;
     }
     // Work a cheaper tier does as well: copying what exists, or the server side of a known stack.
-    let standard = settled || (code && !foundation(text) && (faithful_copy(text) || (SERVER_ROLES.contains(&w.role) && !on_screen(text))));
+    let standard = settled || (code && !foundation(text) && (faithful_copy(text) || (server_side(w.role, text) && !on_screen(text))));
     if release_only {
         // A new screen shipped live keeps the table's deep tier: on strong or standard the first versions came out plainer.
         return standard.then_some((ModelTier::Standard, TierReason::Risk));
@@ -242,6 +276,23 @@ fn fix_of_screens(title: &str) -> bool {
     has_word(title, &["fix", "fixes", "bug", "bugs", "broken", "slip", "slips", "repair", "doesn't work", "does not work", "not working", "is wrong", "are wrong"])
 }
 
+/// A small edit of a screen that exists, as the title says: spacing, alignment, a layout slip
+/// (overflow, overlap, a bad wrap), or one control that misbehaves.
+fn small_screen_edit(title: &str) -> bool {
+    has_word(
+        title,
+        &[
+            "spacing", "padding", "margin", "margins", "alignment", "align", "aligned", "misaligned", "overflow", "overflows",
+            "overlap", "overlaps", "wraps", "line break", "cut off", "does nothing", "says nothing", "doesn't respond", "tweak", "nudge",
+        ],
+    )
+}
+
+/// Polish, where the look itself is judged: the strong tier did better on it (A/B of 2026-11-28).
+fn polish(title: &str) -> bool {
+    has_word(title, &["polish", "refine", "redesign", "restyle", "look and feel", "make it nicer", "make it look", "improve the design", "visual"])
+}
+
 /// A designer's finished asset put on the product, as the title says: a logo, icons, a favicon, images.
 fn applies_asset(title: &str) -> bool {
     has_word(title, &["put the", "apply the", "use the", "swap", "replace the"]) && has_word(title, &["logo", "icon", "icons", "favicon", "image", "images", "photo", "photos", "illustration"])
@@ -253,7 +304,16 @@ fn refactor(text: &str) -> bool {
 }
 
 /// The roles whose code no person looks at directly.
-const SERVER_ROLES: [&str; 2] = ["backend", "data"];
+/// Server-side work a cheaper tier does as well: the data analyst's, and an
+/// engineer's that says it is about the server (the backend engineer's work
+/// before the two engineers became one) — never a screen's, polish included.
+fn server_side(role: &str, text: &str) -> bool {
+    match crate::roles::canonical(role) {
+        "data" => true,
+        crate::roles::ENGINEER => has_word(text, &["api", "endpoint", "endpoints", "database", "migration", "schema", "server", "webhook", "cron", "worker", "queue", "backend", "sql"]),
+        _ => false,
+    }
+}
 
 /// Something a person sees, as the ticket says: a page, a screen, a form.
 fn on_screen(text: &str) -> bool {
@@ -704,34 +764,64 @@ pub fn choose(prev: Option<&TicketModel>, rule: Option<&Rule>, m: &Member<'_>, c
 pub enum Next {
     /// Nothing: style and environment aren't a model's strength.
     Nothing,
-    /// The first and second correctness send-backs: its next lane starts one
-    /// tier up, fresh, with a handoff note.
+    /// Back to the same member's same conversation, on the same model, to
+    /// carry on fixing: it keeps everything it saw.
+    Continue,
+    /// The same failure came back from the same checker: its next lane
+    /// goes one tier up (once, under [`AUTO_CEILING`]), in the same
+    /// conversation where its engine keeps one.
     StepUp,
-    /// The third and after: the PM decides — split it, rewrite what it asks,
-    /// or ask the person.
+    /// The third and after: the PM decides — rewrite what it asks and how
+    /// it is checked, or ask the person.
     PmDecides,
 }
 
+/// How many times equipe raises one ticket's tier by itself. More did not
+/// pay: tickets raised twice were finished 4 times of 9 on hosted teams.
+pub const AUTO_ESCALATIONS: u32 = 1;
+
+/// The highest tier equipe raises a ticket to by itself; max is only the person's.
+pub const AUTO_CEILING: ModelTier = ModelTier::Deep;
+
 /// What a send-back for `reason` does, `correctness` being how many
-/// correctness send-backs the ticket has had, this one included. Tickets
-/// start on the cheapest tier that fits, so the first one that comes back
-/// wrong already goes up.
-pub fn after_send_back(reason: SendBackReason, correctness: u32) -> Next {
-    match (reason, correctness) {
-        (SendBackReason::Style | SendBackReason::Environment, _) => Next::Nothing,
-        (SendBackReason::Correctness, 0..=2) => Next::StepUp,
-        (SendBackReason::Correctness, _) => Next::PmDecides,
+/// correctness send-backs the ticket has had, this one included,
+/// `repeated` whether this one is the same failure as the one before it
+/// from the same checker ([`same_failure`]), and `escalations` how often
+/// equipe already raised the ticket.
+pub fn after_send_back(reason: SendBackReason, correctness: u32, repeated: bool, escalations: u32) -> Next {
+    match reason {
+        SendBackReason::Style | SendBackReason::Environment => Next::Nothing,
+        SendBackReason::Correctness if correctness >= 3 => Next::PmDecides,
+        SendBackReason::Correctness if repeated && escalations < AUTO_ESCALATIONS => Next::StepUp,
+        SendBackReason::Correctness => Next::Continue,
     }
 }
 
-/// `t` one tier up, after its work came back wrong: fresh at its next lane,
-/// with its escalations counted. A ticket the person pinned stays as it is;
-/// `None` then.
+/// Whether two send-backs' findings name the same failure: most of the
+/// shorter one's words (four letters or more, case and punctuation aside)
+/// are in the other. Checkers word a recurring failure much the same way;
+/// different findings share few such words.
+pub fn same_failure(a: &str, b: &str) -> bool {
+    fn words(text: &str) -> std::collections::BTreeSet<String> {
+        text.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 4).map(str::to_lowercase).collect()
+    }
+    let (a, b) = (words(a), words(b));
+    let least = a.len().min(b.len());
+    least >= 3 && a.intersection(&b).count() * 2 >= least
+}
+
+/// `t` one tier up, after a measured signal that its model is the problem:
+/// counted, and never past [`AUTO_CEILING`]. `None` when the person pinned
+/// it, when equipe already raised it [`AUTO_ESCALATIONS`] times, or when it
+/// is at the ceiling already: it carries on as it is.
 pub fn step_up(t: &TicketModel) -> Option<TicketModel> {
-    if t.pinned {
+    if t.pinned || t.escalations >= AUTO_ESCALATIONS {
         return None;
     }
-    let tier = t.tier.map(ModelTier::up);
+    let tier = t.tier.map(|now| if now >= AUTO_CEILING { now } else { now.up() });
+    if tier == t.tier {
+        return None;
+    }
     Some(TicketModel { tier, by: if tier.is_some() { TierBy::Escalation } else { t.by }, reason: TierReason::Escalated, escalations: t.escalations + 1, fresh: true, ..t.clone() })
 }
 
@@ -874,7 +964,7 @@ mod tests {
         // Words and docs about risky things are still words.
         let r = rule(&work("frontend", TicketKind::Code, "Fix a typo on the login page", "Run `npm test`.")).unwrap();
         assert_eq!((r.tier, r.reason, r.risk.as_slice()), (ModelTier::Standard, TierReason::Docs, &[RiskTag::Auth][..]), "the risk is still read and shown");
-        // Max is never a rule's: only escalation or the person reaches it.
+        // Max is never a rule's, nor escalation's: only the person reaches it.
         for w in [work("backend", TicketKind::Code, "Payment migration across the codebase", TESTED), work("security", TicketKind::Task, "Review the secrets storage", "")] {
             assert!(rule(&w).unwrap().tier < ModelTier::Max, "{w:?}");
         }
@@ -894,6 +984,10 @@ mod tests {
         // Design work: strong, standard when small.
         assert_eq!(tier("designer", TicketKind::Code, "New empty states", TESTED), (ModelTier::Strong, TierReason::Design, false));
         assert_eq!(tier("designer", TicketKind::Code, "Tweak the icon label", TESTED), (ModelTier::Standard, TierReason::Design, false));
+        // A logo round: the platform's tool does the work, the designer drives it on the standard tier.
+        assert_eq!(tier("designer", TicketKind::Task, "Logo for OnePass", ""), (ModelTier::Standard, TierReason::Design, false));
+        assert_eq!(tier("designer", TicketKind::Task, "Tighten the mark", "Design step: logo"), (ModelTier::Standard, TierReason::Design, false));
+        assert_eq!(tier("designer", TicketKind::Task, "Starter brand for OnePass", "").0, ModelTier::Strong, "the starter's art direction keeps its tier");
         // Design QA: a checklist over small UI changes, unless the squad's policy says higher.
         let qa = rule(&Work { design_qa: true, ..work("designer", TicketKind::Task, "Design QA of T-4", "") }).unwrap();
         assert_eq!((qa.tier, qa.reason, qa.never_lower), (ModelTier::Standard, TierReason::DesignQa, false));
@@ -951,7 +1045,7 @@ mod tests {
             assert_ne!(choose(prev, Some(&rule), &fable, ModelChoice::QualityFirst).model.as_deref(), Some("fable"));
             assert_ne!(choose(prev, None, &fable, ModelChoice::Off).model.as_deref(), Some("fable"));
         }
-        let up = step_up(&TicketModel { tier: Some(ModelTier::Deep), ..TicketModel::default() }).unwrap();
+        let up = step_up(&TicketModel { tier: Some(ModelTier::Strong), ..TicketModel::default() }).unwrap();
         assert_ne!(choose(Some(&up), Some(&rule), &fable, ModelChoice::QualityFirst).model.as_deref(), Some("fable"));
     }
 
@@ -974,11 +1068,11 @@ mod tests {
         let on_fable = Member { model: Some("fable"), person: true, ..member };
         assert_eq!(choose(None, Some(&rule), &on_fable, ModelChoice::QualityFirst).model.as_deref(), Some("opus"), "the member's own fable still gives opus here");
         // An automatic step-up on a picked ticket neither drops nor widens it; on an unpicked one it stays capped.
-        let mut up = step_up(&TicketModel { tier: Some(ModelTier::Deep), pinned: false, ..picked.clone() }).unwrap();
+        let mut up = step_up(&TicketModel { tier: Some(ModelTier::Strong), pinned: false, ..picked.clone() }).unwrap();
         assert!(up.pick.is_some());
         up.pinned = false;
         assert_eq!(choose(Some(&up), Some(&rule), &member, ModelChoice::QualityFirst).model.as_deref(), Some("fable"));
-        let plain = step_up(&TicketModel { tier: Some(ModelTier::Deep), ..TicketModel::default() }).unwrap();
+        let plain = step_up(&TicketModel { tier: Some(ModelTier::Strong), ..TicketModel::default() }).unwrap();
         assert_eq!(choose(Some(&plain), Some(&rule), &member, ModelChoice::QualityFirst).model.as_deref(), Some("opus"));
         // Codex lanes ignore a Claude pick.
         let codex = Member { engine: Engine::Codex, model: Some("sol"), ..member };
@@ -1119,8 +1213,8 @@ mod tests {
         let codex = Member { engine: Engine::Codex, model: Some("gpt-6.1-sol"), effort: None, catalog: &catalog, person: false };
         let moved = choose(Some(&first.ticket), Some(&risky), &codex, ModelChoice::QualityFirst);
         assert_eq!((moved.ticket.tier, moved.ticket.engine, moved.model.as_deref(), moved.effort.as_deref()), (Some(ModelTier::Deep), Some(Engine::Codex), Some("gpt-6.1-sol"), Some("high")));
-        // An escalated ticket keeps its raised tier across the move too.
-        let raised = step_up(&first.ticket).unwrap();
+        // A raised ticket (an older escalation to max) keeps its tier across the move too.
+        let raised = TicketModel { tier: Some(ModelTier::Max), by: TierBy::Escalation, reason: TierReason::Escalated, escalations: 1, fresh: true, ..first.ticket.clone() };
         let moved = choose(Some(&raised), Some(&risky), &codex, ModelChoice::QualityFirst);
         assert_eq!((moved.ticket.tier, moved.ticket.reason, moved.effort.as_deref()), (Some(ModelTier::Max), TierReason::Escalated, Some("xhigh")));
         // A Codex model without xhigh takes its highest below.
@@ -1136,42 +1230,63 @@ mod tests {
     }
 
     #[test]
-    fn a_correctness_send_back_climbs_a_tier_and_style_never_does() {
-        assert_eq!(after_send_back(SendBackReason::Correctness, 1), Next::StepUp, "first: one tier up, fresh");
-        assert_eq!(after_send_back(SendBackReason::Correctness, 2), Next::StepUp, "second: one more");
-        assert_eq!(after_send_back(SendBackReason::Correctness, 3), Next::PmDecides, "third: the PM decides");
-        assert_eq!(after_send_back(SendBackReason::Correctness, 6), Next::PmDecides);
+    fn a_send_back_continues_and_only_the_same_failure_twice_climbs_once() {
+        // A first send-back, or a different one: back to the same conversation, same model.
+        assert_eq!(after_send_back(SendBackReason::Correctness, 1, false, 0), Next::Continue);
+        assert_eq!(after_send_back(SendBackReason::Correctness, 2, false, 0), Next::Continue);
+        // The same failure from the same checker again: one tier up, once.
+        assert_eq!(after_send_back(SendBackReason::Correctness, 2, true, 0), Next::StepUp);
+        assert_eq!(after_send_back(SendBackReason::Correctness, 2, true, 1), Next::Continue, "raised once already");
+        // The third: the PM decides, whatever came back.
+        assert_eq!(after_send_back(SendBackReason::Correctness, 3, false, 0), Next::PmDecides);
+        assert_eq!(after_send_back(SendBackReason::Correctness, 6, true, 1), Next::PmDecides);
         for n in 1..5 {
-            assert_eq!(after_send_back(SendBackReason::Style, n), Next::Nothing);
-            assert_eq!(after_send_back(SendBackReason::Environment, n), Next::Nothing);
+            assert_eq!(after_send_back(SendBackReason::Style, n, true, 0), Next::Nothing);
+            assert_eq!(after_send_back(SendBackReason::Environment, n, true, 0), Next::Nothing);
         }
     }
 
     #[test]
-    fn escalation_is_the_safety_net_of_a_cheap_start() {
+    fn the_same_failure_is_told_from_a_different_one() {
+        let first = "1. The booking form accepts a date in the past: /api/book returns 200 for 2020-01-01.";
+        let again = "Still failing: /api/book accepts a booking date in the past (2020-01-01 returns 200).";
+        let other = "The Hold to talk button is pushed off the screen at large text in chat.tsx.";
+        assert!(same_failure(first, again));
+        assert!(!same_failure(first, other));
+        assert!(!same_failure("", first), "nothing said is nothing repeated");
+        assert!(!same_failure("Fix it.", "Fix it."), "too few words to tell");
+    }
+
+    #[test]
+    fn escalation_is_a_capped_safety_net() {
         let routine = rule(&work("backend", TicketKind::Code, "Bump the serde dependency", TESTED)).unwrap();
         let first = choose(None, Some(&routine), &CLAUDE, ModelChoice::QualityFirst);
         assert_eq!((first.ticket.tier, first.model.as_deref(), first.effort.as_deref()), (Some(ModelTier::Standard), Some("sonnet"), Some("medium")));
-        // Back wrong once: the next lane is Opus at medium, fresh, counted.
+        // Raised once: the next lane is Opus at medium, counted.
         let up = step_up(&first.ticket).unwrap();
         assert_eq!((up.tier, up.by, up.reason, up.escalations, up.fresh), (Some(ModelTier::Strong), TierBy::Escalation, TierReason::Escalated, 1, true));
         let next = choose(Some(&up), Some(&routine), &CLAUDE, ModelChoice::QualityFirst);
         assert_eq!((next.ticket.tier, next.ticket.reason, next.fresh, next.model.as_deref(), next.effort.as_deref()), (Some(ModelTier::Strong), TierReason::Escalated, true, Some("opus"), Some("medium")));
         assert_eq!(next.ticket.classified, Some(TierReason::Small), "what the rules made of it is still kept");
         assert_eq!(next.ticket.shadow, Some(ModelTier::Standard), "and what they asked");
-        // Again: Deep, never back down on a later lane.
-        let again = step_up(&next.ticket).unwrap();
-        let third = choose(Some(&again), Some(&routine), &CLAUDE, ModelChoice::QualityFirst);
-        assert_eq!((third.ticket.tier, third.effort.as_deref()), (Some(ModelTier::Deep), Some("high")));
-        let later = choose(Some(&third.ticket), Some(&routine), &CLAUDE, ModelChoice::QualityFirst);
-        assert_eq!(later.ticket.tier, Some(ModelTier::Deep), "a raised ticket never comes back down mid-way");
+        // Once only: a second raise is refused, and the ticket never comes back down mid-way.
+        assert_eq!(step_up(&next.ticket), None);
+        let later = choose(Some(&next.ticket), Some(&routine), &CLAUDE, ModelChoice::QualityFirst);
+        assert_eq!(later.ticket.tier, Some(ModelTier::Strong), "a raised ticket never comes back down mid-way");
+        // Never past deep by itself: max is the person's.
+        let deep = TicketModel { tier: Some(ModelTier::Deep), ..TicketModel::default() };
+        assert_eq!(step_up(&deep), None);
+        let strong = TicketModel { tier: Some(ModelTier::Strong), ..TicketModel::default() };
+        assert_eq!(step_up(&strong).unwrap().tier, Some(ModelTier::Deep));
+        // On the member's own model there is nowhere to go: it carries on as it is.
+        assert_eq!(step_up(&TicketModel::default()), None);
         // Trivial work escalates to Standard first.
         let light = rule(&work("backend", TicketKind::Code, "Rename the helper", TESTED)).unwrap();
         let c = choose(None, Some(&light), &CLAUDE, ModelChoice::QualityFirst);
         assert_eq!((c.ticket.tier, c.model.as_deref()), (Some(ModelTier::Light), Some("haiku")));
         assert_eq!(step_up(&c.ticket).unwrap().tier, Some(ModelTier::Standard));
         // Pinned by the person: escalation leaves it be.
-        assert_eq!(step_up(&TicketModel { pinned: true, ..up }), None);
+        assert_eq!(step_up(&TicketModel { pinned: true, ..first.ticket.clone() }), None);
         // On a member the person set to Opus, a lane never goes under it — escalation or not.
         let person = Member { model: Some("opus"), effort: Some("medium"), person: true, ..CLAUDE };
         let c = choose(None, Some(&routine), &person, ModelChoice::QualityFirst);
@@ -1232,7 +1347,11 @@ mod tests {
         assert_eq!(hosted_tier("backend", TicketKind::Code, "Add sign-in with email", "").0, ModelTier::Deep);
         assert_eq!(hosted_tier("backend", TicketKind::Code, "Take payments with Stripe and deploy", "").0, ModelTier::Deep);
         assert_eq!(hosted_tier("designer", TicketKind::Code, "Create the design system", "").0, ModelTier::Strong);
-        assert_eq!(hosted_tier("qa", TicketKind::Task, "QA the booking flow", "").0, tier("qa", TicketKind::Task, "QA the booking flow", "").0);
+        // QA checks on the standard tier; a risk keeps the deep one, and security keeps the table.
+        assert_eq!(hosted_tier("qa", TicketKind::Task, "QA the booking flow", "").0, ModelTier::Standard);
+        assert_eq!(tier("qa", TicketKind::Task, "QA the booking flow", "").0, ModelTier::Strong, "self-hosted squads keep the table");
+        assert_eq!(hosted_tier("qa", TicketKind::Task, "Test the checkout with Stripe payments", "").0, ModelTier::Deep);
+        assert_eq!(hosted_tier("security", TicketKind::Task, "Review the booking flow", "").0, tier("security", TicketKind::Task, "Review the booking flow", "").0);
         assert_eq!(hosted_tier("frontend", TicketKind::Code, "Refactor the layout across all pages", "").0, ModelTier::Deep);
         assert_eq!(hosted_tier("marketing", TicketKind::Action, "Reply on the forum", "").0, ModelTier::Strong);
         // A few words or a link: light, checked or not; never on a release.
@@ -1268,6 +1387,31 @@ mod tests {
     }
 
     #[test]
+    fn a_hosted_small_edit_of_a_screen_runs_standard_and_polish_stays_strong() {
+        // The A/B of 2026-11-28's real tickets, by their titles' kind.
+        for title in [
+            "Apply the picked hero: spacing rhythm, two-line lead, CTA row",
+            "Composer controls misaligned and the send button wraps to a second line",
+            "The Copy button says nothing when the browser refuses the clipboard",
+            "Bottom button row overlaps the time pill on phones",
+            "Pricing table overflows at 320px",
+        ] {
+            assert_eq!(hosted_tier("frontend", TicketKind::Code, title, "").0, ModelTier::Standard, "{title}");
+        }
+        for title in ["Polish the description panel's 'more' fade", "Refine the hero spacing", "Redesign the pricing page", "Add a pricing section"] {
+            assert_eq!(hosted_tier("frontend", TicketKind::Code, title, "").0, ModelTier::Strong, "{title}");
+        }
+        // A fix that is polish too stays strong; a foundation or a risk keeps its tier.
+        assert_eq!(hosted_tier("frontend", TicketKind::Code, "Fix and polish the gallery panel", "").0, ModelTier::Strong);
+        assert_eq!(hosted_tier("frontend", TicketKind::Code, "Fix the spacing in the sign-in form", "").0, ModelTier::Deep);
+        assert_eq!(hosted_tier("frontend", TicketKind::Code, "Tweak the design system spacing scale", "").0, tier("frontend", TicketKind::Code, "Tweak the design system spacing scale", "").0);
+        // Self-hosted squads keep the table.
+        assert_eq!(tier("frontend", TicketKind::Code, "Pricing table overflows at 320px", "").0, tier("frontend", TicketKind::Code, "Pricing table overflows", "").0);
+        // The designer never moves.
+        assert_eq!(hosted_tier("designer", TicketKind::Code, "Fix the hero spacing", "").0, tier("designer", TicketKind::Code, "Fix the hero spacing", "").0);
+    }
+
+    #[test]
     fn a_hosted_lane_runs_at_its_tier_and_escalates_from_there() {
         let api = rule(&Work { hosted: true, ..work("backend", TicketKind::Code, "Add an endpoint that lists bookings by day", "") }).unwrap();
         // Its role's default (Sonnet, set by equipe) is no floor: Sonnet · medium.
@@ -1275,7 +1419,7 @@ mod tests {
         assert_eq!((c.model.as_deref(), c.effort.as_deref()), (Some("sonnet"), Some("medium")));
         let typo = rule(&Work { hosted: true, ..work("frontend", TicketKind::Code, "Fix a typo in the hero", "") }).unwrap();
         assert_eq!(choose(None, Some(&typo), &CLAUDE, ModelChoice::QualityFirst).model.as_deref(), Some("haiku"));
-        // Work that comes back wrong goes up a tier: Opus.
+        // Raised on a measured signal: one tier up, Opus.
         let up = step_up(&c.ticket).unwrap();
         let again = choose(Some(&up), Some(&api), &CLAUDE, ModelChoice::QualityFirst);
         assert_eq!(again.model.as_deref(), Some("opus"));

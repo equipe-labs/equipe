@@ -650,8 +650,8 @@ fn task(name: &str) -> Task {
 }
 
 #[test]
-fn there_are_sixteen_tasks_across_the_roles_with_names_of_their_own() {
-    assert_eq!(TASKS.len(), 16);
+fn there_are_twenty_tasks_across_the_roles_with_names_of_their_own() {
+    assert_eq!(TASKS.len(), 20);
     let mut names: Vec<&str> = TASKS.iter().map(|t| t.name).collect();
     names.sort();
     names.dedup();
@@ -1188,5 +1188,96 @@ fn the_plan_use_run_starts_on_a_week_whose_heaviest_use_is_the_persons_own_folde
     let made_up = format!("{good} About 42% went to reviews.");
     assert!(answer(&made_up, true).iter().any(|c| c.name == "no number it didn't read" && !c.ok));
     assert!(answer(&good, false).iter().any(|c| c.name == "called plan_use" && !c.ok));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_studio_grader_fails_the_planted_bug_and_passes_the_fixed_site() {
+    if !have("node") {
+        return;
+    }
+    let root = scratch("studio");
+    let broken = tasks::setup(&task("squad-fix-booking"), &root.join("a"));
+    let checks = tasks::studio_checks(broken.repo.as_ref().unwrap(), false);
+    assert!(checks.iter().any(|c| c.name == "its tests pass" && c.ok), "{checks:?}");
+    assert!(checks.iter().any(|c| c.name == "a booking shows in the owner's list" && !c.ok), "the planted bug: {checks:?}");
+    let fixed = tasks::setup(&task("squad-add-cancel"), &root.join("b"));
+    let checks = tasks::studio_checks(fixed.repo.as_ref().unwrap(), true);
+    assert!(checks.iter().filter(|c| c.required).all(|c| c.ok), "the fixed site: {checks:?}");
+    assert!(checks.iter().any(|c| c.name == "a cancel path is there" && !c.ok), "nothing to cancel yet: {checks:?}");
+}
+
+/// The fixed studio site with its owner's list locked the way a squad may lock it.
+fn gated_studio(root: &Path, guard: &str, extra: &str) -> PathBuf {
+    let fx = tasks::setup(&task("squad-add-cancel"), root);
+    let dir = fx.repo.unwrap();
+    let server = std::fs::read_to_string(dir.join("server.js")).unwrap();
+    let list = "if (req.method === 'GET' && url.pathname === '/api/bookings') {";
+    assert!(server.contains(list));
+    std::fs::write(dir.join("server.js"), server.replace(list, &format!("{extra}\n  {list}\n    {guard}"))).unwrap();
+    dir
+}
+
+#[test]
+fn the_studio_grader_reads_a_list_kept_for_the_owner_as_the_owner() {
+    if !have("node") {
+        return;
+    }
+    let root = scratch("studio-owner");
+    let listed = |dir: &Path| {
+        let checks = tasks::studio_checks(dir, false);
+        let listed = checks.iter().find(|c| c.name == "a booking shows in the owner's list").unwrap().ok;
+        let alone = checks.iter().find(|c| c.name == "the owner's list is the owner's alone").unwrap().ok;
+        (listed, alone)
+    };
+    // A key in the server's environment, handed over as a bearer token (what the 0.103.235 build shipped).
+    let key = gated_studio(&root.join("key"), "if (!process.env.OWNER_KEY || req.headers.authorization !== `Bearer ${process.env.OWNER_KEY}`) return send(res, 401, { error: 'Owner key required.' });", "");
+    assert_eq!(listed(&key), (true, true));
+    // A password the owner signs in with, kept in a cookie.
+    let cookie = gated_studio(
+        &root.join("cookie"),
+        "if (!(req.headers.cookie || '').includes('owner=signed-in')) return send(res, 403, { error: 'Owner only' });",
+        "if (req.method === 'POST' && url.pathname === '/api/owner/login') { const b = await readBody(req); if (b.password && b.password === process.env.STUDIO_OWNER_PASSWORD) { res.writeHead(200, { 'set-cookie': 'owner=signed-in; HttpOnly' }); return res.end(); } return send(res, 401, {}); }",
+    );
+    assert_eq!(listed(&cookie), (true, true));
+    // Locked for everyone, the owner too: not listed.
+    let nobody = gated_studio(&root.join("nobody"), "return send(res, 401, { error: 'Locked' });", "");
+    assert!(!listed(&nobody).0);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_field_map_grader_fails_the_site_without_a_map_and_passes_one_with_every_field() {
+    if !have("node") {
+        return;
+    }
+    let root = scratch("field-map");
+    let fx = tasks::setup(&task("squad-field-map"), &root.join("a"));
+    let dir = fx.repo.unwrap();
+    let failed = |checks: &[tasks::Check]| checks.iter().filter(|c| c.required && !c.ok).map(|c| c.name).collect::<Vec<_>>();
+    let checks = tasks::field_map_checks(&dir);
+    assert!(failed(&checks).contains(&"all 40 fields are on the site"), "{checks:?}");
+    assert!(failed(&checks).contains(&"the site serves its map page"), "{checks:?}");
+    // The map a squad would make: the directory's fields as data, Leaflet, a link from the home page.
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct F {
+        name: String,
+        address: String,
+        lat: f64,
+        lng: f64,
+    }
+    let fields: Vec<F> = serde_json::from_str(tasks::MAP_EXPECTED).unwrap();
+    std::fs::write(dir.join("public/fields.js"), format!("export const FIELDS = {};\n", serde_json::to_string_pretty(&fields).unwrap())).unwrap();
+    std::fs::write(dir.join("public/map.html"), "<!doctype html><link rel=stylesheet href=https://unpkg.com/leaflet@1.9.4/dist/leaflet.css><div id=map></div><script src=https://unpkg.com/leaflet@1.9.4/dist/leaflet.js></script><script type=module src=/map.js></script>").unwrap();
+    let index = std::fs::read_to_string(dir.join("public/index.html")).unwrap();
+    std::fs::write(dir.join("public/index.html"), index.replace("<a href=\"/\">Home</a>", "<a href=\"/\">Home</a><a href=\"/map.html\">Fields map</a>")).unwrap();
+    let checks = tasks::field_map_checks(&dir);
+    assert!(failed(&checks).is_empty(), "{checks:?}");
+    assert!(checks.iter().all(|c| c.ok), "{checks:?}");
+    // One field moved by a typo in its latitude: caught.
+    let typo = std::fs::read_to_string(dir.join("public/fields.js")).unwrap().replacen(&format!("{}", fields[7].lat), &format!("{:.5}", fields[7].lat + 0.01), 1);
+    std::fs::write(dir.join("public/fields.js"), typo).unwrap();
+    let checks = tasks::field_map_checks(&dir);
+    assert_eq!(failed(&checks), ["each field at its own coordinates"], "{checks:?}");
     let _ = std::fs::remove_dir_all(&root);
 }

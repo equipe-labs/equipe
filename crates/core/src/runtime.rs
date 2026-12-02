@@ -107,6 +107,7 @@ mod follow_ups;
 mod requests;
 mod flow;
 mod stops;
+mod extras;
 mod settled;
 mod person_gate;
 mod usage_digest;
@@ -136,6 +137,8 @@ mod call;
 mod tiers;
 mod workspace;
 mod turn_end;
+mod turn_launch;
+mod turn_plan;
 mod status;
 pub use hygiene::{NATIVE_DESK_TOKENS, NATIVE_TICKET_TOKENS, ROTATE_DESK_TOKENS, ROTATE_TICKET_TOKENS, wants_large_window};
 mod pace;
@@ -143,6 +146,9 @@ mod verify;
 mod guards;
 mod told;
 mod withdraw;
+mod turn_budget;
+mod reply_guard;
+mod review_gate;
 pub use turn_end::turn_ending;
 use turn_end::{RunEnd, TurnEnds, TurnWatch};
 
@@ -233,6 +239,9 @@ pub fn board_call_timeout_secs() -> u64 {
 
 /// How long a stopped Codex turn has to wind down before it is cut.
 const STOP_GRACE: Duration = Duration::from_secs(8);
+
+/// A turn's running total is told to the loop each time it grew by this many tokens.
+const SPENT_STEP: u64 = 250_000;
 
 /// How often the Codex plan's usage is read while a squad has Codex members,
 /// and at most when a screen attaches.
@@ -769,6 +778,35 @@ impl Handle {
 
 /// Start the runtime on the current Tokio runtime.
 pub fn start(config: Config) -> (Handle, UnboundedReceiver<Event>) {
+    start_with(config, Seams::default())
+}
+
+/// [`start`], with the time read from `clock` for the work that runs on one
+/// (`Runtime::now_secs`): a test's [`crate::clock::FakeClock`], moved on by
+/// hand instead of waiting.
+pub fn start_with_clock(config: Config, clock: std::sync::Arc<dyn crate::clock::Clock>) -> (Handle, UnboundedReceiver<Event>) {
+    start_with(config, Seams { clock, ..Seams::default() })
+}
+
+/// What the runtime reads the time from and starts its engines through: the
+/// system's in the daemon ([`Seams::default`]), a test's stand-ins otherwise.
+pub struct Seams {
+    /// What time it is, for the work that runs on a clock.
+    pub clock: std::sync::Arc<dyn crate::clock::Clock>,
+    /// Where Claude Code's turns and sign-in checks run: a test's
+    /// [`crate::launcher::FakeLauncher`] answers them in memory.
+    pub launcher: std::sync::Arc<dyn crate::launcher::EngineLauncher>,
+}
+
+impl Default for Seams {
+    fn default() -> Self {
+        Self { clock: std::sync::Arc::new(crate::clock::SystemClock), launcher: std::sync::Arc::new(crate::launcher::SystemLauncher) }
+    }
+}
+
+/// [`start`], on `seams`: a test's clock, a test's engine, or both.
+pub fn start_with(config: Config, seams: Seams) -> (Handle, UnboundedReceiver<Event>) {
+    let Seams { clock, launcher } = seams;
     let (req_tx, req_rx) = mpsc::unbounded_channel();
     let (evt_tx, evt_rx) = mpsc::unbounded_channel();
     let (internal_tx, internal_rx) = mpsc::unbounded_channel();
@@ -799,6 +837,8 @@ pub fn start(config: Config) -> (Handle, UnboundedReceiver<Event>) {
     let telemetry = if config.persist { crate::telemetry::Telemetry::start(&config.home, &config.client_version) } else { crate::telemetry::Telemetry::off() };
     let screens = std::sync::Arc::new(crate::screens::Screens::default());
     let mut runtime = Runtime {
+        clock,
+        launcher,
         guards: Default::default(),
         telemetry,
         screens: screens.clone(),
@@ -822,6 +862,7 @@ pub fn start(config: Config) -> (Handle, UnboundedReceiver<Event>) {
         asked_site: HashMap::new(),
         verify_back: HashMap::new(),
         finished_in_hands: HashSet::new(),
+        extras_waiting: HashSet::new(),
         host_pages: HashMap::new(),
         looked_first: HashMap::new(),
         recent_asks: crate::logins::RecentAsks::default(),
@@ -859,8 +900,14 @@ pub fn start(config: Config) -> (Handle, UnboundedReceiver<Event>) {
         focus: HashMap::new(),
         said_about: None,
         system_said: Vec::new(),
+        operator_said: HashMap::new(),
         pm_woken: HashSet::new(),
+        cache_short: HashMap::new(),
+        charter_prints: std::sync::Mutex::new(HashMap::new()),
+        unseen_told: HashMap::new(),
         pm_batch: None,
+        qa_heads: HashMap::new(),
+        wake_gate: Default::default(),
         previews: crate::live_preview::Watched::default(),
         design_sessions: HashMap::new(),
         on_phone: false,
@@ -894,9 +941,12 @@ pub fn start(config: Config) -> (Handle, UnboundedReceiver<Event>) {
         codex_kind: None,
         codex_refused: HashMap::new(),
         model_refused_turns: HashSet::new(),
+        count_checked: HashSet::new(),
         engine_pages: HashMap::new(),
         tool_repeats: HashMap::new(),
         qa_budgets: HashMap::new(),
+        turn_budgets: HashMap::new(),
+        reply_guard: reply_guard::Guard::default(),
         codex_listing: false,
         providers: HashMap::new(),
         questions: HashMap::new(),
@@ -932,6 +982,7 @@ pub fn start(config: Config) -> (Handle, UnboundedReceiver<Event>) {
         merge_retries_seeded: false,
         accepting: std::collections::HashSet::new(),
         handed_in_files: HashMap::new(),
+        handed_in_left: HashMap::new(),
         handed_in_sql: HashMap::new(),
         closing: HashMap::new(),
         closing_git: HashSet::new(),
@@ -954,6 +1005,7 @@ pub fn start(config: Config) -> (Handle, UnboundedReceiver<Event>) {
         status_told: HashMap::new(),
         escalation: HashMap::new(),
         waiting_told: HashMap::new(),
+        cloud_live_seen: HashMap::new(),
         installs: std::collections::HashSet::new(),
         codex_binary: crate::engines::codex_binary(),
         engines: Default::default(),
@@ -1079,11 +1131,18 @@ struct Work {
     /// Set by `submit_for_review` on a code ticket that changes what users
     /// see, in a squad with a designer: it goes to design QA first.
     screens: bool,
-    /// Set by `design_qa` on a design QA ticket: the designer's word.
+    /// Set by `design_qa` on a design QA ticket, or `review_verdict` on an
+    /// independent review: the checker's word.
     verdict: Option<design_qa::Verdict>,
+    /// The platform's last `qa_check` in this work (`crate::review_gate`).
+    qa: Option<crate::review_gate::QaSeen>,
+    /// It put the app on the platform (`deploy_site`) in this work.
+    deployed: bool,
     /// Set by `submit_for_review`'s `waive_findings`: why the engineer's
     /// self-check findings aren't real problems; a designer judges it.
     waive: Option<String>,
+    /// Set by `submit_for_review`'s `left`: what of the ticket is not done or not working yet.
+    left: Option<String>,
     /// A light design QA session (`design_review`): the precheck's report
     /// as its only folder, a short charter, few tools.
     lite: bool,
@@ -1096,6 +1155,9 @@ struct Work {
     /// How its turns end when they don't end the work: paused by equipe,
     /// reminded how to finish, handed back ([`turn_end`]).
     end: RunEnd,
+    /// What its tool calls showed of the work this run (a check passed, a
+    /// preview or live deploy): its checklist is ticked by it.
+    evidence: Vec<crate::flow::Evidence>,
 }
 
 /// One of the PM's conversations at its desk, while another is the current one.
@@ -1322,6 +1384,9 @@ type MergeResult = Result<(String, Option<Result<(), String>>), String>;
 
 enum Internal {
     Event(Box<Event>),
+    /// A member's finished tool call showed its work ([`crate::flow::evidence_of`]),
+    /// read from its whole answer before the screens' copy is cut.
+    Evidence { session: SessionId, evidence: crate::flow::Evidence },
     /// A kept key's removal from the secret store, done off the loop.
     SquadSecretDeleted { squad: String, name: String, gone: Result<(), String> },
     /// A member's desk turn's changes to the squad's folder, saved off the loop.
@@ -1331,6 +1396,11 @@ enum Internal {
     /// A turn whose answer was in but whose engine didn't end it was ended
     /// by its provider, as completed: why ([`Activity::Settled`]).
     TurnSettled { session: SessionId, why: String },
+    /// Every token a turn's requests processed so far (its running total,
+    /// said each [`SPENT_STEP`] or so): a ticket's budget is held mid-turn.
+    TurnSpent { session: SessionId, tokens: u64 },
+    /// A member's turn was told to stop guessing or to checkpoint (`loop_guard`): kept on its ticket's record.
+    Guarded { session: SessionId, ticket: TicketId, kind: crate::loop_guard::Kind, count: u32 },
     /// Every process, as a look at members' commands found them (`None`: `ps` couldn't say).
     Processes(Option<Vec<crate::command_watch::Proc>>),
     Done(TurnDone),
@@ -1364,6 +1434,9 @@ enum Internal {
     HomeUndone { squad: String, session: SessionId, result: Result<(squad_home::Change, squad_home::Change), String> },
     /// A design decision kept in a squad's record off the loop.
     DecisionKept(String),
+    /// The pictures a conversation's reply just showed that the person won't
+    /// see, as written and why (`check_pictures`).
+    UnseenPictures { session: SessionId, unseen: Vec<(String, String)> },
     /// A note of the person's taste saved off the loop, or why not.
     TasteSaved { squad: String, project: Option<String>, result: Result<(), crate::taste::store::Refused> },
     /// A fact remembered or forgotten off the loop: the notice its member's conversation shows.
@@ -1563,8 +1636,15 @@ enum WorkEnd {
     HandedBack,
 }
 
+/// A charter as a turn sent it: the engine conversation it went on in, a fingerprint of its text, its length.
+type CharterPrint = (Option<String>, u64, usize);
+
 struct Runtime {
     config: Config,
+    /// What time it is, for the work that runs on a clock ([`Self::now_secs`]).
+    clock: std::sync::Arc<dyn crate::clock::Clock>,
+    /// Where Claude Code's turns and sign-in checks run ([`Seams::launcher`]).
+    launcher: std::sync::Arc<dyn crate::launcher::EngineLauncher>,
     /// The waste stops and the squad's self-watch (`guards`).
     guards: guards::Guards,
     client: reqwest::Client,
@@ -1603,12 +1683,28 @@ struct Runtime {
     /// a steer read, memos delivered together) it is recorded as
     /// [`Event::SystemMessage`], not as the person's. See [`split_said`].
     system_said: Vec<String>,
+    /// When each member last got a note from equipe's operators (`[equipe operator]`): for a short while after,
+    /// what it says to stop, pause or go on stands as the person's word would (`stop_work`).
+    operator_said: HashMap<SessionId, u64>,
     /// PMs equipe itself woke (a notice, a hand-in, a routine) whose turn hasn't started yet:
     /// that turn is a `pm_wake` in the spend ledger, not the person's conversation.
     pm_woken: HashSet<SessionId>,
+    /// The prompt-cache lifetime each running turn asked for (5 minutes: `true`), kept on its
+    /// conversation as the turn ends (`Journal::cache_turn_ended`).
+    cache_short: HashMap<SessionId, bool>,
+    /// Each member's charter as its last turn sent it ([`Self::note_charter`]).
+    charter_prints: std::sync::Mutex<HashMap<SessionId, CharterPrint>>,
+    /// The pictures each conversation was last told the person can't see
+    /// (`check_pictures`): the same ones again aren't told twice in a row.
+    unseen_told: HashMap<SessionId, Vec<String>>,
     /// While the heartbeat's pass runs: what it hands each PM, kept to go in one wake
     /// when the pass ends (`runtime::heartbeat`).
     pm_batch: Option<Vec<(String, SessionId, String)>>,
+    /// The commit each ticket's screens were last sent to design QA at: the same commit handed in again is not
+    /// checked again (`design_qa::ask_design_qa`).
+    qa_heads: HashMap<(String, TicketId), String>,
+    /// Status notes to the PM that repeat over an unchanged board, answered in code (`crate::wake_gate`).
+    wake_gate: crate::wake_gate::Gate,
     /// The pages of members' the person's screens have open in a live preview.
     previews: crate::live_preview::Watched,
     /// The design sessions on, by the designer's conversation
@@ -1690,6 +1786,8 @@ struct Runtime {
     /// Runs whose last turn failed on a refused model, with nothing to fall
     /// back on: never an engine's limit.
     model_refused_turns: HashSet<SessionId>,
+    /// Hand-ins told once that their summary claims more than they show (`visuals::claimed_count`).
+    count_checked: HashSet<(String, TicketId)>,
     /// Each engine's sign-in page under way, as its tool handed it back.
     engine_pages: HashMap<Engine, String>,
     /// For each run, its latest tool call and how many times in a row it
@@ -1698,6 +1796,10 @@ struct Runtime {
     /// For each design QA, review or audit turn: its tool calls so far, and
     /// whether it was told its budget ran out (`runtime::design_qa`).
     qa_budgets: HashMap<SessionId, design_qa::Budget>,
+    /// Each running ticket turn's spend against its ticket's budget (`turn_budget`).
+    turn_budgets: HashMap<SessionId, turn_budget::TurnBudget>,
+    /// What the PM's conversation is about to tell the person, held for its checks (`reply_guard`).
+    reply_guard: reply_guard::Guard,
     /// A listing for the screens is under way.
     codex_listing: bool,
     /// What each model provider connected here listed, by its id.
@@ -1784,6 +1886,9 @@ struct Runtime {
     /// The files each ticket's branch changed when it was last handed in, by
     /// squad and ticket: what decides whether its member may land it (`runtime::flow`).
     handed_in_files: HashMap<(String, TicketId), Vec<String>>,
+    /// What a member said was left when it handed a ticket in (`submit_for_review`'s `left`), by squad and
+    /// ticket: such work gets no design review and doesn't land by itself; the PM sees to its function first.
+    handed_in_left: HashMap<(String, TicketId), String>,
     /// The contents of the SQL migrations each handed-in branch changed, by
     /// path, read from its worktree at hand-in (`crate::person_gate::read_sql`).
     handed_in_sql: HashMap<(String, TicketId), std::collections::BTreeMap<String, String>>,
@@ -1837,6 +1942,9 @@ struct Runtime {
     escalation: HashMap<String, crate::escalation::Planner>,
     /// What the person and the PM were told waits on the person, per squad (`runtime/status.rs`).
     waiting_told: HashMap<String, status::WaitingTold>,
+    /// For a cloud team: the landed tickets its apps' live versions carried
+    /// at the last look (`go_live::watch_cloud_live`).
+    cloud_live_seen: HashMap<String, std::collections::HashSet<TicketId>>,
     /// Both engines' plans, and members moving between them (`engines`).
     engines: engines::Engines,
     /// Pacing to the plans' budgets, per squad and engine ([`pacing`]).
@@ -1890,6 +1998,9 @@ struct Runtime {
     verify_back: HashMap<String, (String, std::time::Instant)>,
     /// Lanes whose sign-in was seen finished while in the person's hands.
     finished_in_hands: HashSet<String>,
+    /// Squads whose extra work waits while credits run low, as their PM was
+    /// last told (`extras`).
+    extras_waiting: HashSet<String>,
     /// Each lane's pages as the host last told them, with what was read off
     /// them, and its member's tab: for a hand-back whose page is loaded already.
     host_pages: HashMap<String, (Vec<browser::HostPage>, Option<u64>)>,
@@ -2006,8 +2117,11 @@ impl Wake {
             Wake::Request(Some(Request::DesktopAuto)) => Borrowed("desktop setup"),
             Wake::Internal(Internal::SquadSecretDeleted { .. }) => Borrowed("a key removed"),
             Wake::Internal(Internal::Event(_)) => Borrowed("an engine's event"),
+            Wake::Internal(Internal::Evidence { .. }) => Borrowed("a tool call that showed the work"),
             Wake::Internal(Internal::EngineStarted { .. }) => Borrowed("an engine's start"),
             Wake::Internal(Internal::TurnSettled { .. }) => Borrowed("a settled turn ended"),
+            Wake::Internal(Internal::TurnSpent { .. }) => Borrowed("a turn's spend"),
+            Wake::Internal(Internal::Guarded { .. }) => Borrowed("a turn's loop guard"),
             Wake::Internal(Internal::Processes(_)) => Borrowed("what members' commands run"),
             Wake::Internal(Internal::Done(_)) => Borrowed("a turn's end"),
             Wake::Internal(Internal::ConversationTitle(_)) => Borrowed("a conversation's title"),
@@ -2024,6 +2138,7 @@ impl Wake {
             Wake::Internal(Internal::HomePutDown(..)) => Borrowed("work landed in the squad's folder"),
             Wake::Internal(Internal::HomeUndone { .. }) => Borrowed("a change taken back"),
             Wake::Internal(Internal::DecisionKept(..)) => Borrowed("a design decision kept"),
+            Wake::Internal(Internal::UnseenPictures { .. }) => Borrowed("a reply's pictures checked"),
             Wake::Internal(Internal::TasteSaved { .. }) => Borrowed("a taste note saved"),
             Wake::Internal(Internal::Remembered { .. }) => Borrowed("a fact remembered"),
             Wake::Internal(Internal::ClosedGit { .. }) => Borrowed("a closed ticket's git work"),
@@ -2300,7 +2415,11 @@ impl Runtime {
                             // A page a member showed the person: served for their screen, before
                             // the screen reads it; the member hears at once if nobody can see it.
                             let shown = match &event {
-                                Event::ToolResult { session, outcome, .. } => self.member_showed(*session, outcome).map(|note| (*session, note)),
+                                Event::ToolResult { session, outcome, tool, .. } => {
+                                    // The platform's checklist and deploys, kept as evidence of done (`review_gate`).
+                                    self.platform_tool_seen(*session, tool, outcome);
+                                    self.member_showed(*session, outcome).map(|note| (*session, note))
+                                }
                                 _ => None,
                             };
                             self.publish(event);
@@ -2314,8 +2433,11 @@ impl Runtime {
                     }
                 }
                 Internal::DeskSaved { session, name, saved } => self.desk_saved(session, &name, saved),
+                Internal::Evidence { session, evidence } => self.evidence_shown(session, evidence),
                 Internal::EngineStarted { session, pid } => self.engine_started(session, pid),
                 Internal::TurnSettled { session, why } => self.turn_settled(session, &why),
+                Internal::TurnSpent { session, tokens } => self.turn_spent(session, tokens),
+                Internal::Guarded { session, ticket, kind, count } => self.turn_guarded(session, ticket, kind, count),
                 Internal::Processes(procs) => self.on_processes(procs),
                 Internal::Done(done) => self.on_turn_done(done).await,
                 Internal::ConversationTitle(done) => self.on_conversation_title(done),
@@ -2350,6 +2472,7 @@ impl Runtime {
                         self.look_at_design(&squad, true);
                     }
                 }
+                Internal::UnseenPictures { session, unseen } => self.unseen_pictures(session, unseen).await,
                 Internal::TasteSaved { squad, project, result } => self.taste_saved(squad, project, result),
                 Internal::Remembered { session, undo, text } => self.publish(Event::Notice { undo: Some(undo), session, text }),
                 Internal::ClosedGit { squad, ticket, status, closed } => {
@@ -2490,6 +2613,14 @@ impl Runtime {
 }
 
 impl Runtime {
+    /// Now, in unix seconds, by the runtime's clock: the system's in the
+    /// daemon, a test's own under [`start_with_clock`]. Read through it so
+    /// far: the minute tick's timed passes, routines, and the snapshot's next
+    /// wake. Everything else still reads the system's clock ([`now_secs`]).
+    fn now_secs(&self) -> u64 {
+        self.clock.now_secs()
+    }
+
     /// The minute tick: the board's and the machine's upkeep, each part named
     /// to the watchdog as it starts.
     async fn minute(&mut self, pulse: &watchdog::Pulse) {
@@ -2507,11 +2638,11 @@ impl Runtime {
         self.autopilot_minute();
         pulse.step("minute tick: leases");
         self.renew_execution_leases();
-        self.recover_execution_leases(now_secs()).await;
+        self.recover_execution_leases(self.now_secs()).await;
         pulse.step("minute tick: paused runs");
-        self.turn_ends_due(now_secs());
+        self.turn_ends_due(self.now_secs());
         pulse.step("minute tick: outside MCP servers");
-        self.mcp_health_due(now_secs());
+        self.mcp_health_due(self.now_secs());
         pulse.step("minute tick: quiet turns");
         self.look_at_turns(std::time::Instant::now()).await;
         self.plan_use_pass();
@@ -2537,15 +2668,15 @@ impl Runtime {
         }
         // A decision whose window passed is taken on time, whatever the load.
         pulse.step("minute tick: decide-and-tell");
-        self.autonomy_due(now_secs()).await;
+        self.autonomy_due(self.now_secs()).await;
         // Prechecks a restart cut short start again (each waits for calm by itself).
         pulse.step("minute tick: prechecks");
         self.resume_prechecks();
         if !overloaded {
             pulse.step("minute tick: design reviews");
-            self.design_qa_tick(now_secs()).await;
+            self.design_qa_tick(self.now_secs()).await;
         }
-        self.usage_digest_tick(now_secs());
+        self.usage_digest_tick(self.now_secs());
         if !overloaded {
             pulse.step("minute tick: idle boards");
             self.wake_idle_pms().await;
@@ -2596,6 +2727,7 @@ impl Runtime {
             Event::TicketChanged { squad, ticket } if ticket.status.is_closed() => Some((squad.clone(), ticket.id)),
             _ => None,
         };
+        let cancelled = matches!(&event, Event::TicketChanged { ticket, .. } if ticket.status == TicketStatus::Cancelled);
         let asked = match &event {
             Event::QuestionsAsked { squad, questions } => questions.ticket.map(|t| (squad.clone(), t)),
             _ => None,
@@ -2641,6 +2773,11 @@ impl Runtime {
         // Settled: what was asked about it no longer waits on the person.
         if let Some((squad, ticket)) = closed {
             self.withdraw_settled_questions(&squad, ticket);
+            // A design QA ticket cancelled, however it was (the PM's update_ticket, equipe's own close, the person):
+            // the change it held goes on. Team Aman's T-60 sat 35 minutes "waiting for its design QA" after the PM cancelled T-62.
+            if cancelled {
+                self.design_qa_closed(&squad, ticket);
+            }
         }
         if let Some((squad, ticket)) = asked {
             self.request_question_changed(&squad, ticket);
@@ -2653,12 +2790,20 @@ impl Runtime {
     fn publish_in(&mut self, squad: Option<&str>, mut event: Event) {
         // Every key equipe keeps is cut out of what leaves a member (`squad_keys`).
         if let Some(flush) = self.guard_event(&mut event) {
-            self.publish_in_guarded(squad, flush);
+            self.publish_checked(squad, flush);
         }
         if matches!(&event, Event::TextDelta { text, .. } if text.is_empty()) {
             return;
         }
-        self.publish_in_guarded(squad, event);
+        self.publish_checked(squad, event);
+    }
+
+    /// Through the PM's reply guard (`reply_guard`): what the person is told
+    /// is held until it is checked.
+    fn publish_checked(&mut self, squad: Option<&str>, event: Event) {
+        for event in self.reply_guard_event(event) {
+            self.publish_in_guarded(squad, event);
+        }
     }
 
     fn publish_in_guarded(&mut self, squad: Option<&str>, mut event: Event) {
@@ -2698,6 +2843,15 @@ impl Runtime {
         }
         // How the turn goes, for how it ends: a turn its engine's limit ended is kept as limited.
         let limited = self.watch_turn(&event);
+        // A conversation that outgrew its context is started afresh and asked again (`turn_end`):
+        // the engine's "Prompt is too long" is equipe's to handle, never a line on the person's screen.
+        if let Event::Error { session: Some(sid), message, .. } = &event
+            && turn_end::context_overflow(message)
+            && self.sessions.get(sid).is_some_and(|s| s.work.is_some() || s.claude_session.is_some())
+        {
+            crate::daemon_log!("equipe: session {sid}: its engine said the conversation outgrew its context; recovered in a fresh one, not shown");
+            return;
+        }
         // A run making the same call over and over: its ticket's next lane goes up a tier.
         if let Event::ToolUse { session, tool, target: Some(target), .. } = &event {
             self.watch_loop(*session, tool, target);
@@ -2707,8 +2861,11 @@ impl Runtime {
             self.watch_qa_budget(*session);
         }
         if let Event::TurnEnded { session, .. } = &event {
+            // A run that ticked nothing while its items are open hears so with its next turn.
+            self.remind_ticks(*session);
             self.tool_repeats.remove(session);
             self.qa_budgets.remove(session);
+            self.turn_budgets.remove(session);
             if !self.sign_out_after.is_empty() {
                 self.turn_ended_for_sign_out(*session);
             }
@@ -2723,6 +2880,7 @@ impl Runtime {
         let mut squad = squad.map(str::to_owned);
         let mut no_room = false;
         let mut to_draw = None;
+        let mut to_check = None;
         // A ticket whose premium-family spend just grew: told to the screens after.
         let mut premium_spent = None;
         if let Some(id) = event.session()
@@ -2735,6 +2893,13 @@ impl Runtime {
                 && finished.iter().any(|line| matches!(line, Entry::Reply { text } if has_visuals(text)))
             {
                 to_draw = Some((id, name.clone(), finished.clone()));
+            }
+            // A conversation's reply that shows pictures (not a ticket's run): each one checked, off the loop.
+            if let Some(name) = &squad
+                && session.work.is_none()
+                && finished.iter().any(|line| matches!(line, Entry::Reply { text } if text.contains("![")))
+            {
+                to_check = Some((id, name.clone(), session.cwd.clone(), finished.clone()));
             }
             // A member's turn, kept for the week's retro: who, on what, how long, how it ended.
             let turn = match (&event, &session.member, session.turn_began) {
@@ -2831,6 +2996,10 @@ impl Runtime {
                 }
                 if let Some(turn) = &turn {
                     let _ = journal.record_turn_use(turn, turn_use.as_ref());
+                    // The conversation's cache, kept as this turn left it, for its next turn's lifetime.
+                    if let (Some(short), Some(conversation)) = (self.cache_short.remove(&id), turn_use.as_ref().and_then(|u| u.session.as_deref())) {
+                        let _ = journal.cache_turn_ended(conversation, short, turn.ended);
+                    }
                     // Tokens spent on the premium family stay on the ticket, for the person to see.
                     if let (Some(ticket), Some(used)) = (turn.ticket, &turn_use)
                         && used.model.as_deref().is_some_and(|m| crate::tiers::is_premium(used.engine, m))
@@ -2843,6 +3012,9 @@ impl Runtime {
         }
         if let Some((id, name, finished)) = to_draw {
             self.draw_visuals(id, &name, &finished);
+        }
+        if let Some((id, name, cwd, finished)) = to_check {
+            self.check_pictures(id, &name, cwd, &finished);
         }
         if let Some((squad, ticket)) = premium_spent
             && let Some(t) = self.find_ticket(&squad, ticket)
@@ -2930,7 +3102,7 @@ impl Runtime {
 
     /// Whether no engine is signed in: neither Claude Code nor Codex.
     async fn nothing_signed_in(&mut self) -> bool {
-        first_ready_engine(&[Engine::Claude, Engine::Codex], &self.config.store, &self.config.claude_binary, &self.config.codex_binary).await.is_none()
+        first_ready_engine(&[Engine::Claude, Engine::Codex], &self.config.store, &*self.launcher, &self.config.claude_binary, &self.config.codex_binary).await.is_none()
     }
 
     /// The models the person's Codex CLI offers, its default first; kept a while.
@@ -3147,6 +3319,7 @@ impl Runtime {
             Command::CreateTicket { squad, draft } => self.person_creates(&squad, draft).await,
             Command::StopWork { squad, request, ticket, words } => self.person_stops(&squad, request, ticket, &words).await,
             Command::LiftStop { squad, stop } => self.lift_stop(&squad, stop),
+            Command::UndoStop { squad, stop } => self.undo_stop(&squad, stop).await,
             Command::EditTicket { squad, ticket, changes } => self.person_edits(&squad, ticket, changes).await,
             Command::EditTickets { squad, tickets, changes } => self.person_edits_many(&squad, tickets, changes).await,
             Command::MoveTicket { squad, ticket, status, before } => self.person_moves(&squad, ticket, status, before).await,
@@ -3467,14 +3640,14 @@ impl Runtime {
             Command::SaveRoutine { squad, routine } => self.save_routine(&squad, routine),
             Command::DeleteRoutine { squad, id } => self.delete_routine(&squad, id),
             Command::RunRoutine { squad, id } => {
-                let now = now_secs();
+                let now = self.now_secs();
                 self.run_routine(&squad, id, now).await;
             }
             Command::ApproveRoutine { squad, id } => self.approve_routine(&squad, id),
             Command::DeclineRoutine { squad, id } => self.decline_routine(&squad, id),
             Command::SetIdleWake { squad, hours } => self.set_idle_wake(&squad, hours).await,
             Command::SetNotify { squad, settings } => self.set_notify(&squad, settings),
-            Command::SetResting { squad, member, resting, stop } => self.set_resting(&squad, &member, resting, stop).await,
+            Command::SetResting { squad, member, resting, stop, why } => self.set_resting(&squad, &member, resting, stop, why.as_deref()).await,
             Command::WatchTicket { squad, ticket, watch } => self.watch_ticket(&squad, ticket, watch),
             Command::SetSignalOn { squad, project, name, on } => self.set_signal_on(&squad, &project, &name, on),
             Command::NewConversation { squad, session, project } => self.new_conversation(&squad, session, project),
@@ -4428,7 +4601,7 @@ runbooks and reports live there, and work across the projects or on running them
             return self.squad_error(squad, message);
         }
         let mut all = self.routines(squad);
-        routine.next_run = Some(routines::next_run(routine.when, now_secs(), &routines::Local));
+        routine.next_run = Some(routines::next_run(routine.when, self.now_secs(), &routines::Local));
         let full = all.len() >= MAX_ROUTINES;
         match all.iter_mut().find(|r| r.id == routine.id && routine.id != 0) {
             Some(old) => {
@@ -4493,6 +4666,24 @@ runbooks and reports live there, and work across the projects or on running them
                 self.keep_routines(squad, all);
                 return true;
             }
+            // Nor before the person came back with a second request: a retro of a first version nobody followed up.
+            if retro && !self.person_engaged(squad) {
+                crate::daemon_log!("equipe: {squad}: the weekly retro waits for the person's second request");
+                if let Some(r) = all.iter_mut().find(|r| r.id == id) {
+                    r.next_run = Some(routines::next_run(r.when, now, &routines::Local));
+                }
+                self.keep_routines(squad, all);
+                return true;
+            }
+            // A team younger than about a week has no week to look back on: its first retro waits for one.
+            if retro && !crate::retro::old_enough(self.journal(squad).and_then(Journal::born), now) {
+                crate::daemon_log!("equipe: {squad}: the weekly retro waits until the team is a week old");
+                if let Some(r) = all.iter_mut().find(|r| r.id == id) {
+                    r.next_run = Some(routines::next_run(r.when, now, &routines::Local));
+                }
+                self.keep_routines(squad, all);
+                return true;
+            }
             let mut text = if retro { self.retro_message(squad, &routine, now) } else { routines::message(&routine) };
             if retro {
                 self.retros.insert(pm, now);
@@ -4515,7 +4706,7 @@ runbooks and reports live there, and work across the projects or on running them
 
     /// Each minute: the routines due, run; a run missed for long, let go.
     async fn run_due_routines(&mut self) {
-        let now = now_secs();
+        let now = self.now_secs();
         let squads: Vec<String> = self.journals.keys().cloned().collect();
         for squad in squads {
             let all = self.routines(&squad);
@@ -4912,7 +5103,7 @@ runbooks and reports live there, and work across the projects or on running them
                     (None, _) if spec.access == Access::EditFiles => [Engine::Claude, Engine::Codex],
                     (None, _) => [Engine::Codex, Engine::Claude],
                 };
-                match first_ready_engine(&preference, &self.config.store, &self.config.claude_binary, &self.config.codex_binary).await {
+                match first_ready_engine(&preference, &self.config.store, &*self.launcher, &self.config.claude_binary, &self.config.codex_binary).await {
                     Some(engine) => engine,
                     // Nothing signed in, but a Token Factory key: Nemotron, on Codex's agent.
                     None if self.nebius_ready() => {
@@ -5030,7 +5221,7 @@ runbooks and reports live there, and work across the projects or on running them
                 }
             }
             Engine::Claude => {
-                match claude_code::auth_status(&self.config.claude_binary).await {
+                match self.launcher.claude_auth_status(&self.config.claude_binary).await {
                     Ok(Some(status)) if status.logged_in => {
                         if let Some(plan) = status.subscription_type {
                             self.plan_types.insert(Engine::Claude, plan);
@@ -5060,9 +5251,12 @@ runbooks and reports live there, and work across the projects or on running them
         let opened_in = project_of(&spec.cwd);
         let member = match (&squad, spec.role.as_deref()) {
             (Some(squad), Some(role)) => {
-                let role = if role == "po" { roles::PM } else { role };
+                // `frontend` and `backend` from an older screen or the platform join as the software engineer,
+                // named as they were asked for (`frontend`), like the members of before.
+                let asked = if role == "po" { roles::PM } else { role };
+                let role = roles::canonical(asked);
                 // A member moving engines keeps its name.
-                let name = self.engines.name_for(id).filter(|n| self.member_id(squad, n).is_none()).unwrap_or_else(|| self.free_name(squad, role));
+                let name = self.engines.name_for(id).filter(|n| self.member_id(squad, n).is_none()).unwrap_or_else(|| self.free_name(squad, asked));
                 Some(Member { role: role.to_owned(), name })
             }
             _ => None,
@@ -5580,8 +5774,20 @@ runbooks and reports live there, and work across the projects or on running them
             self.publish(Event::Thread { session: id, project: about.clone() });
         }
         self.publish_said(id, &text, false);
-        // What the person writes in is what the squad writes for them.
-        if let (Some(squad), Some(language)) = (self.sessions.get(&id).and_then(|s| s.squad.clone()), crate::language::detect(&text))
+        // What the person writes in is what the squad writes for them: their
+        // own words only — never the platform's notes (a monitor's nudge is
+        // English whatever they write in; read as theirs, it turned a Korean
+        // founder's squad to English after every wake) nor equipe's hidden
+        // note under a message.
+        let persons: String = split_said(&text, &self.system_said).into_iter().filter(|(system, _)| !system).map(|(_, part)| part).collect::<Vec<_>>().join("\n\n");
+        // Locked over their last messages (`language::locked`): one in another language doesn't move it.
+        let earlier: Vec<String> = self
+            .sessions
+            .get(&id)
+            .map(|s| s.transcript.entries().iter().rev().filter_map(|e| if let Entry::User { text, .. } = e { Some(text.clone()) } else { None }).take(12).collect())
+            .unwrap_or_default();
+        let language = crate::language::locked(std::iter::once(persons.as_str()).chain(earlier.iter().map(String::as_str)));
+        if let (Some(squad), Some(language)) = (self.sessions.get(&id).and_then(|s| s.squad.clone()), language)
             && let Some(journal) = self.journal(&squad)
             && journal.language().as_deref() != Some(language)
         {
@@ -5631,7 +5837,7 @@ runbooks and reports live there, and work across the projects or on running them
         let mut parts: Vec<turn_context::Part> = Vec::new();
         let whole = about.is_none() && overview.is_some();
         if let Some(project) = &about {
-            parts.push(turn_context::Part::every_time("scope", format!("[equipe: the person is looking at the project {project} — new work is for it unless they say otherwise]")));
+            parts.push(turn_context::Part::every_time("scope", format!("[equipe: the person is looking at the project {project} — new work is for it unless they say otherwise. Your answer shows in its chat only: say only its part there — another project's news reaches that project's chat with its work]")));
         } else if whole {
             parts.push(turn_context::Part::every_time("scope", turn_context::WHOLE_SQUAD_FRAMING.to_owned()));
         }
@@ -5964,7 +6170,7 @@ runbooks and reports live there, and work across the projects or on running them
     /// each said whole the first time in its conversation, then only as it
     /// changes ([`turn_context`]) — decided once it is known whether this
     /// turn goes on in the same conversation or a fresh one.
-    fn start_turn_with(&mut self, id: SessionId, parts: Vec<turn_context::Part>, body: String) {
+    fn start_turn_with(&mut self, id: SessionId, mut parts: Vec<turn_context::Part>, body: String) {
         // A run whose workspace is still being made takes no turn yet: what
         // comes for it waits, as a memo does, for its first turn's end.
         if let Some(session) = self.sessions.get_mut(&id)
@@ -5980,6 +6186,8 @@ runbooks and reports live there, and work across the projects or on running them
         if self.hold_for_limit(id, &turn_context::full(&parts, &body)) {
             return;
         }
+        self.pm_turn_seen(id, &body);
+        self.reply_turn_starts(id);
         if let Some(session) = self.sessions.get_mut(&id) {
             session.answers_person = false;
             session.turn_began = Some(now_secs());
@@ -6001,33 +6209,32 @@ runbooks and reports live there, and work across the projects or on running them
             Some(handoff) => Some(handoff),
             None => self.rotate_context(id, &body),
         };
+        // The machine's own credentials, by name: a block of the briefing, said once per conversation and then only
+        // as it changes — never in the charter. They are probed in the background, so the first turn after a daemon
+        // start often has none yet, and Claude Code keeps the system prompt a conversation began with: in the
+        // charter, a conversation begun before the probe answered never heard of them (a hosted team's PM,
+        // 2026-11-21..30, had the line on some turns and not on others).
+        if let Some(part) = self.machine_part(id) {
+            parts.push(part);
+        }
+        // The rules that hold now, for a PM at its desk: its conversation keeps the charter it began with, so a
+        // rule a release added reaches it here too (`standing_rules`). Said once per conversation, then only as they change.
+        if let Some(squad) = self.sessions.get(&id).filter(|s| s.is_pm() && s.work.is_none()).and_then(|s| s.squad.clone()) {
+            let hands_off = self.autonomy_mode(&squad) == equipe_protocol::autonomy::Autonomy::Full;
+            parts.push(turn_context::Part::told(crate::standing_rules::KEY, Some(crate::standing_rules::block(hands_off))));
+        }
         // The blocks in front, as this conversation has been told them so far.
         let (prompt, mut context_parts) = if parts.is_empty() { (body.clone(), Vec::new()) } else { self.compose_turn(id, &parts, &body) };
-        if !context_parts.is_empty() {
-            context_parts.push(turn_context::Measure { key: "message", full: body.len(), sent: body.len() });
-            if let Some(opening) = &opening {
-                context_parts.push(turn_context::Measure { key: "opening", full: opening.len(), sent: opening.len() });
-            }
-        }
-        let prompt = match opening {
-            Some(opening) => format!("{opening}\n\n{prompt}"),
-            None => prompt,
-        };
+        turn_plan::measure_message(&mut context_parts, &body, opening.as_deref());
         // A member that just moved engines: equipe's brief of where it was.
         // The brief is the member's; its first run's first turn carries it
         // when that comes before a turn at its desk.
         let member = self.sessions.get(&id).and_then(|s| s.run_of);
         let brief = self.engines.brief_for(id).or_else(|| member.and_then(|m| self.engines.brief_for(m)));
-        let prompt = match brief {
-            Some(brief) => format!("{brief}\n\n{prompt}"),
-            None => prompt,
-        };
         // Where the person looks from, when that changed since it was last told:
         // from another machine, nothing of this Mac's is theirs to open.
-        let prompt = match self.screens_note(id) {
-            Some(note) => format!("[equipe: {note}]\n\n{prompt}"),
-            None => prompt,
-        };
+        let screens = self.screens_note(id);
+        let prompt = turn_plan::framed_prompt(prompt, opening, brief, screens);
         // The squad's memory as its files say now — the person's edits in Finder
         // included, its index brought up to date before their changes are saved.
         watchdog::mark("turn start: squad memory");
@@ -6105,84 +6312,39 @@ runbooks and reports live there, and work across the projects or on running them
             Some(sq) if board_tools && !lite => self.mcp_for_member(sq, id),
             _ => Default::default(),
         };
-        // The machine's own command-line credentials, by name: so a member picks one that works first.
-        let machine = if board_tools && !lite { self.machine_briefing() } else { None };
         let Some(session) = self.sessions.get(&id) else {
             return;
         };
         let browses_freely = browser.is_some() && matches!(mode, Mode::Auto | Mode::Full);
-        // Code run in the browser's own process is outside any sandbox: in auto
-        // the person sees the code and says yes; in full it runs. On a hosted
-        // team's machine, which is the sandbox, it runs.
-        let ask_tools: Vec<String> =
-            if browser.is_some() && mode == Mode::Auto && !crate::autonomy::sandbox_machine() {
-                std::iter::once(permissions::BROWSER_CODE.to_owned())
-                    .chain(profile_browsers.iter().map(|(p, _)| format!("mcp__{}__browser_run_code_unsafe", browser::server_name(Some(&p.name)))))
-                    .collect()
-            } else {
-                Vec::new()
-            };
+        let sandbox_machine = crate::autonomy::sandbox_machine();
+        let ask_tools = turn_plan::ask_tools(browser.is_some(), mode, sandbox_machine, &profile_browsers);
         // A run's servers say which run they serve, on every call.
         let run_key = session.run_of.and(session.work.as_ref()).map(|w| equipe_protocol::rpc::RunKey { session: id, ticket: w.ticket, generation: w.execution_generation });
         let run_arg = run_key.map(|k| k.arg());
-        let mcp_config = match (&squad, &session.member, &self.config.equipe_binary) {
-            (Some(squad), Some(m), Some(binary)) if board_tools => {
-                let mut servers = json!({ MCP_SERVER: {
-                    "type": "stdio",
-                    "command": binary,
-                    "args": ["mcp", "--squad", squad, "--member", m.name, "--role", m.role, "--home", self.config.home],
-                }});
-                if branding && let Some(args) = servers[MCP_SERVER]["args"].as_array_mut() {
-                    args.push(json!("--branding"));
-                }
-                // A light design QA session's few tools.
-                if lite && let Some(args) = servers[MCP_SERVER]["args"].as_array_mut() {
-                    args.push(json!("--qa-lite"));
-                }
-                if let Some(run) = &run_arg && let Some(args) = servers[MCP_SERVER]["args"].as_array_mut() {
-                    args.extend([json!("--run"), json!(run)]);
-                }
-                if let Some(port) = browser {
-                    servers[browser::SERVER] = browser::entry(port);
-                }
-                for (profile, port) in &profile_browsers {
-                    servers[browser::server_name(Some(&profile.name))] = browser::entry(*port);
-                }
-                if desktop {
-                    servers[DESKTOP_SERVER] = json!({
-                        "type": "stdio",
-                        "command": binary,
-                        "args": ["mcp", "--server", DESKTOP_SERVER, "--squad", squad, "--member", m.name, "--role", m.role, "--home", self.config.home],
-                    });
-                    if let Some(run) = &run_arg && let Some(args) = servers[DESKTOP_SERVER]["args"].as_array_mut() {
-                        args.extend([json!("--run"), json!(run)]);
-                    }
-                }
-                if let Some(design) = &design {
-                    servers[DESIGN_SERVER] = json!({ "type": "stdio", "command": design, "args": ["mcp"] });
-                }
-                if phone {
-                    servers[crate::phone::SERVER] = json!({
-                        "type": "stdio",
-                        "command": binary,
-                        "args": ["mcp", "--server", crate::phone::SERVER, "--squad", squad, "--member", m.name, "--role", m.role, "--home", self.config.home],
-                    });
-                    if let Some(run) = &run_arg && let Some(args) = servers[crate::phone::SERVER]["args"].as_array_mut() {
-                        args.extend([json!("--run"), json!(run)]);
-                    }
-                }
-                // The squad's outside servers: equipe's proxy, which holds no
-                // credential (the daemon adds it); the engine-signed fallback by address.
-                let proxy = crate::squad_mcp::ProxyCommand { binary: binary.clone(), squad: squad.clone(), member: m.name.clone(), home: self.config.home.clone() };
-                for (server, credential) in &outside {
-                    servers[server.name.as_str()] = crate::squad_mcp::claude_entry(server, credential, &proxy);
-                }
-                // A key no longer goes in a config file: one an earlier equipe wrote goes.
-                let _ = std::fs::remove_file(crate::squad_mcp::private_config_path(&self.config.home, id));
-                Some(json!({ "mcpServers": servers }).to_string())
-            }
+        // equipe's servers and the squad's outside ones, for a member with the board's tools.
+        let servers = match (&squad, &session.member, &self.config.equipe_binary) {
+            (Some(squad), Some(member), Some(binary)) if board_tools => Some(turn_plan::Servers {
+                binary,
+                squad,
+                member,
+                home: &self.config.home,
+                branding,
+                lite,
+                run: run_arg.as_deref(),
+                browser,
+                profile_browsers: &profile_browsers,
+                desktop,
+                design: design.as_deref(),
+                phone,
+                outside: &outside,
+            }),
             _ => None,
         };
+        let mcp_config = servers.as_ref().map(|servers| {
+            // A key no longer goes in a config file: one an earlier equipe wrote goes.
+            let _ = std::fs::remove_file(crate::squad_mcp::private_config_path(&self.config.home, id));
+            servers.claude_config()
+        });
         let home = squad.as_deref().map(|s| squad_home::path(&self.config.home, s));
         let memory = squad_memory::for_charter(&facts);
         // A member's skills: written as a plugin for Claude Code, as files for
@@ -6253,29 +6415,11 @@ runbooks and reports live there, and work across the projects or on running them
             skill_plugin = Some((dir, offered));
             charter
         });
-        // Told of its outside servers only when it has some: nobody else's charter changes.
-        let charter = charter.map(|text| match crate::squad_mcp::charter_note(&outside.iter().map(|(server, _)| server).collect::<Vec<_>>()) {
-            Some(note) => format!("{text}\n\n{note}"),
-            None => text,
-        });
-        // Those it would have but doesn't this turn: why, in a line, so it never guesses.
-        let charter = charter.map(|text| match squad_mcp::unavailable_note(&unavailable) {
-            Some(note) => format!("{text}\n\n{note}"),
-            None => text,
-        });
-        let charter = charter.map(|text| match &machine {
-            Some(note) => format!("{text}\n\n{note}"),
-            None => text,
-        });
-        // The PM's design-library search, to show references with: what it is for.
         let member_role = session.member.as_ref().map(|m| m.role.clone()).unwrap_or_default();
-        let charter = charter.map(|text| match crate::squad_mcp::reference_note(&outside.iter().map(|(server, _)| server).collect::<Vec<_>>(), &member_role) {
-            Some(note) => format!("{text} {note}"),
-            None => text,
-        });
+        let charter = charter.map(|text| turn_plan::with_server_notes(text, &outside, &unavailable, &member_role));
         // What a PM's turn carries, block by block, kept for `equipe usage --pm-context`.
         if !context_parts.is_empty() {
-            self.keep_turn_context(id, &context_parts, charter.as_deref(), memory.as_deref(), machine.as_deref());
+            self.keep_turn_context(id, &context_parts, charter.as_deref(), memory.as_deref());
         }
         watchdog::mark("turn start: engine");
         let (cwd, access, resume, history, ticket, add_dirs) = match &session.work {
@@ -6291,6 +6435,17 @@ runbooks and reports live there, and work across the projects or on running them
                 };
                 // A design QA ticket's precheck report and pictures, kept beside the squad's journal.
                 read.extend(squad.as_deref().map(|s| design_qa::precheck_dir(&self.config.home, s, work.ticket)).filter(|d| d.is_dir() && *d != work.cwd));
+                // A designer on a design QA ticket reads the squad's whole design QA folder: the shots and crops it is
+                // shown may sit under the change's folder, or be written after the turn began (Team Aman's T-61 and
+                // T-62: "Read was denied on the shots and crops").
+                let checks_one = |s: &str| self.journals.get(s).is_some_and(|j| j.tickets().unwrap_or_default().iter().any(|t| t.design_qa == Some(work.ticket) && t.id != work.ticket));
+                if let Some(s) = squad.as_deref().filter(|s| checks_one(s)) {
+                    let all = crate::journal::squad_dir(&self.config.home, s).join("design-qa");
+                    if std::fs::create_dir_all(&all).is_ok() && !read.contains(&all) && all != work.cwd {
+                        read.retain(|d| !d.starts_with(&all));
+                        read.push(all);
+                    }
+                }
                 let writes = (edits_code || work.kind.in_home()) && work.sandbox.is_some();
                 (work.cwd.clone(), access_for(mode, writes), work.claude_session.clone(), work.history.clone(), Some(work.ticket), read)
             }
@@ -6304,6 +6459,7 @@ runbooks and reports live there, and work across the projects or on running them
                 (session.cwd.clone(), access, session.claude_session.clone(), session.history.clone(), None, read)
             }
         };
+        self.note_charter(id, resume.as_deref(), charter.as_deref());
         // A member in Auto that may write is fenced in by the operating system; what it
         // can't do inside the fence, and anything Ask needs, goes to the person.
         let member_rules = session.member.is_some();
@@ -6315,7 +6471,6 @@ runbooks and reports live there, and work across the projects or on running them
         if let Some(dir) = &builds {
             let _ = std::fs::create_dir_all(dir);
         }
-        let mut env: Vec<(String, String)> = builds.iter().map(|d| ("CARGO_TARGET_DIR".to_owned(), d.to_string_lossy().into_owned())).collect();
         // Its own temporary folder too, one per lane: ticket numbers are per squad,
         // so a `/tmp/t84` is as likely another squad's, and nothing could tell
         // whose it was once the ticket ended. This one is exactly the lane's, and
@@ -6323,55 +6478,30 @@ runbooks and reports live there, and work across the projects or on running them
         let scratch = squad.as_deref().zip(session.name()).map(|(squad, name)| journal::lane_tmp_dir(&self.config.home, squad, ticket, name));
         if let Some(dir) = &scratch {
             let _ = std::fs::create_dir_all(dir);
-            env.extend(crate::disk::lane_tmp_env(dir));
         }
-        // No incremental state: it was most of a member's build folder (up to
-        // 11 GB of one), for faster rebuilds of what it changes, and the disk
-        // ran out for it.
-        if builds.is_some() {
-            env.push(("CARGO_INCREMENTAL".to_owned(), "0".to_owned()));
-        }
-        // Leaner Rust builds unless the squad says otherwise: debug info is most of a target's size.
-        if builds.is_some()
-            && let Some(debug) = squad.as_deref().and_then(|s| self.journals.get(s)).map(Journal::build_debug).and_then(|d| d.cargo_value())
-        {
-            env.push(("CARGO_PROFILE_DEV_DEBUG".to_owned(), debug.to_owned()));
-        }
-        // The person's kept values for members' commands (login autopilot):
-        // in the environment of this run only, never in a file or a prompt.
-        if session.member.is_some()
-            && let Some(squad) = squad.as_deref()
-        {
-            env.extend(self.member_run_env(squad));
-            // Keys the member asked its commands to get (`secret_use`), where it may still have them.
-            env.extend(self.secret_env_for(squad, id));
-        }
-        // A member's commands know they are a member's: `equipe browser` refuses there.
-        if let Some(m) = &session.member {
-            env.push((guard::MEMBER_ENV.to_owned(), m.name.to_string()));
-            // And whose run they are, which outlives the shell that started them (`leftovers::orphans`).
-            if let Some(squad) = squad.as_deref() {
-                env.push((crate::leftovers::RUN_ENV.to_owned(), crate::leftovers::run_tag(squad, id, ticket.map(u64::from))));
-            }
-            // And which ticket it is on, for the tools it runs: equipe cloud's platform tools record it on
-            // what they start (an A/B test), so cancelling the ticket stops it.
-            if let Some(ticket) = ticket {
-                env.push(cost_levers::ticket_env(u64::from(ticket)));
-            }
-            // And on which engine, for what they run outside its sandbox (`equipe design second-look`).
-            env.push((crate::design::critique::MEMBER_ENGINE_ENV.to_owned(), crate::design::critique::member_engine_value(session.engine).to_owned()));
-            // And who reviews its design work this turn, and why (`equipe design critique`, `second-look`).
-            if let Some(squad) = squad.as_deref() {
-                let reviewer = self.design_reviewer(squad, session.engine);
-                env.push((crate::design::reviewer::REVIEWER_ENV.to_owned(), serde_json::to_string(&reviewer).unwrap_or_default()));
-            }
-        }
-        // Claude Code's cap on subagents at once, where the squad set it;
-        // Codex's goes in its thread's config (`codex_app::TurnRequest::subagents`).
-        if let (Some(sub), Some(at_once)) = (subagents.filter(|s| s.engine == Engine::Claude), set_at_once) {
-            debug_assert_eq!(sub.at_once, at_once);
-            env.push((CLAUDE_SUBAGENTS_ENV.to_owned(), at_once.to_string()));
-        }
+        let build_debug = builds.as_ref().and(squad.as_deref()).and_then(|s| self.journals.get(s)).map(Journal::build_debug).and_then(|d| d.cargo_value());
+        // The person's kept values, and the keys the member asked its commands to get (`secret_use`), where it may still have them.
+        let kept = match (&session.member, squad.as_deref()) {
+            (Some(_), Some(squad)) => self.member_run_env(squad).into_iter().chain(self.secret_env_for(squad, id)).collect(),
+            _ => Vec::new(),
+        };
+        let member_env = session.member.as_ref().map(|m| turn_plan::MemberEnv {
+            name: &m.name,
+            engine: session.engine,
+            session: id,
+            squad: squad.as_deref(),
+            ticket,
+            reviewer: squad.as_deref().map(|s| serde_json::to_string(&self.design_reviewer(s, session.engine)).unwrap_or_default()),
+        });
+        let mut env = turn_plan::env(turn_plan::EnvParts {
+            builds: builds.as_deref(),
+            scratch: scratch.as_deref(),
+            build_debug,
+            kept,
+            member: member_env,
+            subagents,
+            at_once: set_at_once,
+        });
         // Context: the standard window unless allowed larger, and the engine's own compaction at the budget.
         let compact_at = if session.member.is_some() && has_tools(session) {
             let journal = squad.as_deref().and_then(|s| self.journals.get(s));
@@ -6384,26 +6514,24 @@ runbooks and reports live there, and work across the projects or on running them
         } else {
             None
         };
-        let writable: Vec<String> = builds.iter().chain(scratch.iter()).map(|d| d.to_string_lossy().into_owned()).collect();
-        let fenced = member_rules && access == claude_code::Access::EditFiles && mode == Mode::Auto;
-        // Directories added for reading stay read-only in every mode, and no other
-        // squad's home is read at all. Where the guard is asked, it keeps the
-        // directories read only — the file tools out, and a command's writes,
-        // with the operating system's fence besides — and copying out of one
-        // is reading it: Claude Code's own rule for a directory takes `cp`'s
-        // source for a write, and refused it.
+        // A reviewer on its review also writes its own copy of the change it checks (`review_gate`).
+        let review_copy = squad.as_deref().and_then(|s| self.review_copy_of(s, id));
+        let writable: Vec<String> = builds.iter().chain(scratch.iter()).chain(review_copy.iter()).map(|d| d.to_string_lossy().into_owned()).collect();
+        let reviewer = session.member.as_ref().is_some_and(|m| matches!(roles::canonical(&m.role), "qa" | roles::SECURITY));
+        // A ticket's worktree its member writes: whatever ends the turn — done, failed, stopped, a credit or
+        // spending stop — what it made so far is committed on its branch (`wip:`), so a resume starts from it.
+        let checkpoint = session
+            .work
+            .as_ref()
+            .filter(|w| !w.kind.in_home() && access != claude_code::Access::ReadOnly)
+            .and_then(|w| w.sandbox.clone().map(|sb| (sb, w.ticket)));
+        // A hosted team's machine is the sandbox itself: no fence inside it. Its Linux image has no bubblewrap or socat,
+        // so Claude Code said "Sandbox disabled: bubblewrap (bwrap) not installed, socat not installed" on every turn
+        // there and ran unfenced anyway (equipereul-eopge-mz02, 2026-11-30); what only touches the machine is allowed
+        // by `sandbox_machine_allows`, and the deny rules hold either way.
+        let fenced = turn_plan::fenced(member_rules, access, mode, sandbox_machine);
         let other_homes = squad.as_deref().map(|s| squad_home::others(&self.config.home, s)).unwrap_or_default();
-        let deny: Vec<String> = if member_rules {
-            let rule = |tool: &str, dir: &Path| format!("{tool}(/{}/**)", dir.display());
-            add_dirs
-                .iter()
-                .filter(|_| !guarded)
-                .flat_map(|d| [rule("Edit", d), rule("Write", d)])
-                .chain(other_homes.iter().flat_map(|d| [rule("Read", d), rule("Edit", d)]))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let deny = turn_plan::deny_rules(member_rules, guarded, &add_dirs, &other_homes);
         let mut hooks = guarded.then(|| self.config.equipe_binary.as_deref().map(|binary| guard::hooks(binary, &cwd, &add_dirs))).flatten();
         // A screenshot it already looked at isn't read again: it is in its
         // context, and each model call pays for it again (`image_repeat`).
@@ -6456,66 +6584,6 @@ runbooks and reports live there, and work across the projects or on running them
                     }
                     fallback = model.as_deref().and_then(|m| self.codex_fallback(m, effort.as_deref()));
                 }
-                // equipe's servers only, as Claude Code gets them: the board's tools
-                // never ask; the browser's and the desktop's ask unless the mode lets them.
-                let servers = match (&squad, &session.member, &self.config.equipe_binary) {
-                    (Some(squad), Some(m), Some(binary)) if board_tools => {
-                        let args = |server: Option<&str>| {
-                            let mut args: Vec<String> = vec!["mcp".into()];
-                            if let Some(server) = server {
-                                args.extend(["--server".into(), server.into()]);
-                            }
-                            args.extend(["--squad", squad, "--member", &m.name, "--role", &m.role, "--home"].map(str::to_owned));
-                            args.push(self.config.home.to_string_lossy().into_owned());
-                            if lite && server.is_none() {
-                                args.push("--qa-lite".to_owned());
-                            }
-                            if let Some(run) = &run_arg {
-                                args.extend(["--run".to_owned(), run.clone()]);
-                            }
-                            args
-                        };
-                        let mut servers = json!({ MCP_SERVER: codex_app::mcp_server(binary, &args(None), true) });
-                        // No subagents of its own: equipe's helpers, on the board's server.
-                        if helped {
-                            helping::offer(&mut servers[MCP_SERVER]);
-                        }
-                        // A call that waits on the person (`ask_person`, `sign_in`)
-                        // holds the turn until they answer, as Claude Code's does.
-                        servers[MCP_SERVER]["tool_timeout_sec"] = json!(board_call_timeout_secs());
-                        if let Some(port) = browser {
-                            servers[browser::SERVER] = codex_app::mcp_http_server(&format!("http://localhost:{port}/mcp"), browses_freely);
-                        }
-                        for (profile, port) in &profile_browsers {
-                            servers[browser::server_name(Some(&profile.name))] = codex_app::mcp_http_server(&format!("http://localhost:{port}/mcp"), browses_freely);
-                        }
-                        if desktop {
-                            let mut server = codex_app::mcp_server(binary, &args(Some(DESKTOP_SERVER)), matches!(mode, Mode::Auto | Mode::Full));
-                            // What may send in the person's name waits for their yes.
-                            server["tool_timeout_sec"] = json!(person_call_timeout_secs());
-                            servers[DESKTOP_SERVER] = server;
-                        }
-                        if let Some(design) = &design {
-                            servers[DESIGN_SERVER] = codex_app::mcp_server(design, &["mcp".to_owned()], matches!(mode, Mode::Auto | Mode::Full));
-                        }
-                        // Only the ticket's own device: approved in every mode it is offered in.
-                        // Booting one takes a minute or two, and installing its tools
-                        // waits for the person's yes: past Codex's default wait.
-                        if phone {
-                            let mut server = codex_app::mcp_server(binary, &args(Some(crate::phone::SERVER)), true);
-                            server["tool_timeout_sec"] = json!(person_call_timeout_secs());
-                            servers[crate::phone::SERVER] = server;
-                        }
-                        // The squad's outside servers: equipe's proxy (the fallback: by address, Codex finding its own sign-in).
-                        let proxy = crate::squad_mcp::ProxyCommand { binary: binary.clone(), squad: squad.clone(), member: m.name.clone(), home: self.config.home.clone() };
-                        for (server, credential) in &outside {
-                            servers[server.name.as_str()] = crate::squad_mcp::codex_entry(server, matches!(mode, Mode::Auto | Mode::Full), credential, &proxy);
-                        }
-                        Some(servers)
-                    }
-                    _ => None,
-                };
-                let writable: Vec<PathBuf> = writable.iter().map(PathBuf::from).collect();
                 // A member that checks a ticket's work without changing it — QA, a reviewer —
                 // runs its tests and builds in a disposable copy of the project: Codex's
                 // read-only sandbox would refuse even a test runner's cache, and its
@@ -6532,251 +6600,72 @@ runbooks and reports live there, and work across the projects or on running them
                 let refused_retry = provider.is_none().then(|| self.refused_handoff(id));
                 let claude_instead = squad.as_deref().filter(|s| provider.is_none() && self.claude_open(s)).and(session.name()).map(str::to_owned);
                 let (steer_tx, steer_rx) = mpsc::unbounded_channel::<String>();
-                // What equipe itself says into the turn: a change to a copy's source undone.
                 let say_in_turn = steer_tx.clone();
                 steer = Some(steer_tx);
                 let (stop_tx, stop_rx) = oneshot::channel::<()>();
                 stop = Some(stop_tx);
                 let (stop_sub_tx, stop_sub_rx) = mpsc::unbounded_channel::<String>();
                 stop_subagent = Some(stop_sub_tx);
-                // What Codex asks goes to the person as Claude Code's permission prompts do.
-                let (ask_tx, mut ask_rx) = mpsc::unbounded_channel::<codex_app::Ask>();
+                let (ask_tx, ask_rx) = mpsc::unbounded_channel::<codex_app::Ask>();
                 let asker = session_member(session);
                 // Who its engine works for, noted off the loop as it starts (`crate::engine_bind`).
                 let bind_as = session.member.as_ref().and(asker.clone());
-                let asker_run = run_key;
-                let forward = internal.clone();
-                tokio::spawn(async move {
-                    while let Some(ask) = ask_rx.recv().await {
-                        let Some(who) = &asker else {
-                            let _ = ask.answer.send(false);
-                            continue;
-                        };
-                        let (tx, rx) = oneshot::channel();
-                        let arguments = json!({ "tool_name": ask.tool, "input": ask.input });
-                        let call = ToolCall { squad: who.squad.clone(), member: who.member.clone(), name: permissions::APPROVE_TOOL.into(), arguments, run: asker_run };
-                        let _ = forward.send(Internal::Ask(call, tx));
-                        let answer = ask.answer;
-                        tokio::spawn(async move {
-                            let allowed = rx.await.ok().and_then(|r| serde_json::from_str::<Value>(&r.text).ok()).is_some_and(|v| v["behavior"] == "allow");
-                            let _ = answer.send(allowed);
-                        });
-                    }
-                });
-                tokio::spawn(async move {
-                    let emit = |event| {
-                        let _ = internal.send(Internal::Event(Box::new(event)));
-                    };
-                    let mut streamed = false;
-                    let mut retried = false;
-                    // equipe's framing of a design session's turn goes as a developer message, the
-                    // person's words as theirs: OpenAI's safety check reads instructions in the
-                    // person's message that they didn't write as possibly unintended activity.
-                    let (asked, framing) = crate::design::session::framing_apart(&prompt);
-                    // A checking turn in its copy, told where it is; where no copy can be
-                    // made (no git, no copy-on-write), read-only as before.
-                    let mut cwd = cwd;
-                    let mut copy = None;
-                    if let Some(at) = copy_at {
-                        let project = cwd.clone();
-                        match tokio::task::spawn_blocking(move || crate::check_copy::prepare(&project, &at)).await {
-                            Ok(Ok(made)) => copy = Some(made),
-                            Ok(Err(why)) => crate::daemon_log!("equipe: session {id} checks read-only in {}: no copy ({why})", cwd.display()),
-                            Err(_) => {}
-                        }
-                    }
-                    let framing = match (&copy, framing) {
-                        (Some(made), framing) => {
-                            let note = crate::check_copy::framing(made, &cwd);
-                            Some(framing.map_or_else(|| note.clone(), |f| format!("{f}\n\n{note}")))
-                        }
-                        (None, framing) => framing,
-                    };
-                    if let Some(made) = &copy {
-                        cwd = made.cwd.clone();
-                    }
-                    // Its source checked as the turn goes, after each tool that could
-                    // write: a change undone at once, and the member told in the turn.
-                    let (poke, mut poked) = mpsc::unbounded_channel::<()>();
-                    let checker = copy.as_ref().map(|made| {
-                        let (root, internal) = (made.root.clone(), internal.clone());
-                        tokio::spawn(async move {
-                            while poked.recv().await.is_some() {
-                                while poked.try_recv().is_ok() {}
-                                let at = root.clone();
-                                if let Ok(Ok(undone)) = tokio::task::spawn_blocking(move || crate::check_copy::undo_changes(&at)).await
-                                    && !undone.is_empty()
-                                {
-                                    crate::daemon_log!("equipe: session {id} changed its copy's source; undone: {}", undone.join(", "));
-                                    let _ = say_in_turn.send(crate::check_copy::undone_note(&undone));
-                                    let text = crate::i18n::core(lang).fill("notice.check_copy_undone", &[("files", crate::check_copy::listed(&undone))]);
-                                    let _ = internal.send(Internal::Event(Box::new(Event::Notice { undo: None, session: id, text })));
-                                }
-                            }
-                        })
-                    });
-                    let poke = checker.is_some().then_some(poke);
-                    let request = codex_app::TurnRequest {
-                        prompt: &asked,
-                        model: model.as_deref(),
-                        effort: effort.as_deref(),
-                        access,
-                        resume: resume.as_deref(),
-                        fork: false,
-                        fresh_prompt: None,
-                        web_search: false,
-                        instructions: charter.as_deref(),
-                        framing: framing.as_deref(),
-                        mcp_servers: servers.as_ref(),
-                        writable: &writable,
-                        checks: copy.is_some(),
-                        env: &env,
-                        provider: provider.as_ref(),
-                        subagents: subagents.and(set_at_once),
-                        compact_at,
-                    };
-                    // The person's changes to the squad's folder saved first (off the loop): what it writes is its own.
-                    if let Some(saved) = saved_first {
-                        let _ = saved.await;
-                    }
-                    if let Some(port) = browser {
-                        browser::ready(port, Duration::from_secs(90)).await;
-                    }
-                    let controls = codex_app::Controls { steering: Some(steer_rx), asks: Some(ask_tx), stop: Some(stop_rx), stop_subagent: Some(stop_sub_rx), fallback, refused_retry, ..Default::default() };
-                    let mut bound: Option<crate::engine_bind::Bound> = None;
-                    let outcome = codex_app::run_turn_with(&binary, &cwd, request, controls, |activity| {
-                        if matches!(activity, Activity::Text(_)) {
-                            streamed = true;
-                        }
-                        if let (Some(poke), Activity::ToolDone(done)) = (&poke, &activity)
-                            && crate::check_copy::may_write(&done.name)
-                        {
-                            let _ = poke.send(());
-                        }
-                        match activity {
-                            // Said as it happens, in the person's words: the turn goes on afresh.
-                            Activity::RefusedRetried => {
-                                retried = true;
-                                crate::daemon_log!("equipe: OpenAI refused a turn of session {id} as possibly unintended activity; asked again in a fresh thread");
-                                emit(Event::Notice { undo: None, session: id, text: crate::i18n::core(lang).get("notice.codex_refused_retry").to_owned() });
-                            }
-                            // Token Factory bills per token: no plan, no limits to show.
-                            Activity::Limits(_) if nebius => {}
-                            Activity::Limits(limits) => {
-                                let _ = internal.send(Internal::CodexLimits(Some(limits)));
-                            }
-                            Activity::Engine { pid } => {
-                                if let Some(member) = &bind_as {
-                                    bound = Some(crate::engine_bind::bind(pid, member.clone()));
-                                }
-                                let _ = internal.send(Internal::EngineStarted { session: id, pid });
-                            }
-                            Activity::SubagentHeard { id: sub } => {
-                                let _ = internal.send(Internal::SubagentHeard { session: id, id: sub });
-                            }
-                            Activity::Settled(why) => {
-                                let _ = internal.send(Internal::TurnSettled { session: id, why });
-                            }
-                            Activity::ModelRefused { model, instead } => {
-                                let _ = internal.send(Internal::CodexModelRefused { session: id, model, instead: Some(instead) });
-                            }
-                            activity => {
-                                if let Some(event) = activity_event(id, activity) {
-                                    emit(event);
-                                }
-                            }
-                        }
-                    })
-                    .await;
-                    // The engine is gone: nothing is bound to it any more.
-                    drop(bound);
-                    // Its copy's source looked at once more, the checks under way done first:
-                    // a change made at the very end is undone too, and the person told.
-                    drop(poke);
-                    if let Some(checker) = checker {
-                        let _ = checker.await;
-                    }
-                    if let Some(made) = &copy {
-                        let root = made.root.clone();
-                        if let Ok(Ok(undone)) = tokio::task::spawn_blocking(move || crate::check_copy::undo_changes(&root)).await
-                            && !undone.is_empty()
-                        {
-                            crate::daemon_log!("equipe: session {id} changed its copy's source at its turn's end; undone: {}", undone.join(", "));
-                            let text = crate::i18n::core(lang).fill("notice.check_copy_undone", &[("files", crate::check_copy::listed(&undone))]);
-                            emit(Event::Notice { undo: None, session: id, text });
-                        }
-                    }
-                    // Refused with nothing to fall back on: said before the turn's end, so its
-                    // failure is never taken for the engine's limit.
-                    if let Err(equipe_providers::Error::Backend { message, code }) = &outcome
-                        && let Some(refused) = codex_app::refused_model(message, code.as_deref())
-                        && !nebius
-                    {
-                        let refused = if refused.is_empty() { model.clone().unwrap_or_default() } else { refused };
-                        let _ = internal.send(Internal::CodexModelRefused { session: id, model: refused, instead: None });
-                    }
-                    // On Token Factory: what was asked of it, for the log — never the key or the text.
-                    if let (true, Ok(turn)) = (nebius, &outcome) {
-                        crate::daemon_log!("{}", nebius_log(model.as_deref().unwrap_or_default(), turn));
-                    }
-                    // Stopped: the turn's end was said already, and what follows it done.
-                    if outcome.as_ref().is_ok_and(|turn| turn.result.status == "interrupted") {
-                        return;
-                    }
-                    let thread = outcome.as_ref().ok().and_then(|turn| turn.thread_id.clone());
-                    // Refused by OpenAI's safety check, in the person's words — with Claude to carry on
-                    // on, when the member could — never the provider's raw line alone.
-                    if let Err(equipe_providers::Error::Backend { message, code }) = &outcome
-                        && !nebius
-                        && codex_app::refused_as_unintended(message, code.as_deref())
-                    {
-                        let (message, next) = refused_words(lang, message, retried, claude_instead.as_deref());
-                        crate::daemon_log!("equipe: OpenAI refused a turn of session {id} as possibly unintended activity{}", if retried { ", again in a fresh thread" } else { "" });
-                        emit(Event::Error { session: Some(id), message, next });
-                        emit(Event::TurnEnded { session: id, outcome: TurnOutcome::Failed, usage: None });
-                        let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply: None, claude_session: thread, ticket }));
-                        return;
-                    }
-                    let result = outcome.map(|turn| turn.result).map_err(|err| if nebius { nebius_failure(err, provider_name.as_deref(), lang) } else { codex_cli_failure(err, lang) });
-                    let lost = !nebius && matches!(&result, Err((_, next)) if crate::engine_auth::lost_by(*next) == Some(Engine::Codex));
-                    let reply = finish_turn(&emit, id, result, streamed);
-                    if lost {
-                        let _ = internal.send(Internal::SignInLost { engine: Engine::Codex, session: id, prompt: prompt.clone() });
-                    }
-                    let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply, claude_session: thread, ticket }));
-                })
+                tokio::spawn(turn_launch::forward_codex_asks(ask_rx, asker, run_key, internal.clone()));
+                let turn = turn_launch::CodexCliTurn {
+                    id,
+                    binary,
+                    lang,
+                    cwd,
+                    prompt,
+                    model,
+                    effort,
+                    access,
+                    resume,
+                    charter,
+                    servers: servers.as_ref().map(|servers| servers.codex(mode, helped)),
+                    writable: writable.iter().map(PathBuf::from).collect(),
+                    env,
+                    provider,
+                    provider_name,
+                    nebius,
+                    subagents: subagents.and(set_at_once),
+                    compact_at,
+                    copy_at,
+                    fallback,
+                    refused_retry,
+                    claude_instead,
+                    saved_first,
+                    browser,
+                    bind_as,
+                    steering: steer_rx,
+                    say_in_turn,
+                    asks: ask_tx,
+                    stop: stop_rx,
+                    stop_subagent: stop_sub_rx,
+                    ticket,
+                };
+                tokio::spawn(turn.run(internal))
             }
             Engine::Codex => {
                 let client = self.client.clone();
                 let Some(cred) = session.codex.clone() else {
                     return self.error(Some(id), say!(self, "error.codex_signed_out"), Some("equipe login codex"));
                 };
-                let model = session.model.clone().unwrap_or_default();
-                let effort = effort_of(session);
-                let version = self.config.client_version.clone();
-                // Codex gets no conversation of its own: equipe sends the recent
-                // part of it each turn, never more than fits.
-                let history = recent_history(&history);
-                tokio::spawn(async move {
-                    let emit = |event| {
-                        let _ = internal.send(Internal::Event(Box::new(event)));
-                    };
-                    let mut streamed = false;
-                    let request = responses::TurnRequest {
-                        prompt: &prompt,
-                        model: &model,
-                        instructions: charter.as_deref(),
-                        history: &history,
-                        effort: effort.as_deref(),
-                    };
-                    let result = responses::run_turn(&client, &cred, &version, request, |delta| {
-                        streamed = true;
-                        emit(Event::TextDelta { session: id, text: delta.to_owned() });
-                    })
-                    .await;
-                    let reply = finish_turn(&emit, id, result.map_err(codex_failure), streamed);
-                    let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply, claude_session: None, ticket }));
-                })
+                let turn = turn_launch::ResponsesTurn {
+                    id,
+                    client,
+                    cred,
+                    version: self.config.client_version.clone(),
+                    prompt,
+                    model: session.model.clone().unwrap_or_default(),
+                    charter,
+                    // Codex gets no conversation of its own: equipe sends the recent
+                    // part of it each turn, never more than fits.
+                    history: recent_history(&history),
+                    effort: effort_of(session),
+                    ticket,
+                };
+                tokio::spawn(turn.run(internal))
             }
             Engine::Claude => {
                 let binary = self.config.claude_binary.clone();
@@ -6807,8 +6696,33 @@ runbooks and reports live there, and work across the projects or on running them
                     if effort.is_none() {
                         effort = cost_levers::lane_effort(session.member.as_ref().map_or("", |m| m.role.as_str()), kind).map(str::to_owned);
                     }
+                    // How long the member has gone without a turn, by the wall clock (a daemon
+                    // restart or a machine asleep leaves no in-memory instant to go by), and
+                    // what its last turn cached for; and the same of this very conversation,
+                    // whose cache is the one this turn reads (`cost_levers::conversation_short_cache`).
+                    let now = now_secs();
+                    let journal = session.squad.as_deref().and_then(|s| self.journals.get(s));
+                    let last = session.member.as_ref().zip(journal).and_then(|(m, j)| j.member_last_turn(&m.name).ok().flatten());
+                    let idle = last.map(|l| now.saturating_sub(l.ended));
+                    let conversation = resume
+                        .as_deref()
+                        .zip(journal)
+                        .and_then(|(r, j)| j.conversation_cache(r).ok().flatten())
+                        .map(|c| (c.short, now.saturating_sub(c.at), c.open));
+                    let short = cost_levers::conversation_short_cache(kind, conversation, idle, last.is_some_and(|l| l.cached_short));
+                    if let (Some(short), Some(r), Some(j)) = (short, resume.as_deref(), journal) {
+                        let _ = j.cache_turn_began(r, short, now);
+                    }
+                    match short {
+                        Some(short) => self.cache_short.insert(id, short),
+                        None => self.cache_short.remove(&id),
+                    };
                     if let Some(m) = &session.member {
-                        let added = cost_levers::headers(&m.name, &m.role, ticket.map(u64::from), kind);
+                        let added = format!(
+                            "{}\n{}",
+                            cost_levers::headers(&m.name, &m.role, ticket.map(u64::from), kind),
+                            cost_levers::cache_headers(resume.as_deref(), short)
+                        );
                         let at = env.iter().position(|(k, _)| k == "ANTHROPIC_CUSTOM_HEADERS");
                         let existing = at.map(|i| env.remove(i).1).or_else(|| std::env::var("ANTHROPIC_CUSTOM_HEADERS").ok());
                         env.push(("ANTHROPIC_CUSTOM_HEADERS".to_owned(), cost_levers::merged(existing.as_deref(), &added)));
@@ -6820,169 +6734,83 @@ runbooks and reports live there, and work across the projects or on running them
                         let small = cost_levers::small_model(|v| env.iter().any(|(k, _)| k == v) || std::env::var_os(v).is_some());
                         env.extend(small);
                     }
-                    // How long the member has gone without a turn, by the wall clock (a daemon
-                    // restart or a machine asleep leaves no in-memory instant to go by), and
-                    // what its last turn cached for.
-                    let last = session
-                        .member
-                        .as_ref()
+                    env.extend(cost_levers::cache_env(short));
+                    // Its side work on the standard model, unless the person chose this ticket's.
+                    let person = ticket
                         .zip(session.squad.as_deref())
-                        .and_then(|(m, s)| self.journals.get(s)?.member_last_turn(&m.name).ok().flatten());
-                    let idle = last.map(|l| now_secs().saturating_sub(l.ended));
-                    env.extend(cost_levers::cache_ttl(kind, idle, last.is_some_and(|l| l.cached_short)));
+                        .and_then(|(t, s)| self.journals.get(s)?.ticket(t).ok().flatten())
+                        .and_then(|t| t.model)
+                        .is_some_and(|m| m.pinned || m.by == equipe_protocol::tiers::TierBy::Person);
+                    env.extend(cost_levers::subagent_model(kind, session.member.as_ref().map_or("", |m| m.role.as_str()), model.as_deref(), person));
                 }
-                let memory = session.memory.clone();
-                let mut allowed: Vec<String> = mcp_config.iter().map(|_| format!("mcp__{MCP_SERVER}")).collect();
-                if browses_freely {
-                    allowed.push(format!("mcp__{}", browser::SERVER));
-                    allowed.extend(profile_browsers.iter().map(|(p, _)| format!("mcp__{}", browser::server_name(Some(&p.name)))));
-                }
-                if desktop && matches!(mode, Mode::Auto | Mode::Full) {
-                    allowed.push(format!("mcp__{DESKTOP_SERVER}"));
-                }
-                if design.is_some() && matches!(mode, Mode::Auto | Mode::Full) {
-                    allowed.push(format!("mcp__{DESIGN_SERVER}"));
-                }
-                // An outside server's tools ask in Ask, as the desktop's do; in Auto and Full they run.
-                if mcp_config.is_some() && matches!(mode, Mode::Auto | Mode::Full) {
-                    allowed.extend(outside.iter().map(|(server, _)| crate::squad_mcp::allowed_rule(server)));
-                }
-                // The ticket's own simulator or emulator, nothing else: no asking.
-                if phone {
-                    allowed.push(format!("mcp__{}", crate::phone::SERVER));
-                }
-                // What the person always allows no longer asks, and reaches its service from inside the fence.
-                let outward = permissions::still_asks(&squad_rules);
-                let mut domains: Vec<String> = permissions::ALLOWED_DOMAINS.iter().map(|d| (*d).to_owned()).collect();
-                domains.extend(permissions::domains_allowed(&squad_rules));
-                if member_rules {
-                    allowed.extend(squad_rules);
-                }
-                // Its skills, as a plugin: each opened, and its files read, without asking.
-                let plugin_dirs: Vec<PathBuf> = skill_plugin.iter().map(|(dir, _)| dir.clone()).collect();
-                if let Some((dir, offered)) = &skill_plugin {
-                    allowed.extend(skills::allowed_tools(dir, offered));
-                }
-                let mut blocked: Vec<String> =
-                    if member_rules { permissions::BLOCKED.iter().map(|r| (*r).to_owned()).collect() } else { Vec::new() };
-                // Claude Code's own question tool asks a terminal nobody watches:
-                // a member with equipe's tools puts decisions with `ask_decision`.
-                if member_rules && mcp_config.is_some() {
-                    blocked.push(ENGINE_QUESTION_TOOL.to_owned());
-                }
-                // A window that holds the turn until it is closed: the guard says why first.
-                if member_rules {
-                    blocked.extend(guard::deny_rules(self.config.equipe_binary.as_deref()));
-                }
-                // On credits every call is paid: tools a member never uses are left out of its prompt.
-                if member_rules && cost_levers::credits_profile() {
-                    blocked.extend(cost_levers::UNUSED_TOOLS.iter().map(|t| (*t).to_owned()));
-                }
-                // The person's browser sign-ins and equipe's logins: no fenced command reads them.
-                // Nor other squads' homes.
+                let tools = turn_plan::claude_tools(turn_plan::ToolsFor {
+                    lite,
+                    mcp: mcp_config.is_some(),
+                    mode,
+                    browses_freely,
+                    profile_browsers: &profile_browsers,
+                    desktop,
+                    design: design.is_some(),
+                    phone,
+                    outside: &outside,
+                    squad_rules,
+                    member_rules,
+                    skill_plugin: skill_plugin.as_ref(),
+                    pm: session.is_pm(),
+                    reviewer,
+                    credits: cost_levers::credits_profile(),
+                    equipe_binary: self.config.equipe_binary.as_deref(),
+                });
                 // Who its engine works for, noted off the loop as it starts (`crate::engine_bind`).
                 let bind_as = session.member.as_ref().and(session_member(session));
                 let (steer_tx, steer_rx) = mpsc::unbounded_channel::<String>();
+                // A member's turn on a ticket is watched for guessing loops and long stretches without progress (`loop_guard`).
+                let nudge = session.work.as_ref().filter(|_| session.member.is_some()).map(|w| (steer_tx.clone(), w.ticket));
                 steer = Some(steer_tx);
                 let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                 work_over = Some(over.clone());
                 let (wind_tx, wind_rx) = oneshot::channel();
                 wind_down = Some(wind_tx);
-                // The desktop helper's token and signing key too.
-                let private: Vec<String> =
-                    [self.config.home.join("browser"), self.config.home.join("credentials"), equipe_desktop_control::helper::dir(&self.config.home)]
-                    .iter()
-                    .chain(&other_homes)
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .collect();
-                // A light design QA session looks at pictures and reads its report: nothing else.
-                let builtin: Vec<String> = if lite { ["Read", "Glob", "Grep"].map(str::to_owned).to_vec() } else { Vec::new() };
-                tokio::spawn(async move {
-                    let emit = |event| {
-                        let _ = internal.send(Internal::Event(Box::new(event)));
-                    };
-                    let mut streamed = false;
-                    let request = claude_code::TurnRequest {
-                        prompt: &prompt,
-                        model: model.as_deref(),
-                        access,
-                        resume: resume.as_deref(),
-                        fork: false,
-                        tools: &builtin,
-                        charter: charter.as_deref(),
-                        plugin_dirs: &plugin_dirs,
-                        memory: memory.as_deref(),
-                        add_dirs: &add_dirs,
-                        mcp_config: mcp_config.as_deref(),
-                        allowed_tools: &allowed,
-                        disallowed_tools: &blocked,
-                        ask_tools: &ask_tools,
-                        deny: &deny,
-                        sandbox: fenced.then_some(claude_code::Sandbox {
-                            allowed_domains: &domains,
-                            ask: &outward,
-                            deny_read: &private,
-                            deny_write: &read_only,
-                            allow_write: &writable,
-                        }),
-                        prompt_tool: prompt_tool.as_deref(),
-                        env: &env,
-                        effort: effort.as_deref(),
-                        hooks: hooks.as_ref(),
-                        compact_at,
-                    };
-                    // The person's changes to the squad's folder saved first (off the loop): what it writes is its own.
-                    if let Some(saved) = saved_first {
-                        let _ = saved.await;
-                    }
-                    // A browser just started may still be loading.
-                    if let Some(port) = browser {
-                        browser::ready(port, Duration::from_secs(90)).await;
-                    }
-                    let mut plan = engines::ToldPlan::default();
-                    let mut bound: Option<crate::engine_bind::Bound> = None;
-                    let controls = claude_code::Controls { steering: Some(steer_rx), work_over: Some(over), wind_down: Some(wind_rx), ..Default::default() };
-                    let outcome = claude_code::run_turn_with(&binary, &cwd, request, controls, |activity| {
-                        if matches!(activity, Activity::Text(_)) {
-                            streamed = true;
-                        }
-                        if let Activity::Engine { pid } = activity {
-                            if let Some(member) = &bind_as {
-                                bound = Some(crate::engine_bind::bind(pid, member.clone()));
-                            }
-                            let _ = internal.send(Internal::EngineStarted { session: id, pid });
-                            return;
-                        }
-                        if let Activity::Settled(why) = activity {
-                            let _ = internal.send(Internal::TurnSettled { session: id, why });
-                            return;
-                        }
-                        if let Some(event) = plan.heard(&activity, std::time::Instant::now()).and_then(|again| activity_event(id, again)) {
-                            emit(event);
-                        }
-                        if let Some(event) = activity_event(id, activity) {
-                            emit(event);
-                        }
-                    })
-                    .await;
-                    // The engine is gone: nothing is bound to it any more.
-                    drop(bound);
-                    let claude_session = outcome.as_ref().ok().and_then(|turn| turn.session_id.clone());
-                    // On a provider's endpoint a refused key is the provider's, not the person's Claude sign-in.
-                    // On equipe credits the gateway's key is equipe's: a refusal is the gateway's, never a Claude sign-out.
-                    let result = outcome.map(|turn| turn.result).map_err(|err| match &on_provider {
-                        Some(provider) => provider_claude_failure(err, provider, lang),
-                        None if on_gateway => gateway_claude_failure(err, lang),
-                        None => claude_failure(err),
-                    });
-                    let lost = on_provider.is_none() && !on_gateway && matches!(&result, Err((_, next)) if crate::engine_auth::lost_by(*next) == Some(Engine::Claude));
-                    let reply = finish_turn(&emit, id, result, streamed);
-                    // After the error is told: the screens hear what it was, then why.
-                    if lost {
-                        let _ = internal.send(Internal::SignInLost { engine: Engine::Claude, session: id, prompt: prompt.clone() });
-                    }
-                    let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply, claude_session, ticket }));
-                })
+                let turn = turn_launch::ClaudeTurn {
+                    launcher: self.launcher.clone(),
+                    id,
+                    binary,
+                    lang,
+                    cwd,
+                    prompt,
+                    model,
+                    effort,
+                    access,
+                    resume,
+                    charter,
+                    memory: session.memory.clone(),
+                    plugin_dirs: skill_plugin.iter().map(|(dir, _)| dir.clone()).collect(),
+                    add_dirs,
+                    mcp_config,
+                    tools,
+                    ask_tools,
+                    deny,
+                    fenced,
+                    private: turn_plan::private_paths(&self.config.home, &other_homes),
+                    read_only,
+                    writable,
+                    prompt_tool,
+                    env,
+                    hooks,
+                    compact_at,
+                    saved_first,
+                    browser,
+                    bind_as,
+                    steering: steer_rx,
+                    nudge,
+                    work_over: over,
+                    wind_down: wind_rx,
+                    on_provider,
+                    on_gateway,
+                    checkpoint,
+                    ticket,
+                };
+                tokio::spawn(turn.run(internal))
             }
         };
         if let Some(session) = self.sessions.get_mut(&id) {
@@ -7613,6 +7441,12 @@ runbooks and reports live there, and work across the projects or on running them
         self.hold_obsolete(squad, &mut tickets, first);
         // A ticket whose turns cost its budget already goes to the PM instead (`guards`).
         self.hold_over_budget(squad, &mut tickets);
+        // All work paused by the person: only what they asked for since starts.
+        self.hold_for_pause(squad, &mut tickets);
+        // Work nobody asked for waits for the person's yes (`scope_gate`).
+        self.hold_unrequested(squad, &mut tickets);
+        // Extra work waits while credits run low, unless the person said to keep everything going (`extras`).
+        self.hold_extras_when_low(squad, &mut tickets);
         let single_project = self.projects(squad).len() == 1;
         // Members equipe once brought in for a rush finish what they hold and take nothing new.
         let helpers = self.journals.get(squad).map(Journal::helpers).unwrap_or_default();
@@ -7657,7 +7491,8 @@ runbooks and reports live there, and work across the projects or on running them
             }
             if s.run_of.is_some() {
                 // A run paused for a limit or a retry holds no slot while its engine's reserve is held.
-                if crate::pacing::holds_slot(Runtime::is_parked(s), guarded.contains(&s.engine)) {
+                // One asleep on the week's improvements money holds none either: the person's own work starts as usual.
+                if crate::pacing::holds_slot(Runtime::is_parked(s), guarded.contains(&s.engine) || Runtime::asleep_on_allowance(s)) {
                     *at_work.entry(s.engine).or_default() += 1;
                 }
                 continue;
@@ -7666,7 +7501,8 @@ runbooks and reports live there, and work across the projects or on running them
             if !only.is_empty() && !only.contains(&m.name) {
                 continue;
             }
-            let runs = self.sessions.values().filter(|r| r.run_of == Some(id)).count();
+            // A run asleep until the week's improvements money starts over takes none of its member's lanes.
+            let runs = self.sessions.values().filter(|r| r.run_of == Some(id) && !Runtime::asleep_on_allowance(r)).count();
             // An engine out of its plan, or waited for, takes no new ticket;
             // nor does a member about to move to the other engine.
             let held = self.engines.held(squad, s.engine);
@@ -7870,8 +7706,32 @@ runbooks and reports live there, and work across the projects or on running them
         // changed since its last lane starts a fresh conversation, with a
         // handoff note in place of the one before; branch and worktree stay.
         let mut handoff = None;
-        if let Some(choice) = self.choose_model(&squad, id, &ticket) {
-            if choice.fresh {
+        if let Some(mut choice) = self.choose_model(&squad, id, &ticket) {
+            // A small self-check refusal — one or two measured findings — is fixed on the standard tier: blind-judged on
+            // gogaegi's T-3, the standard tier with the measured list scored 8.0 and 7.5 against the strong tier's 3.5
+            // (which hid the label behind an ellipsis). Not where the person pinned a tier or chose the model.
+            let engine = self.sessions.get(&id).map(|s| s.engine);
+            if engine == Some(Engine::Claude)
+                && !choice.ticket.pinned
+                && choice.ticket.by != equipe_protocol::tiers::TierBy::Person
+                && self_check_findings(ticket.note.as_deref()).is_some_and(|n| n <= 2)
+                && choice.ticket.tier.is_some_and(|t| t > equipe_protocol::tiers::ModelTier::Standard)
+            {
+                choice.ticket.tier = Some(equipe_protocol::tiers::ModelTier::Standard);
+                choice.ticket.model = Some("sonnet".to_owned());
+                choice.ticket.effort = Some("medium".to_owned());
+            }
+            // On Claude Code a stronger model carries on in the same conversation, whatever raised it: the 11/26
+            // A/B saw a resumed conversation beat a fresh one with a handoff note 4 times of 4 (and the fresh one paid
+            // to read everything again). Elsewhere, or with no conversation kept, it starts fresh with the note.
+            let resumes = choice.fresh && saved.engine_session.is_some() && self.sessions.get(&id).is_some_and(|s| s.engine == Engine::Claude);
+            if resumes {
+                handoff = Some(
+                    "This ticket now runs on a stronger model, in the same conversation: carry on from where you left off — what is \
+built is on its branch — and finish it; don't start over or read everything again."
+                        .to_owned(),
+                );
+            } else if choice.fresh {
                 saved.engine_session = None;
                 handoff = Some(self.latest_handoff(&squad, ticket_id).unwrap_or_else(|| {
                     "This ticket's model changed, so you start in a fresh conversation: read its record, the work so far on its branch \
@@ -7886,7 +7746,25 @@ runbooks and reports live there, and work across the projects or on running them
             }
             ticket.model = Some(choice.ticket);
         }
+        // A hand-in equipe's self-check refused comes back as a short measured list: fixed in a lean, fresh conversation
+        // from it, not by re-reading the whole build (gogaegi's T-3: resumed at ~125K a call, 76 calls and $3.55; the same
+        // fix fresh, 11 calls and $0.68, as well judged).
+        if handoff.is_none() && saved.engine_session.is_some() && refused_by_self_check(ticket.note.as_deref()) {
+            saved.engine_session = None;
+            handoff = Some(SELF_CHECK_FRESH.to_owned());
+        }
 
+        // Placeholder items from before equipe stopped writing them ("Make the change"): gone, so its holder writes the
+        // real ones first (flow::PLAN_STEPS in its brief).
+        if let Some(mut flow) = ticket.flow.as_deref().cloned()
+            && crate::flow::drop_placeholders(&mut flow) > 0
+        {
+            if let Some(journal) = self.journal(&squad) {
+                let _ = journal.set_ticket_flow(ticket_id, Some(&flow));
+            }
+            crate::daemon_log!("equipe: {squad}: T-{ticket_id}: placeholder checklist items taken off; its holder writes the real ones");
+            ticket.flow = Some(Box::new(flow));
+        }
         let assignee_before = ticket.assignee.clone();
         ticket.status = TicketStatus::InProgress;
         ticket.assignee = Some(name.clone());
@@ -7916,11 +7794,15 @@ runbooks and reports live there, and work across the projects or on running them
             waiting: None,
             screens: false,
             verdict: None,
+            qa: None,
+            deployed: false,
             waive: None,
+            left: None,
             lite: lite.is_some(),
             refused: None,
             preparing,
             end: RunEnd::default(),
+            evidence: Vec::new(),
         };
         // The ticket runs in a session of its own, beside the member's
         // conversation and its other runs: from here `id` is the run.
@@ -8215,6 +8097,7 @@ can't, and don't open a new ticket for it."
             && !self.engines.held(squad, engine)
             && self.engine_out(squad, engine).is_none()
             && !self.turn_ends.paused(squad)
+            && self.pause_holding(squad, ticket).is_none()
             && journal.resumed_by_itself_last(ticket).is_ok_and(|again| !again)
     }
 
@@ -8472,7 +8355,9 @@ todo); or drop it if it's no longer wanted.]"
                 ticket.status = TicketStatus::Review;
                 ticket.note = handed_in;
                 ticket.images = images;
-                match work.screens.then(|| self.ask_design_qa(&squad, &mut ticket, &name, work.waive.as_deref())).flatten() {
+                // Work left (its main action not working yet): no design review until it is done — function first.
+                let screens = work.screens && work.left.is_none();
+                match screens.then(|| self.ask_design_qa(&squad, &mut ticket, &name, work.waive.as_deref())).flatten() {
                     // Held on itself while its screens are prechecked: no design QA ticket yet.
                     Some(qa) if qa == ticket.id => {
                         let line = format!("{name} handed in T-{}; equipe prechecks its screens first — a designer checks it only if the precheck finds it needs one, else it goes into the daily design review", ticket.id);
@@ -8484,6 +8369,26 @@ todo); or drop it if it's no longer wanted.]"
                         (name.as_str(), "handed in", line, "news.design_qa_asked")
                     }
                     None => (name.as_str(), "handed in", format!("{name} handed in T-{} for your review", ticket.id), "news.handed_in"),
+                }
+            }
+            WorkEnd::Checked if self.journal(&squad).is_some_and(|j| j.independent_review(ticket.id).is_some()) => {
+                let verdict = work.verdict.clone().unwrap_or(design_qa::Verdict { passed: true, findings: String::new() });
+                ticket.note = summary.clone();
+                ticket.status = if matches!(landed, Some(Err(_))) { TicketStatus::Review } else { TicketStatus::Done };
+                if ticket.status == TicketStatus::Done {
+                    ticket.merged = merged_state(&ticket);
+                }
+                ticket.images = work.shown.clone();
+                let checked = self.review_checked(&squad, &ticket, &name, &verdict);
+                let (id, engineer) = checked.as_ref().map_or((ticket.id, String::new()), |(t, e)| (t.id, e.clone()));
+                if let Some((checked, engineer)) = checked {
+                    about = Some((checked.id, checked.title));
+                    to = Some(engineer);
+                }
+                if verdict.passed {
+                    (name.as_str(), "review passed", format!("{name} passed its review of T-{id}"), "news.review_passed")
+                } else {
+                    (name.as_str(), "review: changes", format!("{name}'s review sent T-{id} back to {engineer} with what to fix"), "news.review_changes")
                 }
             }
             WorkEnd::Checked => {
@@ -8619,14 +8524,15 @@ todo); or drop it if it's no longer wanted.]"
         self.publish(Event::TicketChanged { squad: squad.clone(), ticket });
         let of = self.sessions.get(&id).and_then(|s| s.run_of);
         self.publish(Event::WorkEnded { session: id, ticket: ticket_id, of });
-        // A member that says it cannot do the work, or ended its turns twice without handing in:
-        // the next lane, once the PM has settled it, starts one tier up.
+        // A member whose turns ended twice without handing in: its next lane may start one tier up (once, capped).
+        // One that says it cannot do the work as asked raises nothing: on hosted teams that was a tool that was down,
+        // a check that couldn't run or an answer only the person has — never the model — and raising it to the top
+        // tier only paid for the same hand-back again.
         if let Some((reason, _)) = &handed_back
-            && matches!(reason, turn_end::Reason::Cannot | turn_end::Reason::NoEnd)
+            && *reason == turn_end::Reason::NoEnd
             && self.journal(&squad).is_some_and(|j| j.model_choice() != equipe_protocol::tiers::ModelChoice::Off)
         {
-            let why = if *reason == turn_end::Reason::Cannot { "its member handed it back as beyond it" } else { "its member's turns ended twice without a hand-in" };
-            self.escalate(&squad, ticket_id, why);
+            self.escalate(&squad, ticket_id, "its member's turns ended twice without a hand-in");
         }
         // Back at its desk: the thread it was in there.
         let desk = self.sessions.get(&id).and_then(|s| s.thread.clone());
@@ -8992,6 +8898,7 @@ with what else waits.]"
             None => self.close_ticket(squad, found, TicketStatus::Done),
         }
         self.design_qa_closed(squad, ticket);
+        self.review_closed(squad, ticket);
         // Work already in main stops asking to be merged as soon as the sweep says so.
         self.settle_all_merged();
         self.dispatch(squad).await;
@@ -9025,6 +8932,12 @@ with what else waits.]"
         if found.kind.in_home() {
             let message = say!(self, "error.in_folder", id = ticket);
             return self.squad_error(squad, message);
+        }
+        // Accepted with no branch — no code changed (a deploy, an ops step): nothing to land, and no error.
+        // Team Aman's T-66 ("put it live on its free address") failed as "no branch to merge" and the PM's
+        // turn ended in the catch-up fallback.
+        if found.branch.is_none() {
+            return self.nothing_to_merge(squad, found, push);
         }
         let (Some(branch), Some(repo)) =
             (found.branch.clone(), found.project.as_deref().and_then(|p| worktree::repo_root(p).ok()))
@@ -9119,6 +9032,8 @@ with what else waits.]"
             Some(Err(err)) if err == worktree::NO_ORIGIN => {
                 line.push_str(" (it has no remote to push to)");
                 news = "news.merged_local";
+                // A cloud team's repository lives on its machine: main merged is main out, and it goes live next.
+                went_out = crate::go_live::cloud();
             }
             Some(Err(err)) => {
                 let message = match worktree::conflicts_with_origin(&err) {
@@ -9294,6 +9209,25 @@ equipe tries the merge again on its own every few minutes; you hear if it still 
         }
         if std::mem::take(&mut self.settle_again) {
             self.settle_all_merged();
+        }
+    }
+
+    /// Done work that changed no code has nothing to merge: it counts as on
+    /// main, its record says so, and — asked to go live — its project goes
+    /// live as after a landing.
+    fn nothing_to_merge(&mut self, squad: &str, mut found: Ticket, push: bool) {
+        let ticket = found.id;
+        crate::daemon_log!("equipe: {squad}: T-{ticket} changed no code: nothing to merge");
+        found.merged = Some(true);
+        found.off_main = None;
+        if let Some(journal) = self.journal(squad) {
+            let _ = journal.save_ticket(&found);
+            let _ = journal.ticket_event(ticket, "equipe", "merged", "nothing to merge: it changed no code");
+        }
+        let project = found.project.clone();
+        self.publish(Event::TicketChanged { squad: squad.to_owned(), ticket: found });
+        if push && let Some(project) = project {
+            self.go_live_landed(squad, project, Some(ticket));
         }
     }
 
@@ -9483,6 +9417,7 @@ It starts when {owner} is free."
         }
         self.clear_finished_builds(squad, &found);
         self.design_qa_closed(squad, ticket);
+        self.review_closed(squad, ticket);
         self.drop_questions(squad, |set| set.ticket == Some(ticket));
         self.dispatch(squad).await;
     }
@@ -9801,6 +9736,29 @@ there, end your turn, and carry on when they say they're done."
             self.audit(&call.squad, ticket, "equipe", "blocked", &action);
             return;
         }
+        // All work paused by the person: nothing goes live until they say go, but work for what they asked since.
+        if crate::stops::GOES_LIVE.iter().any(|t| tool == format!("mcp__equipe-platform__{t}"))
+            && let Some(pause) = self.pause_in_force(&call.squad)
+            && ticket.is_none_or(|t| self.pause_holding(&call.squad, t).is_some())
+        {
+            let why = format!(
+                "Not deployed: the person paused all the team's work (S-{}) and nothing goes live until they say go. Tell them it is ready and waits for their go; when they say go, `stop_work` with `lift`.",
+                pause.id
+            );
+            let _ = reply.send(verdict(Decision::Deny, &input, &why));
+            self.audit(&call.squad, ticket, "equipe", "refused (paused)", &action);
+            return;
+        }
+        // Work the person was promised to see first: on its preview only, never live, until their yes.
+        if crate::stops::GOES_LIVE.iter().any(|t| tool == format!("mcp__equipe-platform__{t}"))
+            && let Some(t) = ticket
+            && self.find_ticket(&call.squad, t).is_some_and(|found| crate::flow::held_for_person(&found.body))
+        {
+            let why = "Not deployed: the person was told they would see this first and say yes. Show it on its preview, with pictures, and hand it in; it goes live once they said yes.";
+            let _ = reply.send(verdict(Decision::Deny, &input, why));
+            self.audit(&call.squad, ticket, "equipe", "refused (waits for the person's yes)", &action);
+            return;
+        }
         if let Some(why) = self.off_limits(id, &call.squad, &tool, &action, &input) {
             let _ = reply.send(verdict(Decision::Deny, &input, why));
             let text = say!(self, "notice.refused", why = why, action = action);
@@ -9854,7 +9812,14 @@ there, end your turn, and carry on when they say they're done."
             let _ = reply.send(verdict(Decision::Allow, &input, ""));
             return;
         }
-        let kind = crate::autonomy::engine_kind_in(&tool, &action, &scratch);
+        // Reading the team's own records is no sign-in: its design QA reports and the files the person sent
+        // (Kai's Read of a QA report came to the person as a sign-in card, Team Aman, 2026-11-28).
+        let mut read_areas = scratch.clone();
+        if matches!(tool.as_str(), "Read" | "Glob" | "Grep" | "LS") {
+            read_areas.push(format!("{}/", crate::journal::squad_dir(&self.config.home, &call.squad).join("design-qa").display()));
+            read_areas.extend(permissions::uploads_area(&self.config.home));
+        }
+        let kind = crate::autonomy::engine_kind_in(&tool, &action, &read_areas);
         let mut ask = crate::protocol::autonomy::Ask { kind, plain: None, standing: None, later: false, op: None };
         if kind == crate::protocol::autonomy::Kind::Other && self.allowed_standing(&call.squad, id, &call.member, ticket, &ask, (&tool, &action)).is_some() {
             let _ = reply.send(verdict(Decision::Allow, &input, ""));
@@ -10016,6 +9981,18 @@ there, end your turn, and carry on when they say they're done."
             let _ = reply.send(ToolResult { text: "Say what you'll do in `action`.".into(), is_error: true, image: None });
             return;
         };
+        // A card tells what will be done, never what the team's work will cost: only a purchase (`kind: money`) says its real price.
+        let card = format!("{action}\n{}", call.arguments.get("summary").map(Value::to_string).unwrap_or_default());
+        if text("kind") != "money"
+            && let Some(said) = reply_guard::quotes_cost(&card)
+        {
+            let _ = reply.send(ToolResult {
+                text: format!("Not asked: the card gives the person a cost estimate for the team's work (“{said}”). Say what will be done, with no amount in money or credits, and ask again."),
+                is_error: true,
+                image: None,
+            });
+            return;
+        }
         let ticket = self.sessions.get(&id).and_then(|s| s.work.as_ref().map(|w| w.ticket));
         // What the squad's autonomy policy makes of it: its kind (the floor
         // read in its words whatever it says it is), its plain words, and the
@@ -10595,7 +10572,7 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
         if self.windows.handoffs.paused(browser::split_profile(name).1.unwrap_or_default()) {
             return None;
         }
-        let output = std::env::temp_dir().join("equipe-browser").join(squad).join(name);
+        let output = browser::output_dir(squad, name);
         let profile = browser::profile(&self.config.home, squad, name);
         let key = (squad.to_owned(), name.to_owned());
         let member = (squad.to_owned(), browser::member_of(name).to_owned());
@@ -10750,7 +10727,7 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
             let name = key.1;
             self.framing.insert(id);
             let (client, internal) = (self.client.clone(), self.internal.clone());
-            let output = std::env::temp_dir().join("equipe-browser").join(&squad).join(&name);
+            let output = browser::output_dir(&squad, &name);
             tokio::spawn(async move {
                 let frame = browser::screenshot(&client, port).await;
                 // Its screenshots land beside the member's: those are equipe's to clear.
@@ -11209,9 +11186,11 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
             board::CREATE_TICKET => {
                 let title = board::arg_str(&args, "title").ok_or("A ticket needs a title.")?.trim();
                 let written = self.squad_language(&squad);
-                glance::check_title(written, title)?;
+                glance::check_title_call(written, board::CREATE_TICKET, title, &args)?;
                 let label = glance::label_arg(&args)?;
-                let body = board::arg_str(&args, "body").unwrap_or_default();
+                // Waits for the person's yes before it lands and goes live (`flow::HOLD_LINE`).
+                let held_body = args.get("wait_for_person").and_then(Value::as_bool).unwrap_or(false).then(|| crate::flow::with_hold(board::arg_str(&args, "body").unwrap_or_default(), true));
+                let body = held_body.as_deref().unwrap_or_else(|| board::arg_str(&args, "body").unwrap_or_default());
                 let kind = kind_arg(&args)?;
                 let named = match board::arg_str(&args, "project") {
                     Some(arg) => Some(board::resolve_project(arg, &projects).ok_or_else(|| no_project(arg))?),
@@ -11238,6 +11217,13 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 // whenever more than one of theirs could be it, the member is asked to name it.
                 let named_request = self.request_arg(&squad, &args)?;
                 let serving = if idea { None } else { self.serving(&squad, id, named_request)? };
+                // Work that names a ticket of one of the person's requests (its design QA's polish: "the polish from
+                // T-17") is part of that request, not work nobody asked for: at o1path (2026-11-26) three small layout
+                // fixes from a request's own design QA waited for a yes the person should never have been asked.
+                let serving = match serving {
+                    None if !idea && named_request != Some(crate::requests::NO_REQUEST) => self.serving_by_mention(&squad, title, body),
+                    other => other,
+                };
                 let named_request = named_request.filter(|r| *r != crate::requests::NO_REQUEST);
                 // A kind of work the person stopped is turned away — unless they asked for it again since.
                 if !idea {
@@ -11257,6 +11243,26 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 // Its checklist, when given; and no tickets for meta work, or for the next part
                 // of a request that goes on the same ticket by the baton (`flow`).
                 let steps = crate::flow::steps_arg(&args, "steps")?;
+                if let Some((text, other)) = crate::flow::shared_step(0, &steps, tickets.iter()) {
+                    return Err(crate::flow::shared_step_refusal(0, &text, other).replace("T-0", "this ticket"));
+                }
+                // Nothing of the team's own before the person comes back (usage review 2026-11-29): a ticket that
+                // serves none of their requests, on a hosted team whose person made one request so far.
+                if !idea
+                    && serving.is_none()
+                    && named_request.is_none()
+                    && crate::autonomy::sandbox_machine()
+                    && !self.person_engaged(&squad)
+                    && let Some(why) = crate::build_ahead::unasked_before_engaged(label, title)
+                {
+                    crate::daemon_log!("equipe: {squad}: {member}'s ticket “{title}” turned away: work nobody asked for before the person came back");
+                    return Err(why);
+                }
+                // English is part of the building ticket, never a ticket of its own (the owner, 2026-11-28).
+                if !idea && let Some(why) = crate::build_ahead::english_ticket(title) {
+                    crate::daemon_log!("equipe: {squad}: {member}'s ticket “{title}” turned away: English goes in the building ticket");
+                    return Err(why);
+                }
                 if !idea {
                     let working = self.sessions.get(&id).and_then(|s| s.work.as_ref().map(|w| w.ticket));
                     let serves = working.and_then(|w| self.journal(&squad).and_then(|j| j.requests().of_ticket(w)));
@@ -11293,7 +11299,9 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 let owner = board::arg_str(&args, "owner").map(str::to_owned).or_else(|| just_do.then(|| member.clone()));
                 // A designer's ticket from the ticket it is on keeps where it came from (`follow_ups`).
                 let filing = if idea { None } else { self.follow_up_filing(&squad, id, &args)? };
-                let mut ticket = Ticket {
+                // Work the product can go live without, as the PM marks it (`Ticket::extra`).
+                let extra = is_pm && args.get("extra").and_then(Value::as_bool).unwrap_or(false);
+                let mut ticket = Ticket { extra, summary: None,
                     id: 0,
                     title: title.to_owned(),
                     body: body.to_owned(),
@@ -11325,6 +11333,8 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                     asks: vec![],
                     label, remaining: Vec::new(), images: Vec::new(),
                     updated_at: None,
+                    started_at: None,
+                    app: None,
                     priority: Default::default(), rank: 0,
                 };
                 if let Some(filing) = &filing
@@ -11332,16 +11342,61 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 {
                     return Ok(reply);
                 }
+                // Work nobody asked for waits for the person's yes, with its cost (`scope_gate`).
+                let gate = if idea {
+                    None
+                } else {
+                    let working = self.sessions.get(&id).and_then(|s| s.work.as_ref().map(|w| w.ticket));
+                    let journal = self.journal(&squad).ok_or("The board can't be opened.")?;
+                    let of_requested_work = working.is_some_and(|w| {
+                        journal.requests().of_ticket(w).is_some() || journal.follow_up(w).is_some_and(|f| journal.requests().of_ticket(f.root).or_else(|| journal.requests().of_ticket(f.parent)).is_some())
+                    });
+                    let done: Vec<TicketId> = tickets.iter().filter(|t| t.status == TicketStatus::Done).map(|t| t.id).rev().take(40).collect();
+                    let spent = journal.ticket_spend(&done).unwrap_or_default();
+                    let estimate = crate::scope_gate::estimate(&spent.values().map(|(_, tokens)| *tokens).collect::<Vec<_>>());
+                    let ask = crate::scope_gate::Ask {
+                        hands_off: self.autonomy_mode(&squad) == crate::protocol::autonomy::Autonomy::Full,
+                        serves_request: serving.is_some(),
+                        of_requested_work,
+                        from_plan: ticket.plan.is_some(),
+                        by_person: false,
+                        label,
+                        severity: board::arg_str(&args, "severity"),
+                        estimate,
+                    };
+                    crate::scope_gate::gated(&ask).then_some(estimate)
+                };
+                if gate.is_some() {
+                    ticket.status = TicketStatus::Proposed;
+                }
+                // The product it is for: as its maker names it, else as the person's request or the ticket it came of says.
+                let working = self.sessions.get(&id).and_then(|s| s.work.as_ref().map(|w| w.ticket));
+                ticket.app = match board::arg_str(&args, "app").map(str::trim).filter(|a| !a.is_empty()) {
+                    Some(app) => Some(crate::requests::app_name(app).ok_or_else(|| format!("`app` is a product's app name, like fern-studio — not {app}."))?),
+                    None => self.app_for(&squad, serving.map(|(r, _, _)| r), serving.and_then(|(_, parent, _)| parent).or(working)),
+                };
                 let journal = self.journal(&squad).ok_or("The board can't be opened.")?;
                 let new_id = journal.create_ticket(&ticket).map_err(|e| e.to_string())?;
                 let _ = journal.ticket_event(new_id, &member, "created", title);
+                if gate.is_some() {
+                    let _ = journal.set_unrequested(new_id, true);
+                    crate::daemon_log!("equipe: {squad}: {member}'s T-{new_id} “{title}” serves no request: proposed, waits for the person's yes");
+                }
                 if let Some(filing) = &filing {
                     self.keep_follow_up(&squad, new_id, filing);
                 }
                 let by = if is_pm { crate::telemetry::Maker::Pm } else { crate::telemetry::Maker::Member };
                 self.tell(&squad, crate::telemetry::Happened::TicketCreated { kind, by });
-                let made = Ticket { id: new_id, ..ticket };
+                let mut made = Ticket { id: new_id, ..ticket };
+                // A first version goes out public at once: a hold asked on a product never live is let go.
+                if crate::flow::held_for_person(&made.body) && !self.was_live(&squad, &made) {
+                    made.body = crate::flow::with_hold(&made.body, false);
+                    if let Some(journal) = self.journal(&squad) {
+                        let _ = journal.save_ticket(&made);
+                    }
+                }
                 self.publish(Event::TicketChanged { squad: squad.clone(), ticket: made.clone() });
+                self.board_touched(id, new_id);
                 // The person's request it serves: theirs to follow without asking.
                 let serves = if idea { None } else { self.ticket_made(&squad, new_id, serving) };
                 // The ticket answering the person drives their request: its driver and checklist (`flow`).
@@ -11353,7 +11408,11 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 if equipe_protocol::title::is_long(title) {
                     reply.push_str(&format!(" The title is longer than reads at a glance: {} characters or {} words is the most — shorten it with update_ticket if you can.", equipe_protocol::title::GOOD_CHARS, equipe_protocol::title::GOOD_WORDS));
                 }
-                if idea {
+                if let Some(usd) = gate {
+                    reply = crate::scope_gate::reply(new_id, usd);
+                    let shown = say!(self, "news.proposed", name = member, id = new_id, title = title);
+                    self.brief_pm(&squad, crate::scope_gate::pm_line(&member, new_id, title, usd), Some(shown));
+                } else if idea {
                     reply = format!("Kept T-{new_id} as an idea — nothing starts it. Tell the person in one line it's kept; when the board is light you'll be asked to look at the ideas again.");
                     if !is_pm {
                         let line = format!("{member} kept the person's idea T-{new_id}: {title}");
@@ -11403,8 +11462,45 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 // Its checklist grows at any status still open (`flow`).
                 let steps = crate::flow::steps_arg(&args, "steps")?;
                 if !steps.is_empty() {
-                    let said = self.change_steps(&squad, ticket_id, &[], steps, &member)?;
+                    let mut said = self.change_steps(&squad, ticket_id, &[], &[], steps, &member)?;
+                    if board::arg_str(&args, "plan_title").is_none() {
+                        said.push_str("\nIf the plan's name no longer says what it now does, rename it with `plan_title` — the person's card shows it.");
+                    }
                     let other = args.as_object().is_some_and(|o| o.keys().any(|k| k != "id" && k != "steps"));
+                    if !other {
+                        return Ok(said);
+                    }
+                }
+                // The plan's name, renamed with the plan: the person's card is drawn from it, at any status.
+                if let Some(name) = board::arg_str(&args, "plan_title").map(str::trim) {
+                    let journal = self.journal(&squad).ok_or("The board can't be opened.")?;
+                    let request = journal.requests().of_ticket(ticket_id).ok_or_else(|| format!("T-{ticket_id} serves none of the person's requests: put it with one first (`request`)."))?;
+                    if let Some(want) = self.squad_language(&squad).filter(|_| !name.is_empty())
+                        && reply_guard::wrong_language(name, want)
+                    {
+                        return Err(format!("`plan_title` is read by the person, in {lang}: write it in {lang}.", lang = want.english_name()));
+                    }
+                    let name: String = name.chars().take(120).collect();
+                    let journal = self.journal(&squad).ok_or("The board can't be opened.")?;
+                    journal.requests().set_plan_title(request, Some(name.as_str()).filter(|n| !n.is_empty())).map_err(|e| e.to_string())?;
+                    self.request_ticket_changed(&squad, ticket_id);
+                    let other = args.as_object().is_some_and(|o| o.keys().any(|k| k != "id" && k != "plan_title"));
+                    if !other {
+                        return Ok(format!("R-{request}'s plan is now called “{name}”."));
+                    }
+                }
+                // Held for the person's yes, or let go, at any status still open.
+                if let Some(hold) = args.get("wait_for_person").and_then(Value::as_bool) {
+                    let said = self.hold_for_person(&squad, &member, ticket_id, hold)?;
+                    let other = args.as_object().is_some_and(|o| o.keys().any(|k| k != "id" && k != "wait_for_person"));
+                    if !other {
+                        return Ok(said);
+                    }
+                }
+                // Needed or extra (`Ticket::extra`), at any status still open.
+                if let Some(extra) = args.get("extra").and_then(Value::as_bool) {
+                    let said = self.mark_extra(&squad, &member, ticket_id, extra)?;
+                    let other = args.as_object().is_some_and(|o| o.keys().any(|k| k != "id" && k != "extra"));
                     if !other {
                         return Ok(said);
                     }
@@ -11427,11 +11523,10 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 let journal = self.journal(&squad).ok_or("The board can't be opened.")?;
                 let mut ticket = journal.ticket(ticket_id).ok().flatten().ok_or_else(|| format!("There is no T-{ticket_id}."))?;
                 if !matches!(ticket.status, TicketStatus::Proposed | TicketStatus::Idea | TicketStatus::Todo | TicketStatus::Waiting) {
-                    let status = ticket.status.label();
-                    return Err(format!("T-{ticket_id} is {status} — from here it's the person's to change."));
+                    return Err(board::locked_ticket(&ticket, &args));
                 }
                 if let Some(title) = board::arg_str(&args, "title").map(str::trim).filter(|t| *t != ticket.title) {
-                    glance::check_title(lang, title)?;
+                    glance::check_title_call(lang, board::UPDATE_TICKET, title, &args)?;
                     // The old one stays in its history.
                     let _ = journal.ticket_event(ticket_id, &member, glance::RETITLED, &ticket.title);
                     ticket.title = title.to_owned();
@@ -11496,8 +11591,20 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 }
                 journal.save_ticket(&ticket).map_err(|e| e.to_string())?;
                 let _ = journal.ticket_event(ticket_id, &member, "updated", &args.to_string());
+                self.board_touched(id, ticket_id);
                 let pitched = was_idea && ticket.status == TicketStatus::Proposed;
+                let cancelled = ticket.status == TicketStatus::Cancelled;
                 self.publish(Event::TicketChanged { squad: squad.clone(), ticket });
+                // Cancelled here as by the person's hand: a review or design QA it was stops holding its change
+                // (and the change goes on), and a change's own open reviews close with it.
+                if cancelled {
+                    if self.journal(&squad).is_some_and(|j| j.independent_review(ticket_id).is_some()) {
+                        self.review_dropped(&squad, ticket_id);
+                    } else {
+                        self.review_closed(&squad, ticket_id);
+                    }
+                    self.design_qa_closed(&squad, ticket_id);
+                }
                 // A new plan: what its member asked the person for under the old one is taken away.
                 let withdrawn = if replanned { self.withdraw_ticket_cards(&squad, ticket_id, withdraw::TicketTurn::Replanned) } else { 0 };
                 let withdrawn = match withdrawn {
@@ -11534,12 +11641,52 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
             crate::flow::REVERT_LANDED => Err("Only the PM reverts landed work; tell the PM what is wrong.".into()),
             board::SUBMIT_FOR_REVIEW => {
                 let summary = board::arg_str(&args, "summary").ok_or("Summarize what you did.")?.to_owned();
+                // What it did for the person, in their words: shown to them first, so in their language or not at all.
+                let for_person = board::arg_str(&args, "for_person").map(str::trim).filter(|t| !t.is_empty()).map(|t| t.chars().take(600).collect::<String>());
+                if let (Some(text), Some(want)) = (&for_person, self.squad_language(&squad))
+                    && reply_guard::wrong_language(text, want)
+                {
+                    return Err(format!("Not handed in: `for_person` is read by the person, in {lang}. Write it in {lang} and hand in again.", lang = want.english_name()));
+                }
                 // Its pictures, found where it works; one that isn't there is said, to fix.
                 let (cwd, roots) = self.picture_places(&squad, id);
                 let shown = crate::visuals::resolve_all(&board::arg_strs(&args, "images"), &cwd, &roots, crate::visuals::HAND_IN)
-                    .map_err(|e| format!("{e}. Save the pictures in your worktree and give their paths, then hand in again."))?;
+                    .map_err(|e| design_qa::pictures_refused(board::SUBMIT_FOR_REVIEW, &args, &cwd, &roots, &e))?;
                 // Their thumbnails made now, off the loop: the hand-in's card shows them at once.
                 crate::visuals::thumbs::warm(&self.config.home, shown.clone());
+                // A count it claims ("five drafts") is checked against what it shows, once.
+                if let Some((claimed, noun)) = crate::visuals::claimed_count(&summary)
+                    && let Some(ticket) = self.sessions.get(&id).and_then(|s| s.work.as_ref()).map(|w| w.ticket)
+                    && !self.count_checked.contains(&(squad.clone(), ticket))
+                {
+                    let changed: Vec<String> = self
+                        .sessions
+                        .get(&id)
+                        .and_then(|s| s.work.as_ref())
+                        .and_then(|w| w.sandbox.as_ref())
+                        .map(|sb| sb.changed_files().unwrap_or_default().into_iter().filter(|f| crate::visuals::is_image_name(f)).collect())
+                        .unwrap_or_default();
+                    let pictures: Vec<String> = shown.iter().cloned().chain(changed).collect();
+                    let seen = crate::visuals::shown_count(&pictures, &summary);
+                    if seen < claimed {
+                        self.count_checked.insert((squad.clone(), ticket));
+                        crate::daemon_log!("equipe: {squad}: T-{ticket}'s hand-in claims {claimed} {noun} and shows {seen}: asked to check");
+                        return Err(format!(
+                            "Not handed in yet: your summary says {claimed} {noun}, but the hand-in shows {seen} (pictures named or changed on your \
+branch, and preview links in the summary). Make the rest, or say how many there really are — then hand in again, each one in `images` \
+or as its preview link. The person is told exactly what you write."
+                        ));
+                    }
+                }
+                // Done needs evidence: work its builder deployed goes in only once the platform's checklist passed on it.
+                let builder = self.sessions.get(&id).and_then(|s| s.member.as_ref()).is_some_and(|m| roles::builds(&m.role));
+                if builder && self.on_platform(&squad)
+                    && let Some(work) = self.sessions.get(&id).and_then(|s| s.work.as_ref())
+                    && work.kind == TicketKind::Code
+                    && let Some(why) = crate::review_gate::hand_in_refused(work.deployed, work.qa.as_ref())
+                {
+                    return Err(why);
+                }
                 let screens = self.screens_handed_in(&squad, id, &args, shown.len())?;
                 // A designer's screen change says what changed and why it is better, under its summary.
                 let summary = match self.designer_change_note(id, &args)? {
@@ -11567,7 +11714,39 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 work.screens = screens;
                 // Findings of its self-check it says aren't real: a designer judges them.
                 work.waive = board::arg_str(&args, "waive_findings").map(str::trim).filter(|w| !w.is_empty()).map(str::to_owned);
+                // What it says is left (above all a main action that doesn't work yet): function before polish.
+                work.left = board::arg_str(&args, "left").map(str::trim).filter(|w| !w.is_empty()).map(|w| w.chars().take(600).collect());
+                let left = work.left.clone();
+                if let (Some(l), Some(said)) = (&left, work.handed_in.as_mut()) {
+                    said.push_str(&format!("\n\nLeft to do: {l}"));
+                }
+                match left {
+                    Some(left) => {
+                        self.handed_in_left.insert((squad.clone(), ticket), left);
+                    }
+                    None => {
+                        self.handed_in_left.remove(&(squad.clone(), ticket));
+                    }
+                }
                 let red_note = self.handed_in_failing_on_main(&squad, ticket, &member, &failing_on_main);
+                let on = ticket;
+                // Handed in: what was left of the checklist for its holder is ticked — confirmed by what its run
+                // showed, else marked as on its word; going live only by going live. The person's summary kept.
+                let shown_work = self.sessions.get(&id).and_then(|s| s.work.as_ref()).map(|w| w.evidence.clone()).unwrap_or_default();
+                if let Some(found) = self.find_ticket(&squad, on) {
+                    if found.flow.is_some() {
+                        self.hand_in_steps(&squad, on, &member, &shown_work);
+                    }
+                    if let Some(text) = for_person
+                        && let Some(journal) = self.journal(&squad)
+                        && let Some(mut t) = journal.ticket(on).ok().flatten()
+                    {
+                        t.summary = Some(text);
+                        if journal.save_ticket(&t).is_ok() {
+                            self.publish(Event::TicketChanged { squad: squad.clone(), ticket: t });
+                        }
+                    }
+                }
                 let Some(work) = self.sessions.get_mut(&id).and_then(|s| s.work.as_mut()) else { return Err("You're not on a ticket — there is nothing to hand in.".into()) };
                 if let Some(gap) = &gap {
                     let n = gap.len();
@@ -11578,7 +11757,13 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                         "Handed in T-{ticket}, with the {n} check(s) it couldn't clear marked for the person; the PM is told. Your changes are committed when this turn ends.{red_note} End your turn now with a short summary."
                     ));
                 }
-                Ok(if screens {
+                Ok(if work.left.is_some() {
+                    format!(
+                        "Handed in T-{} with what is left noted. Your changes are committed when this turn ends. It gets no design \
+review and doesn't land until what is left works: the PM decides how it is finished first.{red_note} End your turn now with a short summary.",
+                        work.ticket
+                    )
+                } else if screens {
                     format!(
                         "Handed in T-{}. Your changes are committed when this turn ends; the squad's designer checks \
 the screens, then the person reviews them.{red_note} End your turn now with a short summary.",
@@ -11611,6 +11796,13 @@ End your turn now with a short summary.",
 know, a question without options. `block_on_person` is for what only they can do: a token to issue, an account or a setting to change.",
                         clip(question, 120)
                     ));
+                }
+                // Connecting an outside business account never puts the work down where the squad has equipe's platform
+                // tools: one Connect card (`ask_to_connect`) and the rest built ahead (`build_ahead`).
+                if self.mcp_servers_of(&squad).iter().any(|s| s.name == crate::build_ahead::PLATFORM_SERVER)
+                    && let Some(why) = crate::build_ahead::account_ask(&asked, board::arg_str(&args, "ask"))
+                {
+                    return Err(why);
                 }
                 // Steps asking the person to change macOS privacy permissions: refused when
                 // equipe's desktop tools already hold them, else one card with one button.
@@ -11657,7 +11849,7 @@ it back there once they have done it.{again}{chore_told} End your turn now with 
                 ))
             }
             board::ASK_DECISION => self.ask_decision(&squad, &member, id, &args),
-            board::TELL_PERSON if !is_pm => self.tell_person(&squad, id, &args),
+            board::TELL_PERSON if !is_pm => self.tell_person(&squad, id, &args).map(|said| self.tick_nudge(&squad, id, said)),
             board::TELL_PERSON => Err("You are the PM: say it in your reply, the person is already talking to you.".into()),
             crate::growth::PROPOSE => self.propose_growth(&squad, &member, id, &args),
             crate::sprint::DEFINE => self.define_experiment(&squad, &member, id, &args),
@@ -11673,6 +11865,7 @@ it back there once they have done it.{again}{chore_told} End your turn now with 
             crate::squad_secrets::USE => self.secret_use(&squad, &member, id, &args),
             crate::squad_secrets::WRITE => self.secret_write(&squad, &member, id, &args),
             board::DESIGN_QA => self.finish_design_qa(&squad, id, &args),
+            crate::review_gate::REVIEW_VERDICT => self.finish_review(&squad, id, &args),
             board::DESIGN_REVIEW => self.finish_design_review(&squad, id, &args),
             board::QA_PICTURES => self.qa_pictures(&squad, id, &args),
             // Asked by a designer's or frontend engineer's board server, which runs `system_tools` itself, in this folder.
@@ -11800,6 +11993,54 @@ it back there once they have done it.{again}{chore_told} End your turn now with 
         });
     }
 
+    /// The pictures replies just ended show, checked off the loop
+    /// (`visuals::unseen`): one the person won't see is told back to the
+    /// conversation ([`Internal::UnseenPictures`]).
+    fn check_pictures(&self, session: SessionId, squad: &str, cwd: PathBuf, finished: &[Entry]) {
+        let texts: Vec<String> = finished.iter().filter_map(|line| match line {
+            Entry::Reply { text } if text.contains("![") => Some(text.clone()),
+            _ => None,
+        }).collect();
+        let (home, squad, internal) = (self.config.home.clone(), squad.to_owned(), self.internal.clone());
+        tokio::task::spawn_blocking(move || {
+            let mut unseen: Vec<(String, String)> = Vec::new();
+            for text in texts {
+                for one in crate::visuals::unseen(&home, &squad, &cwd, &text) {
+                    if !unseen.iter().any(|(w, _)| *w == one.0) {
+                        unseen.push(one);
+                    }
+                }
+            }
+            let _ = internal.send(Internal::UnseenPictures { session, unseen });
+        });
+    }
+
+    /// A reply showed pictures the person won't see: its conversation is
+    /// told at once, in a note the person never sees, to show them again —
+    /// unless it was told of the very same ones last time (it tried, and
+    /// can't: it is not asked again and again).
+    async fn unseen_pictures(&mut self, session: SessionId, unseen: Vec<(String, String)>) {
+        let paths: Vec<String> = unseen.iter().map(|(w, _)| w.clone()).collect();
+        if unseen.is_empty() {
+            self.unseen_told.remove(&session);
+            return;
+        }
+        if self.unseen_told.get(&session) == Some(&paths) || !self.sessions.contains_key(&session) {
+            return;
+        }
+        self.unseen_told.insert(session, paths);
+        let list: Vec<String> = unseen.iter().map(|(written, why)| format!("- `{written}`: {why}")).collect();
+        let prompt = format!(
+            "[equipe: the person can't see {} of the pictures your last reply showed — where each one is, they see nothing:\n{}\n\
+Show each again now, in a short reply: `![what it is](/full/path.png)` with the full path of a file that exists (in your \
+worktree, the squad's folder, a project or a temp folder; make it again if it is gone). If it isn't ready, say so plainly \
+instead. Don't apologise at length or explain this note.]",
+            unseen.len(),
+            list.join("\n")
+        );
+        self.set_going(session, prompt).await;
+    }
+
     fn snapshot(&mut self, squad: &str) -> Snapshot {
         watchdog::mark("snapshot: board");
         let projects = self.projects(squad);
@@ -11904,7 +12145,7 @@ it back there once they have done it.{again}{chore_told} End your turn now with 
         // Which closed session each open member carries on from: its moves on record.
         let hand_overs = self.hand_overs(squad);
         watchdog::mark("snapshot: next wake");
-        let next_wake_at = self.next_wake_at(now_secs());
+        let next_wake_at = self.next_wake_at(self.now_secs());
         Snapshot {
             next_wake_at,
             signals,
@@ -11922,6 +12163,7 @@ it back there once they have done it.{again}{chore_told} End your turn now with 
             requests: self.requests_listed(squad),
             stops: self.stops_in_force(squad),
             decided: self.decided_for_person(squad),
+            returns: self.journals.get(squad).and_then(|j| j.ticket_returns(&tickets.iter().map(|t| t.id).collect::<Vec<_>>()).ok()).unwrap_or_default(),
             squad: squad.to_owned(),
             projects,
             hq,
@@ -12278,6 +12520,63 @@ check what is already done in your worktree first."
             );
         }
         memos
+    }
+
+    /// Whether `ticket`'s product went live before: a deploy of its project is on record. A product
+    /// that never did gets its first version out on its public address at once (the owner, 2026-11-28).
+    pub(super) fn was_live(&mut self, squad: &str, ticket: &Ticket) -> bool {
+        let Some(project) = ticket.project.as_ref() else { return false };
+        self.journal(squad).is_some_and(|j| j.deploys().iter().any(|d| d.path == *project))
+    }
+
+    /// Hold `ticket` for the person's yes before it lands and goes live, or let it go (`flow::HOLD_LINE`).
+    pub(super) fn hold_for_person(&mut self, squad: &str, by: &str, ticket: TicketId, hold: bool) -> Result<String, String> {
+        let live = self.find_ticket(squad, ticket).is_some_and(|t| self.was_live(squad, &t));
+        let journal = self.journal(squad).ok_or("The board can't be opened.")?;
+        let mut found = journal.ticket(ticket).ok().flatten().ok_or_else(|| format!("There is no T-{ticket}."))?;
+        if found.status.is_closed() {
+            return Err(format!("T-{ticket} is closed already."));
+        }
+        if hold && !live {
+            return Err(format!(
+                "T-{ticket} isn't held: its product has never been live, and a first version goes out on its public address as soon as it \
+works — no private preview first and no yes needed. Hold only a change to a product that is already live."
+            ));
+        }
+        if crate::flow::held_for_person(&found.body) == hold {
+            return Ok(format!("T-{ticket} {} already.", if hold { "waits for the person's yes" } else { "isn't held" }));
+        }
+        found.body = crate::flow::with_hold(&found.body, hold);
+        journal.save_ticket(&found).map_err(|e| e.to_string())?;
+        let _ = journal.ticket_event(ticket, by, if hold { "held for the person's yes" } else { "hold lifted" }, "");
+        self.publish(Event::TicketChanged { squad: squad.to_owned(), ticket: found });
+        Ok(if hold {
+            format!("T-{ticket} waits for the person's yes: it stays on its branch and preview until you accept it with their words in `confirmed`.")
+        } else {
+            format!("T-{ticket} is no longer held: it lands as any work does.")
+        })
+    }
+
+    /// Mark an open ticket as extra — work the product can go live without — or
+    /// as needed (`Ticket::extra`). While credits run low, extra work waits.
+    pub(super) fn mark_extra(&mut self, squad: &str, by: &str, ticket: TicketId, extra: bool) -> Result<String, String> {
+        let journal = self.journal(squad).ok_or("The board can't be opened.")?;
+        let mut found = journal.ticket(ticket).ok().flatten().ok_or_else(|| format!("There is no T-{ticket}."))?;
+        if found.status.is_closed() {
+            return Err(format!("T-{ticket} is closed already."));
+        }
+        if found.extra == extra {
+            return Ok(format!("T-{ticket} is {} already.", if extra { "extra" } else { "needed" }));
+        }
+        found.extra = extra;
+        journal.save_ticket(&found).map_err(|e| e.to_string())?;
+        let _ = journal.ticket_event(ticket, by, if extra { "marked extra" } else { "marked needed" }, "");
+        self.publish(Event::TicketChanged { squad: squad.to_owned(), ticket: found });
+        Ok(if extra {
+            format!("T-{ticket} is extra: while credits run low it waits, and what is needed goes first.")
+        } else {
+            format!("T-{ticket} is needed: it goes ahead even while credits run low.")
+        })
     }
 
     /// A member's desk conversation (Claude Code) starts afresh when asked, when
@@ -12752,11 +13051,15 @@ fn restore_work(journal: &Journal, ticket: &Ticket, projects: &[PathBuf], home: 
         waiting: None,
         screens: false,
         verdict: None,
+        qa: None,
+        deployed: false,
         waive: None,
+        left: None,
         lite: false,
         refused: None,
         preparing: false,
         end: RunEnd::default(),
+        evidence: Vec::new(),
     })
 }
 
@@ -12855,6 +13158,12 @@ Keep a short log of what you did, step by step, and hand it in as your summary."
                 sandbox.branch
             ));
         }
+        let builds = ticket.assignee.as_deref().or(ticket.owner.as_deref()).is_some_and(|a| crate::roles::builds(board::role_of(a)));
+        let tree = sandbox.map_or(project, |s| s.path.as_path());
+        if builds && tree.join(crate::design_qa::reference::SIGNATURE).is_file() {
+            out.push(' ');
+            out.push_str(crate::design_qa::reference::BUILDER_LINE);
+        }
     }
     out.push('\n');
     if let Some(note) = reopened.filter(|n| n.starts_with(crate::flow::BATON_FROM)) {
@@ -12899,6 +13208,10 @@ lesson in your memory before you start, so the next ticket begins with it.\n"
         let holder = ticket.assignee.as_deref().or(ticket.owner.as_deref()).unwrap_or_default();
         out.push_str(&crate::flow::brief(flow, holder, ticket.id));
         out.push('\n');
+    } else if board_tools && ticket.kind == TicketKind::Code {
+        // Code work with no checklist: the person sees its steps too.
+        out.push_str(crate::flow::PLAN_STEPS);
+        out.push('\n');
     }
     if !ticket.remaining.is_empty() {
         out.push_str("The latest unresolved blockers take priority:\n");
@@ -12917,8 +13230,8 @@ session on the same ticket."
         });
         if sandbox.is_some() {
             out.push_str(
-                " Same branch and worktree, nothing reset, committed or cleaned — the commit and the uncommitted and untracked files \
-are as the last run left them. Look at `git status` and what is already done first, then carry on from there.",
+                " Same branch and worktree, nothing reset or cleaned — what the last run made is there, committed on the branch as a \
+`wip:` checkpoint or still in the worktree. Look at `git status`, `git log` and what is already done first, then carry on from there.",
             );
         }
         out.push('\n');
@@ -13022,6 +13335,7 @@ fn asked_for(prompt: &str) -> String {
 
 /// A desk conversation this full of its context window starts afresh.
 const REFRESH_FULL_PERCENT: u64 = 60;
+
 /// One this big, unused this long, starts afresh rather than being processed
 /// again whole once the prompt cache has expired.
 const REFRESH_COLD_TOKENS: u64 = 60_000;
@@ -13330,7 +13644,7 @@ fn release(sandbox: &Sandbox) -> Option<String> {
 // threads, which they are not.
 
 /// The first engine in `preference` that is signed in.
-async fn first_ready_engine(preference: &[Engine], store: &CredentialStore, claude_binary: &str, codex_binary: &str) -> Option<Engine> {
+async fn first_ready_engine(preference: &[Engine], store: &CredentialStore, launcher: &dyn crate::launcher::EngineLauncher, claude_binary: &str, codex_binary: &str) -> Option<Engine> {
     for &engine in preference {
         let ready = match engine {
             // The person's Codex CLI, signed in; without it, equipe's own sign-in.
@@ -13340,7 +13654,7 @@ async fn first_ready_engine(preference: &[Engine], store: &CredentialStore, clau
                 Err(_) => false,
             },
             Engine::Claude => {
-                matches!(claude_code::auth_status(claude_binary).await, Ok(Some(status)) if status.logged_in)
+                matches!(launcher.claude_auth_status(claude_binary).await, Ok(Some(status)) if status.logged_in)
             }
         };
         if ready {
@@ -13535,6 +13849,46 @@ fn suggestion_context(member: &str, entries: &[Entry]) -> Option<String> {
     Some(lines.join("\n\n"))
 }
 
+impl Runtime {
+    /// Session `id`'s turn on `ticket` was told to stop guessing (`loop_guard`): on the ticket's record and in the log,
+    /// where the team's efficiency page and the health watch read it.
+    fn turn_guarded(&mut self, id: SessionId, ticket: TicketId, kind: crate::loop_guard::Kind, count: u32) {
+        let Some((squad, member)) = self.sessions.get(&id).and_then(|s| Some((s.squad.clone()?, s.member.as_ref()?.name.clone()))) else { return };
+        crate::daemon_log!("equipe: {squad}: T-{ticket}: {member} told {} at {count}", kind.code());
+        if let Some(journal) = self.journal(&squad) {
+            let _ = journal.ticket_event(ticket, "equipe", "guard", &format!("{} {count}", kind.code()));
+        }
+    }
+}
+
+/// What a member is told when its fix of a self-check refusal starts fresh.
+const SELF_CHECK_FRESH: &str = "Your hand-in came back from equipe's self-check with a measured list to fix (in this ticket's note). You start \
+in a fresh, lean conversation for it: what you built is on this branch, so read only the files the list points at, fix the whole list in \
+one pass, build once, measure once with `equipe design layout-check`, and hand in again.";
+
+/// How many S1/S2 findings equipe's self-check refused a ticket's last hand-in for, from its note; `None` when it didn't.
+fn self_check_findings(note: Option<&str>) -> Option<u32> {
+    let note = note.filter(|n| refused_by_self_check(Some(n)))?;
+    let at = note.find(" S1/S2 finding")?;
+    note[..at].rsplit(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// Whether a ticket's note is equipe's self-check refusing its last hand-in (`runtime::design_qa`).
+fn refused_by_self_check(note: Option<&str>) -> bool {
+    note.is_some_and(|n| n.starts_with("Design QA by equipe") && n.contains("Refused back to the engineer by its self-check"))
+}
+
+/// What a member made on ticket `ticket` so far, committed on its branch
+/// when a turn ends (`how`): a stop mid-turn — credits, a spending limit, a
+/// failure — never leaves it only in the worktree. Nothing to commit: nothing.
+fn checkpoint_commit(sandbox: &Sandbox, ticket: TicketId, how: &str) {
+    match sandbox.commit_all(&format!("wip: T-{ticket} checkpoint ({how})")) {
+        Ok(Some(sha)) => crate::daemon_log!("equipe: T-{ticket}: work so far checkpointed at {sha} ({how})"),
+        Ok(None) => {}
+        Err(err) => crate::daemon_log!("equipe: T-{ticket}: no checkpoint ({err})"),
+    }
+}
+
 fn finish_turn(
     emit: &impl Fn(Event),
     id: SessionId,
@@ -13656,6 +14010,16 @@ fn plan_step(step: equipe_providers::turn::PlanStep) -> equipe_protocol::PlanSte
         StepState::Done => equipe_protocol::PlanState::Done,
     };
     equipe_protocol::PlanStep { text: step.text, state }
+}
+
+/// A finished tool call of session `id` that showed its work: told to the
+/// loop with the call's whole answer read, not the screens' cut copy.
+fn evidence_in(internal: &UnboundedSender<Internal>, id: SessionId, activity: &Activity) {
+    if let Activity::ToolDone(done) = activity
+        && let Some(evidence) = crate::flow::evidence_of(&done.name, done.ok, &done.output)
+    {
+        let _ = internal.send(Internal::Evidence { session: id, evidence });
+    }
 }
 
 /// What an engine's activity shows on the screens, as an event of session `id`.
@@ -14107,6 +14471,7 @@ async fn sign_in_page(client: &reqwest::Client, port: u16, vault: &std::sync::Ar
     Ok("username; the password page didn't come")
 }
 
+/// The system's clock, for what doesn't read [`Runtime::now_secs`] yet.
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -14117,6 +14482,47 @@ fn now_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A turn that ends — done, failed or stopped mid-way by a credit or spending stop — leaves what its member
+    /// made committed on the ticket's branch, so a resume starts from it and nothing is paid for twice.
+    #[test]
+    fn a_self_check_refusal_is_fixed_in_a_fresh_lean_conversation_and_nothing_else_is() {
+        assert!(refused_by_self_check(Some("Design QA by equipe: **Refused back to the engineer by its self-check, without a designer turn.** 2 S1/S2 finding(s)")));
+        assert!(!refused_by_self_check(Some("Design QA by designer (T-4): the hero is off-brand")));
+        assert!(!refused_by_self_check(None));
+        assert!(SELF_CHECK_FRESH.contains("layout-check"));
+        let two = "Design QA by equipe: **Refused back to the engineer by its self-check, without a designer turn.** 2 S1/S2 finding(s) this change brought: reflow, text-clipped.";
+        assert_eq!(self_check_findings(Some(two)), Some(2));
+        assert_eq!(self_check_findings(Some(&two.replace("2 S1/S2", "11 S1/S2"))), Some(11));
+        assert_eq!(self_check_findings(Some("Design QA by designer (T-4): 2 S1/S2 finding(s)")), None, "a designer's word isn't the self-check's");
+    }
+
+    #[test]
+    fn a_turn_that_stops_leaves_its_work_committed_on_the_branch() {
+        let dir = std::env::temp_dir().join(format!("equipe-checkpoint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (repo, home) = (dir.join("repo"), dir.join("home"));
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(args).status().unwrap().success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "init"]);
+        let sandbox = worktree::create(&repo, &home, "cp1", "t7").unwrap();
+        std::fs::write(sandbox.path.join("index.html"), "<h1>first screen</h1>\n").unwrap();
+        checkpoint_commit(&sandbox, 7, "turn stopped");
+        let log = std::process::Command::new("git").arg("-C").arg(&sandbox.path).args(["log", "--format=%s", "-1"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&log.stdout).trim(), "wip: T-7 checkpoint (turn stopped)");
+        let dirty = std::process::Command::new("git").arg("-C").arg(&sandbox.path).args(["status", "--porcelain"]).output().unwrap();
+        assert!(dirty.stdout.is_empty(), "nothing left only in the worktree");
+        // Nothing new: no empty commit.
+        checkpoint_commit(&sandbox, 7, "turn ended");
+        let count = std::process::Command::new("git").arg("-C").arg(&sandbox.path).args(["rev-list", "--count", "HEAD"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&count.stdout).trim(), "2");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_refused_codex_model_falls_back_to_a_cheaper_one_never_a_dearer_one() {

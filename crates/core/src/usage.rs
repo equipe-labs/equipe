@@ -328,7 +328,7 @@ fn percent(part: u64, whole: u64) -> f64 {
 
 /// The member a lane's name stands for: `frontend-12` → `frontend`.
 fn base_member(name: &str) -> &str {
-    crate::board::role_of(name)
+    crate::board::numbered_base(name)
 }
 
 fn kind_of(t: &TurnRow) -> &'static str {
@@ -962,7 +962,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!("equipe-usage-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let j = Journal::for_squad(&home, "acme").unwrap();
-        let new = |title: &str, status| equipe_protocol::Ticket {
+        let new = |title: &str, status| equipe_protocol::Ticket { extra: false, summary: None,
             id: 0,
             title: title.into(),
             body: String::new(),
@@ -987,6 +987,8 @@ mod tests {
             label: None, remaining: vec![],
             images: vec![],
             updated_at: None,
+            started_at: None,
+            app: None,
             priority: Default::default(),
             rank: 0,
         };

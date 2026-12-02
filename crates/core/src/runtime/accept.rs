@@ -63,7 +63,8 @@ impl Runtime {
     pub(super) fn show_ui_result(&mut self, squad: &str, shown: &crate::ui_result::Shown) {
         let Some(pm) = self.pm_of(squad) else { return };
         let headline = say!(self, "news.ui_result", id = shown.ticket, title = shown.title);
-        let link = shown.link.as_ref().map(|url| say!(self, "news.ui_result_link", url = url));
+        // A preview address isn't the live site: it is never "see it live".
+        let link = shown.link.as_ref().map(|url| if crate::ui_result::is_preview(url) { say!(self, "news.ui_result_preview_link", url = url) } else { say!(self, "news.ui_result_link", url = url) });
         let text = shown.message(&headline, link.as_deref());
         crate::daemon_log!("equipe: {squad}: T-{}'s result shown to the person ({} files{})", shown.ticket, shown.tags.len(), if shown.link.is_some() { ", a link" } else { "" });
         self.show_news(pm, text);
@@ -74,8 +75,8 @@ impl Runtime {
     pub(super) fn propose_accept(&mut self, squad: &str, member: &str, id: SessionId, args: &Value) -> Result<String, String> {
         if !self.sessions.get(&id).is_some_and(Session::is_pm) {
             return Err("Only the PM puts handed-in work to the person to confirm, and only the person accepts it. Don't take \
-their words as an acceptance, and don't walk them through buttons: say in one line that a confirmation card puts it to \
-them, and note what they said on the ticket with `comment`, for the PM."
+their words as an acceptance, and don't walk them through buttons: say in one plain line that it is ready for them to \
+confirm, and note what they said on the ticket with `comment`, for the PM."
                 .into());
         }
         let tickets = self.tickets(squad);
@@ -217,6 +218,19 @@ If its landing stopped (you were told so), `accept_work` lands it.",
         });
     }
 
+    /// What the person said lately to the PM, their own words, newest last.
+    fn persons_latest(&self, squad: &str) -> Vec<String> {
+        let Some(s) = self.pm_of(squad).and_then(|pm| self.sessions.get(&pm)) else { return Vec::new() };
+        let said: Vec<String> = s
+            .transcript
+            .entries()
+            .iter()
+            .filter_map(|e| if let Entry::User { text, .. } = e { Some(crate::language::persons_words(text)) } else { None })
+            .filter(|t| !t.trim().is_empty())
+            .collect();
+        said[said.len().saturating_sub(12)..].to_vec()
+    }
+
     /// What `accept_work` asks, checked against the board: what the PM said
     /// it checked, whether main is pushed, and each ticket named, in order —
     /// left out and why, or to be looked at off the loop. The tickets to look
@@ -235,10 +249,26 @@ If its landing stopped (you were told so), `accept_work` lands it.",
         // Accepted already, only its landing left (it failed, or met a conflict
         // since merged in): landed again now — no new acceptance, so neither
         // the person's say nor `checked` is needed.
-        let landing: Vec<TicketId> = named.iter().copied().filter(|t| !self.merging.contains(&(squad.to_owned(), *t)) && self.relandable(squad, *t)).collect();
+        let mut landing: Vec<TicketId> = named.iter().copied().filter(|t| !self.merging.contains(&(squad.to_owned(), *t)) && self.relandable(squad, *t)).collect();
         named.retain(|t| !landing.contains(t));
+        // All work paused by the person: nothing lands, a landing again neither.
+        let mut paused: Vec<String> = Vec::new();
+        landing.retain(|t| match self.pause_holding(squad, *t) {
+            Some(pause) => {
+                paused.push(Self::pause_refusal(&pause, *t));
+                false
+            }
+            None => true,
+        });
+        if named.is_empty() && landing.is_empty() && !paused.is_empty() {
+            return Err(paused.join(" "));
+        }
         if !named.is_empty() && !self.journal(squad).is_some_and(|j| j.pm_accepts()) {
             return Err("In this squad the person accepts work themselves: put it to them with propose_accept.".into());
+        }
+        // Done needs evidence: not while its review runs, nor after its platform checklist failed.
+        if let Some(why) = self.not_yet_acceptable(squad, &named) {
+            return Err(why);
         }
         let checked = board::arg_str(args, "checked").map(str::trim).unwrap_or_default().to_owned();
         if !named.is_empty() && checked.is_empty() {
@@ -259,6 +289,11 @@ If its landing stopped (you were told so), `accept_work` lands it.",
                 plan.push(Plan::Left(format!("there is no T-{ticket}")));
                 continue;
             };
+            // All work paused by the person: it waits for their go.
+            if let Some(pause) = self.pause_holding(squad, ticket) {
+                plan.push(Plan::Left(Self::pause_refusal(&pause, ticket)));
+                continue;
+            }
             if let Some(why) = rules::unfit(&t, Verdict::Accept) {
                 plan.push(Plan::Left(why));
                 continue;
@@ -273,8 +308,27 @@ If its landing stopped (you were told so), `accept_work` lands it.",
                 plan.push(Plan::Left(format!("T-{ticket} waits for its design QA")));
                 continue;
             }
+            // Promised to the person first: it lands on their yes, never before.
+            if crate::flow::held_for_person(&t.body) {
+                let confirmed = board::arg_str(args, "confirmed").unwrap_or_default();
+                if self_land || !crate::flow::yes_heard(confirmed, &self.persons_latest(squad)) {
+                    plan.push(Plan::Left(format!(
+                        "T-{ticket} waits for the person's yes: they were told they would see it first. Show them its preview and pictures and \
+ask; once they say yes, accept it with their words, as they wrote them, in `confirmed`"
+                    )));
+                    continue;
+                }
+            }
             if self.gating(squad, ticket) {
                 plan.push(Plan::Left(format!("T-{ticket}'s checks are running already: you hear how they went")));
+                continue;
+            }
+            // It would bring work the person stopped to main.
+            if let Some((stop, of)) = self.carries_stopped(squad, &t) {
+                plan.push(Plan::Left(format!(
+                    "T-{ticket} isn't landed: its branch carries T-{of}'s work, which the person stopped (S-{stop}). Take that work out of \
+the branch, or ask the person in plain words whether they want it after all — it never lands without their yes."
+                )));
                 continue;
             }
             let code = !t.kind.in_home() && t.branch.is_some();
@@ -290,6 +344,7 @@ If its landing stopped (you were told so), `accept_work` lands it.",
             let ui = self.ui_inputs(squad, &t).map(Box::new);
             plan.push(Plan::Look(Look { ticket: Box::new(t), code, close, ui }));
         }
+        plan.extend(paused.into_iter().map(Plan::Left));
         Ok((checked, push, plan, landing))
     }
 

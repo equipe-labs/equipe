@@ -846,7 +846,7 @@ mod tests {
     fn ticket_in(home: &Path, title: &str, worktree: &Path, review: bool) -> u64 {
         use crate::protocol::{Ticket, TicketKind, TicketStatus};
         let journal = crate::journal::Journal::for_squad(home, "acme").unwrap();
-        let ticket = Ticket {
+        let ticket = Ticket { extra: false, summary: None,
             id: 0,
             title: title.into(),
             body: "".into(),
@@ -874,6 +874,8 @@ mod tests {
             priority: Default::default(),
             rank: 0,
             updated_at: None,
+            started_at: None,
+            app: None,
         };
         let id = journal.create_ticket(&ticket).unwrap();
         journal.set_ticket_work(id, &crate::journal::TicketWork { worktree: Some(worktree.to_owned()), ..Default::default() }).unwrap();

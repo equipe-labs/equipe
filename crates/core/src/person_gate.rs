@@ -135,11 +135,21 @@ const MIGRATION_CODE: &[&str] = &["rb", "py", "js", "ts", "mjs", "cjs", "go", "j
 /// contents aren't given, or that drops, deletes, updates, retypes or
 /// renames, weighs as before. Down migrations aren't run forward.
 pub fn weigh_change(ticket: &Ticket, changed: &[String], sql: &BTreeMap<String, String>) -> Option<Why> {
+    weigh_change_for(ticket, changed, sql, false)
+}
+
+/// [`weigh_change`], for a squad that runs on its own for a non-developer
+/// (`hands_off`, full autonomy): there checked work going live is the team's
+/// job and one rollback undoes it, so neither a deploy nor a change many
+/// screens show waits for the person. What reaches outside or can't be taken
+/// back — sending, data, sign-ins and security, money, legal, deleting —
+/// still does.
+pub fn weigh_change_for(ticket: &Ticket, changed: &[String], sql: &BTreeMap<String, String>, hands_off: bool) -> Option<Why> {
     let mut found: Vec<Why> = Vec::new();
     if ticket.kind == TicketKind::Action {
         found.push(Why::Outward);
     }
-    if ticket.label == Some(TicketLabel::Deploy) {
+    if ticket.label == Some(TicketLabel::Deploy) && !hands_off {
         found.push(Why::Irreversible);
     }
     // Docs and notes only: never weighty, whatever they mention.
@@ -158,10 +168,17 @@ pub fn weigh_change(ticket: &Ticket, changed: &[String], sql: &BTreeMap<String, 
     }
     found.extend(sign_in(&ticket.title).filter(|why| !(additive && *why == Why::Data)));
     let screens = changed.iter().filter(|p| p.rsplit_once('.').is_some_and(|(_, kind)| SCREEN_KINDS.contains(&kind.to_ascii_lowercase().as_str()))).count();
-    if screens > VISIBLE_FILES {
+    if screens > VISIBLE_FILES && !hands_off {
         found.push(Why::Visible);
     }
     found.into_iter().min()
+}
+
+/// Whether the PM's own `why` puts a change on a card where the squad runs on
+/// its own: a code change going live or looking different (`visible`,
+/// `irreversible`) is the team's to ship and undo — never a final OK.
+pub fn asks_hands_off(why: Why, kind: TicketKind) -> bool {
+    !(kind == TicketKind::Code && matches!(why, Why::Visible | Why::Irreversible))
 }
 
 /// The largest migration file read.
@@ -315,6 +332,29 @@ mod tests {
         assert_eq!(weigh(&ticket("Rotate the password policy", ""), &[]), Some(Why::Security), "an English title says it too");
         assert_eq!(weigh(&tweak, &paths(&["design/tokens.json", "src/components/AuthorCard.tsx", "src/components/Notice.tsx"])), None, "design tokens, an author, a notice: none of it weighty");
         assert_eq!(tweak.status, TicketStatus::Review);
+    }
+
+    #[test]
+    fn a_squad_running_on_its_own_ships_checked_work_without_a_final_ok() {
+        let none = BTreeMap::new();
+        let mut deploy = ticket("Ship the new home", "");
+        deploy.label = Some(TicketLabel::Deploy);
+        let many: Vec<String> = (0..13).map(|i| format!("src/screens/S{i}.tsx")).collect();
+        // A deploy, or a change many screens show: the team's to ship, and one rollback undoes it.
+        assert_eq!(weigh_change_for(&deploy, &[], &none, true), None);
+        assert_eq!(weigh_change_for(&ticket("Map lines on the home", ""), &many, &none, true), None);
+        // What reaches outside or can't be taken back still waits for the person.
+        assert_eq!(weigh_change_for(&deploy, &paths(&["src/lib/auth/session.ts"]), &none, true), Some(Why::Security));
+        assert_eq!(weigh_change_for(&deploy, &paths(&["src/app/checkout/page.tsx"]), &none, true), Some(Why::Money));
+        assert_eq!(weigh_change_for(&deploy, &paths(&["db/migrations/1_drop.sql"]), &none, true), Some(Why::Data));
+        let mut action = ticket("Email the waitlist", "");
+        action.kind = TicketKind::Action;
+        assert_eq!(weigh_change_for(&action, &[], &none, true), Some(Why::Outward));
+        // Elsewhere, as before.
+        assert_eq!(weigh_change_for(&deploy, &[], &none, false), Some(Why::Irreversible));
+        // The PM's own `why` on code: going live or a new look asks nobody there; on a task or action it still does.
+        assert!(!asks_hands_off(Why::Visible, TicketKind::Code) && !asks_hands_off(Why::Irreversible, TicketKind::Code));
+        assert!(asks_hands_off(Why::Money, TicketKind::Code) && asks_hands_off(Why::Data, TicketKind::Code) && asks_hands_off(Why::Irreversible, TicketKind::Action));
     }
 
     #[test]

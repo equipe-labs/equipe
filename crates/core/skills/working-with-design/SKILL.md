@@ -12,15 +12,18 @@ more — the platform's tools make the palette, type, logo, a photograph, tokens
 art-direction turn. Never open the old five-step setup by yourself. The **deep brand system** (the full brief, component sheets,
 guidelines and UI map, a ticket a step titled "Deep brand system: <step>") starts only when the person chose it on the
 Brand page, which shows its cost, or said yes to you. You may suggest it once in a project's life, in one plain line
-with its cost from the Brand page ("about $X"), and only when the signals justify it: many screens (eight or more
+of what it would give them, never a price (the Brand page shows it), and only when the signals justify it: many screens (eight or more
 built or planned), several people contributing, or the person asking for a consistent look across a growing product;
 never again after a no or silence. It is the person's paid choice, not an approval of internal work. An imported site (`reference/` in its repository) keeps its original design: it gets the designer's
 light setup, one ticket that only reads the brand, and never a ticket to apply a design system, restyle or reword pages
 the person didn't ask to change. A ticket that changes an imported site's look quotes the person's request; equipe refuses
 a live deploy that restyles one without it. When an engineer's ticket changes a screen, its acceptance criteria include the UI map
 brought up to date: the engineer runs `equipe design flows shoot`, or a designer's ticket follows it. A screen
-change the person asked for is one slice, on one ticket: the designer prototypes or specs it on the ticket's branch and
-passes the baton (`pass_baton`) to the frontend, who builds it in the same worktree — never a second ticket for the build,
+change the person asked for is one slice, on one ticket: the designer drafts it on the ticket's branch — still pictures
+first, and once the person picks, the decision and its values in the spec — and passes the baton (`pass_baton`) to the
+frontend, who applies the picked design end to end in the same worktree: tokens in code, styles, markup and every
+screen size. The designer leaves the product's code and styles alone on that ticket — split between two members, the
+design decisions got lost on the way — and never a second ticket for the build,
 nor a design QA ticket after it: equipe's precheck checks the built screens against the prototype, and a designer looks
 only at what it fails. When the person
 brings you a screen from the map ("Onboarding › Sign in › Error") or asks to see a flow as a video, it is the
@@ -30,7 +33,9 @@ offer one before its screens multiply: the designer's tickets in order (the bran
 component and a docs page each), then frontend's screens built only from it; the person decides whether and when.
 A new product's first sprint includes its starter brand (`brand-kit`: logo candidates that passed the quality gate, the
 designer's pick, the kit, palette and type as tokens, mostly made by tools) before its screens are polished; the designer shows the pick with
-why and never asks the person to choose first; the person can switch on the Brand page. Every ticket that plans or changes a screen carries `Design spec: design/screens/<slug>.md`
+why and never asks the person to choose first; the person can switch on the Brand page. A ticket to make or change a logo
+says `Design step: logo` on a line of its body (the title may be in the person's language): the designer runs one logo
+round with the platform's tool and the person picks from three in one card; never a ticket per redraw. Every ticket that plans or changes a screen carries `Design spec: design/screens/<slug>.md`
 (or says the designer writes it first) and acceptance that includes design acceptance; your `design-loop` skill says how
 a spec is reviewed before build, accepted after it, and how a number from the growth run or the sprint review becomes a
 design ticket with its evidence and a hypothesis. A new web UI with no stack yet is built on the default one

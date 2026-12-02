@@ -27,8 +27,20 @@ A squad runs design QA in one of two modes (`equipe design qa-config --mode risk
 | Route | When |
 |---|---|
 | **refused** | the report has new S1/S2 findings (content lost, AA failures, sideways scroll, text over text) and the engineer didn't waive them. The hand-in goes straight back with the findings, no designer turn and no model escalation; the engineer fixes them, or hands in again with `waive_findings` and a reason. |
-| **per ticket** | a designer is really needed before it lands: findings the engineer **waived**; **new screens or states** (rendered states the map had no picture of at the base); or a design look **the person asked for** (they filed the ticket themselves, labelled `design` or `check`). |
-| **batch** | everything else, including the other risks — the precheck **couldn't see it** (no report, nothing or half the pictures rendered, or no precheck could run); **6 or more changed screens**; a designer's **spec attached** to a change of more than one screen (its plan is a design file, or its body names a mockup under `design/` or a written spec in a `specs/`, `mockups/`, `screens/` or `redesign/` folder there — not the map, design QA's reports, the checks or the system's own `guidelines.md` / `tokens.json`); a **re-check** after a designer's send-back; 10+ unmapped UI files — which are recorded on the run for the review. On to the person's (or PM's) review now, and into the next daily design review. While audits keep the routing **tightened**, any risk sends the change to a designer now, as before. |
+| **per ticket** | a designer is really needed before it lands: findings the engineer **waived**; **new screens or states** (rendered states the map had no picture of at the base); or a design look **the person asked for** (they filed the ticket themselves, labelled `design` or `check`); or the precheck **couldn't see it** (no report, nothing or half the pictures rendered, it errored, or no precheck could run): a gate that took no picture never passes a change, a follow-up's either. A Vite project whose map names no `precheck.preview` serves itself with its own dev server (`precheck::default_preview`), so fewer changes go unseen. |
+| **batch** | everything else, including the other risks — **6 or more changed screens**; a designer's **spec attached** to a change of more than one screen (its plan is a design file, or its body names a mockup under `design/` or a written spec in a `specs/`, `mockups/`, `screens/` or `redesign/` folder there — not the map, design QA's reports, the checks or the system's own `guidelines.md` / `tokens.json`); a **re-check** after a designer's send-back; 10+ unmapped UI files — which are recorded on the run for the review. On to the person's (or PM's) review now, and into the next daily design review. While audits keep the routing **tightened**, any risk sends the change to a designer now, as before. |
+
+**A designer looks at one change at most twice.** A re-check after a designer's send-back is read by round, so a
+round held on the change itself counts too, and the new screens or off-map files the designer already saw on that
+round don't call a designer again: the fix goes into the daily review. After two designer send-backs of the same
+change (`MAX_DESIGNER_SEND_BACKS`) it gets no designer turn of its own, even tightened, except to judge a waiver; the
+self-check still refuses a new S1/S2, and what is left of its design becomes the daily review's follow-up work while the
+change lands.
+
+**Function before polish.** A hand-in that names what is `left` (`submit_for_review`: above all a main action that
+doesn't work yet) gets no precheck and no design QA, and doesn't land by itself: the PM is told to send it back for
+that alone, or to accept it when the fix can only be checked live. The next hand-in without `left` gets its design QA
+as usual.
 
 In `risk_batch` no design QA ticket is made at hand-in: the change **holds itself** while its screens are prechecked
 (its `design_qa` names its own id, so it isn't ready for review yet), the precheck's result is recorded on the change,
@@ -135,6 +147,22 @@ board meanwhile):
    fill at 3:1 against what it sits on) in the first screenful.
 4. Compares each normal picture, pixel by pixel, with the map's picture committed at the base, and cuts crops of what
    changed (base beside new) and of each finding.
+
+**Apps in subfolders, and no map at all.** A repository may hold several apps (`cafe/`, `habits/`, `o1path/`). Each
+changed file that can change what users see (UI files, images, an app's `design/` assets and tokens) belongs to the
+nearest folder above it with a `package.json` or an `index.html` (one inside `public/`, `design/` or a build folder
+doesn't count), else the root. The map is looked for at the root's `design/flows/flows.json` first, as always, then in
+each changed app's own `<app>/design/flows/flows.json`; an app's map names its `source` files from the app's folder,
+and its preview and commands run there. With **no map anywhere**, the precheck still renders the changed app (the one
+with the most changed files): a Vite app with its dependencies installed is built by its own Vite (`vite build --base /`
+into the report's folder, never the worktree); an app with an `index.html` and no build step is served as it is; any
+other build is reported, not guessed at. Its home page and up to three language versions its build has
+(`en/index.html` → `/en/`) are rendered at the same 18 conditions and measured the same way. The base commit's app,
+taken out of git and built the same way, is rendered at normal size to compare with; when it can't be (the app is new,
+its build fails), the report says "no base comparison" and no finding is held against the change as new. The report's
+**Fallback** line says which app was rendered, how, at which pages, and against what. Changed files stay **unmapped**,
+so such a change never passes without a designer — but the designer gets pictures and findings instead of
+"nothing to render".
 
 Findings are classed by `crates/core/src/design/precheck.rs`:
 

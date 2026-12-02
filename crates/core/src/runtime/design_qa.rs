@@ -102,6 +102,26 @@ pub(super) const QA_TURN_SECS: u64 = 15 * 60;
 pub(super) const REVIEW_TURN_CALLS: u32 = 60;
 pub(super) const REVIEW_TURN_SECS: u64 = 30 * 60;
 
+/// The commit a worktree stands at, and its changes not yet committed, as one key.
+fn worktree_head(dir: &Path) -> Option<String> {
+    let run = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(dir).args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+    let sha = run(&["rev-parse", "HEAD"])?;
+    // Changes not committed yet count by what they are, so a different edit is a different change.
+    let diff = run(&["diff", "HEAD"]).unwrap_or_default();
+    if diff.is_empty() {
+        return Some(sha);
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    diff.hash(&mut h);
+    Some(format!("{sha}+{:x}", h.finish()))
+}
+
+/// Whether a change at `head` needs a design QA pass, after one at `last`.
+fn needs_another_pass(last: Option<&str>, head: &str) -> bool {
+    last != Some(head)
+}
+
 /// The wait before precheck try `tries` + 1 (`tries` failed so far).
 pub(super) fn retry_delay(tries: u32) -> Duration {
     (PRECHECK_RETRY_AFTER * 2u32.saturating_pow(tries.saturating_sub(1))).min(Duration::from_secs(60 * 60))
@@ -214,6 +234,107 @@ pub(super) struct Budget {
 /// Whether a turn `secs` in with `calls` tool calls is past `cap`.
 pub(super) fn over_budget(calls: u32, secs: u64, (max_calls, max_secs): (u32, u64)) -> bool {
     calls >= max_calls || secs >= max_secs
+}
+
+/// The four coverage confirmations a screen-changing hand-in gives.
+const SCREEN_CHECKS: [&str; 4] = ["languages", "widths", "light_dark", "large_text"];
+
+/// A `design_qa` call's verdict and findings, however written: the verdict
+/// in any case (`Pass`, `changes requested`), the findings as `summary` (the
+/// hand-in's name for them). Missing either, refused with the call that
+/// finishes it — the member's own call, with what was missing to fill in.
+pub(super) fn qa_verdict(args: &Value) -> Result<(bool, String), String> {
+    let verdict = board::arg_str(args, "verdict").map(|v| v.to_ascii_lowercase().replace(['-', ' '], "_"));
+    let passed = match verdict.as_deref() {
+        Some("pass" | "passed") => Some(true),
+        Some("changes" | "changes_requested" | "request_changes" | "needs_changes") => Some(false),
+        _ => None,
+    };
+    let summary = board::arg_str(args, "findings").or_else(|| board::arg_str(args, "summary")).map(str::to_owned);
+    match (passed, summary) {
+        (Some(passed), Some(summary)) => Ok((passed, summary)),
+        (passed, summary) => {
+            let mut with = serde_json::Map::new();
+            let mut wanted = Vec::new();
+            if passed.is_none() {
+                wanted.push("a verdict: `pass` or `changes`");
+                with.insert("verdict".into(), json!("<pass or changes>"));
+            }
+            if summary.is_none() {
+                wanted.push("`findings`: in a few lines, what you looked at and how it stands");
+                with.insert("findings".into(), json!("<what you looked at and how it stands>"));
+            }
+            Err(format!("Nothing was finished: give {}. Then: {}.", wanted.join(", and "), retry_call_of(board::DESIGN_QA, args, Value::Object(with))))
+        }
+    }
+}
+
+/// Which of [`SCREEN_CHECKS`] a `screen_checks` label confirms, however it
+/// is spelled: `light_dark`, `Light-Dark`, `light and dark`, `large text`,
+/// `language`. A label that names none of them confirms nothing.
+pub(super) fn screen_check(label: &str) -> Option<&'static str> {
+    let words: String = label.trim().to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let words: Vec<&str> = words.split('_').filter(|w| !w.is_empty() && *w != "and" && *w != "mode").collect();
+    match words.as_slice() {
+        ["languages" | "language" | "locales" | "locale"] => Some("languages"),
+        ["widths" | "width" | "breakpoints" | "viewports"] => Some("widths"),
+        ["light", "dark"] | ["dark", "light"] => Some("light_dark"),
+        ["large", "text"] | ["large", "fonts" | "font"] => Some("large_text"),
+        _ => None,
+    }
+}
+
+/// The member's `submit_for_review` call again with `with` set: what a
+/// refusal shows so the next call goes through.
+pub(super) fn retry_call(args: &Value, with: Value) -> String {
+    retry_call_of(board::SUBMIT_FOR_REVIEW, args, with)
+}
+
+/// [`retry_call`] for any tool ([`board::retry`]).
+pub(super) fn retry_call_of(tool: &str, args: &Value, with: Value) -> String {
+    board::retry(tool, args, with)
+}
+
+/// Why `tool` took none of the pictures `args` names (`err`, the first
+/// refused), and how to make each right: a web address is no picture, one
+/// saved where screens aren't given pictures from is copied into the
+/// worktree — the exact commands and the call again, with the paths fixed.
+pub(super) fn pictures_refused(tool: &str, args: &Value, cwd: &Path, roots: &[PathBuf], err: &str) -> String {
+    let given = board::arg_strs(args, "images");
+    let most = crate::visuals::HAND_IN;
+    if given.len() > most {
+        let kept: Vec<String> = given.iter().take(most).cloned().collect();
+        return format!("Nothing was handed in: {err} Keep the {most} that show it best, like {}.", retry_call_of(tool, args, json!({ "images": kept })));
+    }
+    let (mut fixed, mut copies, mut notes) = (Vec::new(), Vec::new(), Vec::new());
+    for g in &given {
+        let name = Path::new(g.trim_end_matches('/')).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "shot.png".into());
+        match crate::visuals::resolve(g, cwd, roots) {
+            Ok(_) => fixed.push(g.clone()),
+            Err(_) if g.starts_with("http://") || g.starts_with("https://") => {
+                notes.push(format!("{g} is a web address, not a picture: open it in your browser, take a screenshot, and give the file's path."));
+                fixed.push(format!("handin-shots/{}.png", name.trim_end_matches(".png")));
+            }
+            Err(why) if crate::protocol::rpc::ImageWhy::of(&why) == crate::protocol::rpc::ImageWhy::Outside => {
+                copies.push(format!("cp '{g}' handin-shots/{name}"));
+                fixed.push(format!("handin-shots/{name}"));
+            }
+            Err(why) => {
+                notes.push(format!("{why}."));
+                fixed.push(g.clone());
+            }
+        }
+    }
+    let copy = if copies.is_empty() {
+        String::new()
+    } else {
+        format!(" Copy {} into your worktree: `mkdir -p handin-shots && {}`.", if copies.len() == 1 { "it" } else { "them" }, copies.join(" && "))
+    };
+    let notes = if notes.is_empty() { String::new() } else { format!(" {}", notes.join(" ")) };
+    format!(
+        "Nothing was handed in: {err}. Pictures go by their path in your worktree (relative, like handin-shots/home-390.png) or the squad's folder; your browser's screenshots are taken where they land.{copy}{notes} Then: {}.",
+        retry_call_of(tool, args, json!({ "images": fixed }))
+    )
 }
 
 impl Runtime {
@@ -345,7 +466,7 @@ what you have — say in findings what you couldn't look at — then end your tu
         let Some(work) = session.work.as_ref() else { return Ok(None) };
         let changes = board::changes_arg(args);
         let unchanged = board::arg_str(args, "unchanged").unwrap_or_default();
-        let said = args.get("changes_screens").and_then(Value::as_bool) == Some(true);
+        let said = board::arg_bool(args, "changes_screens") == Some(true);
         let ledger = crate::design::lint::record::read_pending(&work.cwd.join(crate::design::DIR));
         let touched = || work.sandbox.as_ref().and_then(|s| s.touched_files().ok()).unwrap_or_default();
         let screens = said || !ledger.edited.is_empty() || !ledger.checked.is_empty() || touched().iter().any(|f| !f.starts_with(&format!("{DESIGN_DIR}/")) && precheck::ui_file(f));
@@ -392,12 +513,35 @@ Undo them, propose that work as a ticket for an engineer (create_ticket), and ha
         if kind != TicketKind::Code || role == DESIGNER {
             return Ok(false);
         }
-        match args.get("changes_screens").and_then(Value::as_bool) {
-            None => Err("Say whether this changes what users see (changes_screens: true or false). Then hand in again."
-                .into()),
-            Some(true) if pictures == 0 => Err("Screens changed: save fresh screenshots of each changed screen in \
-your worktree, name them in images, and hand in again."
-                .into()),
+        // `"true"`/`"false"` as text means the same. Left out, the branch answers when it can: no screen file changed is
+        // false (a hand-in refused only for the missing word was the most common board failure, 2026-11-28..30).
+        let touched = || self.sessions.get(&id).and_then(|s| s.work.as_ref()).and_then(|w| w.sandbox.as_ref()).and_then(|s| s.touched_files().ok());
+        let said = board::arg_bool(args, "changes_screens").or_else(|| touched().filter(|t| !t.is_empty() && !t.iter().any(|f| precheck::ui_file(f))).map(|_| false));
+        match said {
+            None => {
+                let touched = touched().unwrap_or_default();
+                let ui: Vec<&String> = touched.iter().filter(|f| precheck::ui_file(f)).collect();
+                let branch = match ui.as_slice() {
+                    [] => " Your branch changes no screen file, so it is most likely false.".to_owned(),
+                    some => format!(
+                        " Your branch changes {} screen file{} ({}), so it is most likely true.",
+                        some.len(),
+                        if some.len() == 1 { "" } else { "s" },
+                        some.iter().take(4).map(|f| f.as_str()).collect::<Vec<_>>().join(", ")
+                    ),
+                };
+                Err(format!(
+                    "Nothing was handed in: say whether this changes what users see — `changes_screens`, true or false.{branch} \
+Nobody sees it: {}. Users see it: {}, with fresh screenshots of each changed screen saved in your worktree.",
+                    retry_call(args, json!({ "changes_screens": false })),
+                    retry_call(args, json!({ "changes_screens": true, "images": ["handin-shots/<screen>-390-light.png", "handin-shots/<screen>-1280-dark.png"], "screen_checks": SCREEN_CHECKS })),
+                ))
+            }
+            Some(true) if pictures == 0 => Err(format!(
+                "Nothing was handed in: screens changed, so it needs fresh screenshots of each changed screen, saved in your worktree \
+(a browser screenshot is fine where it lands). Then: {}.",
+                retry_call(args, json!({ "images": ["handin-shots/<screen>-390-light.png", "handin-shots/<screen>-1280-dark.png"], "screen_checks": SCREEN_CHECKS }))
+            )),
             Some(true) => {
                 const ALL: [(&str, &str); 4] = [
                     ("languages", "languages"),
@@ -405,15 +549,16 @@ your worktree, name them in images, and hand in again."
                     ("light_dark", "light and dark"),
                     ("large_text", "large text"),
                 ];
-                let checked = board::arg_strs(args, "screen_checks");
-                let missing = ALL.iter().filter(|(key, _)| !checked.iter().any(|got| got == key)).map(|(_, label)| *label).collect::<Vec<_>>();
+                let checked: Vec<&str> = board::arg_labels(args, "screen_checks").iter().filter_map(|l| screen_check(l)).collect();
+                let missing = ALL.iter().filter(|(key, _)| !checked.contains(key)).map(|(_, label)| *label).collect::<Vec<_>>();
                 // A polish follow-up is shown where its findings are; the precheck renders the rest.
                 let light = self.follow_up_of(squad, ticket).is_some_and(|f| f.light_check());
                 if !missing.is_empty() && !light {
                     return Err(format!(
                         "Screens changed: the hand-in screenshots must cover the same range as design QA. Add every \
-screen_checks value; missing: {}. Then hand in again.",
-                        missing.join(", ")
+screen_checks value; missing: {}. Once your screenshots cover them: {}.",
+                        missing.join(", "),
+                        retry_call(args, json!({ "screen_checks": SCREEN_CHECKS }))
                     ));
                 }
                 Ok(self.has_designer(squad))
@@ -425,6 +570,19 @@ screen_checks value; missing: {}. Then hand in again.",
     /// `ticket`, just handed in with changed screens, gets its design QA: a
     /// task for the squad's designer, which it waits on in review.
     pub(super) fn ask_design_qa(&mut self, squad: &str, ticket: &mut Ticket, engineer: &str, waived: Option<&str>) -> Option<TicketId> {
+        // One design QA pass per change: handed in again with nothing new since its screens were checked (the canary's
+        // member handed in three times in a minute; the usage review found two or three passes per ticket, 2026-11-29),
+        // it is not checked again. Changed since, it is.
+        // A waiver is a new ask (a designer looks at it lightly), never a repeat.
+        let head = if waived.is_some() { None } else { ticket.worktree.as_deref().and_then(worktree_head) };
+        if let Some(head) = &head {
+            let key = (squad.to_owned(), ticket.id);
+            if !needs_another_pass(self.qa_heads.get(&key).map(String::as_str), head) {
+                crate::daemon_log!("equipe: {squad}: T-{} handed in again with no change since its design QA; not checked again", ticket.id);
+                return None;
+            }
+            self.qa_heads.insert(key, head.clone());
+        }
         let qa = self.design_qa_ticket(ticket, engineer);
         let can_run = self.config.equipe_binary.is_some();
         let journal = self.journal(squad)?;
@@ -443,27 +601,9 @@ screen_checks value; missing: {}. Then hand in again.",
             self.start_precheck(squad, ticket.id, ticket, Duration::ZERO);
             return Some(ticket.id);
         }
-        // Risk-based with no precheck to run: nothing is known of the change, and nothing holds it
-        // before landing — the daily review looks at it with main's precheck. Only tightened routing
-        // still gives it a designer's full look first; a quiet follow-up never.
-        let quiet = journal.follow_up(ticket.id).is_some_and(|f| f.quiet_qa());
-        let tight = journal.design_qa_settings().tight;
-        if mode == Mode::RiskBatch && !runs && (quiet || !tight) {
-            let round = journal.design_qa_rounds(ticket.id).unwrap_or(0) + 1;
-            if let Err(err) = journal.start_held_design_qa_run(ticket.id, round, gate.code(), "skipped") {
-                crate::daemon_log!("equipe: {squad}: T-{}'s design QA run not kept: {err}", ticket.id);
-            }
-            let _ = journal.set_design_qa_mode_of(ticket.id, mode.code(), waived);
-            let risk = if quiet { "" } else { crate::design_qa::Risk::Unverified.code() };
-            let _ = journal.set_design_qa_route(ticket.id, Route::Batch.code(), risk, false);
-            let _ = journal.set_design_qa_verdict(ticket.id, "batched", PRECHECK_BY);
-            let note = if quiet { "A follow-up's polish: no designer turn of its own; it goes into the daily design review." } else { "No precheck could run: nothing holds it; it goes into the daily design review." };
-            let _ = journal.ticket_event(ticket.id, PRECHECK_BY, "precheck", note);
-            let week = journal.design_qa_skipped_since(now_secs() as i64 - 7 * 24 * 60 * 60);
-            crate::daemon_log!("equipe: {squad}: T-{} skipped its own design QA (no precheck could run; into the daily review) — {week} skipped in the last 7 days", ticket.id);
-            ticket.design_qa = None;
-            return None;
-        }
+        // Risk-based with no precheck to run (the gate is off, or there is nothing to run it on):
+        // nothing is known of the change, and a gate that saw nothing never passes it — a designer
+        // looks at it now, through its design QA ticket below, as when the precheck rendered nothing.
         let qa_id = journal.create_ticket(&qa).ok()?;
         let _ = journal.ticket_event(qa_id, "equipe", "created", &format!("design QA of T-{}", ticket.id));
         ticket.design_qa = Some(qa_id);
@@ -617,10 +757,9 @@ screen_checks value; missing: {}. Then hand in again.",
         // The change waiting on it: through its design QA ticket, or held on itself (`risk_batch`).
         let checked_now = self.waiting_on(squad, qa);
         let held = checked_now.as_ref().is_some_and(|c| c.id == qa);
-        // Relaxed risk-based routing lands what the precheck couldn't see and leaves it to the daily
-        // review: trying again would only hold the change back. Else (a designer would get it) again later.
-        let relaxed = self.journal(squad).is_some_and(|j| j.design_qa_run(qa).is_some_and(|r| r.mode.as_deref() == Some(Mode::RiskBatch.code())) && !j.design_qa_settings().tight);
-        if let Some(c) = checked_now.as_ref().filter(|_| !relaxed && unseen_under_load(report.as_ref(), &result, loaded)) {
+        // What the precheck couldn't see goes to a designer: on a loaded machine it runs again
+        // later first, so a picture it can take saves that designer turn.
+        if let Some(c) = checked_now.as_ref().filter(|_| unseen_under_load(report.as_ref(), &result, loaded)) {
             let tries = self.journal(squad).and_then(|j| j.add_design_qa_precheck_try(qa).ok()).unwrap_or(PRECHECK_TRIES);
             let waiting = held || (self.journal(squad).and_then(|j| j.ticket(qa).ok().flatten()).is_some_and(|t| t.status == TicketStatus::Todo) && self.worker_on(squad, qa).is_none());
             if tries < PRECHECK_TRIES && waiting {
@@ -641,7 +780,13 @@ screen_checks value; missing: {}. Then hand in again.",
         let slice = checked_now.as_ref().is_some_and(|c| c.flow.as_ref().is_some_and(|f| f.slice));
         let picked = checked_now.as_ref().and_then(|c| self.approved_prototype(squad, c.id));
         let prototype = picked.clone().or_else(|| slice.then(String::new));
-        let call = if prototype.is_some() { crate::design_qa::gate_prototype(report.as_ref()) } else { crate::design_qa::gate(report.as_ref()) };
+        // Built from the person's own design (a prototype, a site they own): never passed on render checks alone.
+        let reference = checked_now.as_ref().and_then(|c| c.worktree.as_deref()).and_then(crate::design_qa::reference::Reference::find);
+        let call = if prototype.is_some() {
+            crate::design_qa::gate_prototype_against(report.as_ref(), reference.as_ref())
+        } else {
+            crate::design_qa::against(crate::design_qa::gate(report.as_ref()), reference.as_ref())
+        };
         let Some(journal) = self.journal(squad) else { return };
         let mut run = journal.design_qa_run(qa).unwrap_or(journal::DesignQaRun { qa, ..Default::default() });
         let mode = GateMode::parse(&run.gate).unwrap_or_default();
@@ -657,7 +802,8 @@ screen_checks value; missing: {}. Then hand in again.",
                 let spec = self.spec_of(c);
                 let follow_up = self.follow_up_of(squad, c.id).is_some_and(|f| f.quiet_qa());
                 let asked = crate::design_qa::person_asked(&c.created_by, c.label);
-                Some(crate::design_qa::route(&crate::design_qa::RouteAsk { report: report.as_ref(), waived: run.waived.is_some(), spec, recheck, tight, follow_up, asked }))
+                let designer_send_backs = self.journal(squad).map_or(0, |j| j.design_qa_designer_send_backs(c.id, PRECHECK_BY));
+                Some(crate::design_qa::route(&crate::design_qa::RouteAsk { report: report.as_ref(), waived: run.waived.is_some(), spec, recheck, tight, follow_up, asked, designer_send_backs }))
             }
             _ => None,
         };
@@ -722,7 +868,9 @@ screen_checks value; missing: {}. Then hand in again.",
                 (Some(Route::Refused), _, Some(r)) => (
                     GateEnd::Refused,
                     format!(
-                        "{headline}\n{}\nFix each, then hand in again. If one isn't a real problem for the person (a decorative label, a deliberate \
+                        "{headline}\n{}\nEach is measured: its px and the computed styles that decide its box. Fix them all in one pass, build \
+once, and measure again with `equipe design layout-check --url <your preview>` — every width and text size in one run — \
+rather than a tweak, a rebuild and a look in the browser per guess. Then hand in again. If one isn't a real problem for the person (a decorative label, a deliberate \
 truncation with the whole text available), hand in again with `waive_findings` saying why — a designer then judges it.\n{report_line}",
                         blockers(r)
                     ),
@@ -780,7 +928,7 @@ truncation with the whole text available), hand in again with `waive_findings` s
 
     /// A design QA ticket for `ticket`, which `engineer` handed in, not yet on the board.
     fn design_qa_ticket(&self, ticket: &Ticket, engineer: &str) -> Ticket {
-        Ticket {
+        Ticket { extra: false, summary: None,
             id: 0,
             title: say!(self, "ticket.design_qa_title", id = ticket.id, title = ticket.title),
             body: say!(self, "ticket.design_qa_body", id = ticket.id, name = engineer),
@@ -803,6 +951,8 @@ truncation with the whole text available), hand in again with `waive_findings` s
             label: None, remaining: Vec::new(),
             images: Vec::new(),
             updated_at: None,
+            started_at: None,
+            app: None,
             priority: ticket.priority,
             rank: 0,
         }
@@ -1042,22 +1192,24 @@ truncation with the whole text available), hand in again with `waive_findings` s
     pub(super) fn finish_design_qa(&mut self, squad: &str, id: SessionId, args: &Value) -> Result<String, String> {
         let on = self.sessions.get(&id).and_then(|s| s.work.as_ref()).map(|w| w.ticket).ok_or("You're not on a ticket — there is no design QA to finish.")?;
         let checked = self.checked_by(squad, on).ok_or_else(|| format!("T-{on} isn't a design QA ticket: hand it in with submit_for_review."))?;
-        let passed = match board::arg_str(args, "verdict") {
-            Some("pass") => true,
-            Some("changes") => false,
-            _ => return Err("Give a verdict: pass, or changes.".into()),
-        };
-        let summary = board::arg_str(args, "findings").ok_or("Say what you looked at and how it stands.")?.to_owned();
+        let (passed, summary) = qa_verdict(args)?;
         let (cwd, mut roots) = self.picture_places(squad, id);
         // The precheck's pictures count as the designer's own.
         roots.push(precheck_dir(&self.config.home, squad, on));
         let shown = crate::visuals::resolve_all(&board::arg_strs(args, "images"), &cwd, &roots, crate::visuals::HAND_IN)
-            .map_err(|e| format!("{e}. Save the pictures in your worktree and give their paths, then finish again."))?;
+            .map_err(|e| pictures_refused(board::DESIGN_QA, args, &cwd, &roots, &e))?;
         crate::visuals::thumbs::warm(&self.config.home, shown.clone());
         // Its own look, not the engineer's screenshots handed on.
-        let own = shown.iter().filter(|s| !checked.images.contains(s)).count();
-        let proof = crate::design_qa::Proof::read(args, own);
-        if let Some(why) = if passed { proof.refuses_pass() } else { proof.refuses_changes() } {
+        let own: Vec<String> = shown.iter().filter(|s| !checked.images.contains(s)).cloned().collect();
+        let proof = crate::design_qa::Proof::read(args, own.len()).with_own_pictures(own);
+        let reference = checked.worktree.as_deref().and_then(crate::design_qa::reference::Reference::find);
+        if passed && reference.is_some() && builder_changed_signature(&checked) {
+            return Err(format!(
+                "Not a pass: {}. Send it back (verdict changes) with that as an S1 blocker: the change to design/reference/signature.json comes out of the branch.",
+                crate::design_qa::reference::SIGNATURE_CHANGED_BLOCKER
+            ));
+        }
+        if let Some(why) = if passed { proof.refuses_pass_against(reference.as_ref()) } else { proof.refuses_changes() } {
             return Err(why);
         }
         let findings = proof.report(&summary);
@@ -1072,6 +1224,13 @@ truncation with the whole text available), hand in again with `waive_findings` s
             format!("T-{} goes back to its engineer with your findings when this turn ends. End your turn now with a short summary.", checked.id)
         })
     }
+}
+
+/// A builder's branch (not the designer's or PM's) that changed the list of
+/// the person's design's signature items it is judged by.
+fn builder_changed_signature(checked: &equipe_protocol::Ticket) -> bool {
+    let builder = checked.assignee.as_deref().or(checked.owner.as_deref()).is_some_and(|a| crate::roles::builds(board::role_of(a)));
+    builder && checked.worktree.as_deref().is_some_and(crate::design_qa::reference::signature_changed)
 }
 
 /// A precheck's folder moved from `from` to `to`, the paths its report
@@ -1161,6 +1320,10 @@ fn route_headline(r: &RouteCall, call: &crate::design_qa::GateCall) -> String {
     let why = call.reasons.join(" ");
     match r.route {
         Route::Refused => format!("**Refused back to the engineer by its self-check, without a designer turn.** {why}"),
+        Route::Batch if r.risks.iter().any(|k| k.needs_designer_now()) => format!(
+            "**On to review without another designer turn: a designer already sent this change back{}; what is left of its design goes into the daily design review as follow-up work.** {why}",
+            if r.risks.contains(&crate::design_qa::Risk::Recheck) { " and saw its new screens then" } else { "" }
+        ),
         Route::Batch => format!("**Low risk: on to review without a designer turn; its screens go into the daily design review.** {why}"),
         Route::PerTicket => {
             let risks: Vec<&str> = r.risks.iter().map(|k| k.said()).collect();
@@ -1187,6 +1350,10 @@ the person is told it is ready only once you pass it.",
         }
     }
     out.push_str(&format!("\n\nWhat T-{} asked for:\n{}\n", checked.id, checked.body.trim()));
+    if let Some(r) = checked.worktree.as_deref().and_then(crate::design_qa::reference::Reference::find) {
+        out.push_str(&r.brief());
+        out.push('\n');
+    }
     if let Some(note) = &checked.note {
         out.push_str(&format!("\n{engineer}'s hand-in:\n{}\n", note.trim()));
     }
@@ -1264,10 +1431,31 @@ design_qa, not submit_for_review: a pass needs at least two of your own pictures
 
 #[cfg(test)]
 mod tests {
-    use super::{Narrowed, PrecheckBrief, QA_TURN_CALLS, QA_TURN_SECS, move_precheck, outside_design, over_budget, qa_prompt, retry_delay, reusable_pictures, unseen_under_load};
+    use super::{Narrowed, PrecheckBrief, QA_TURN_CALLS, QA_TURN_SECS, move_precheck, needs_another_pass, outside_design, over_budget, qa_prompt, qa_verdict, retry_delay, reusable_pictures, screen_check, unseen_under_load, worktree_head};
     use crate::design::precheck::{self, Report, Shot};
     use equipe_protocol::{Ticket, TicketKind, TicketStatus};
     use std::time::Duration;
+
+    #[test]
+    fn a_change_handed_in_again_unchanged_gets_no_second_design_qa_pass() {
+        let dir = std::env::temp_dir().join(format!("eq-qa-head-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap().status.success(), "{args:?}");
+        git(&["init", "-q"]);
+        std::fs::write(dir.join("page.html"), "<h1>Hi</h1>").unwrap();
+        git(&["add", "page.html"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "b"]);
+        let first = worktree_head(&dir).unwrap();
+        assert!(needs_another_pass(None, &first), "the first hand-in is checked");
+        assert!(!needs_another_pass(Some(&first), &worktree_head(&dir).unwrap()), "the same change again is not");
+        std::fs::write(dir.join("page.html"), "<h1>Hello</h1>").unwrap();
+        let edited = worktree_head(&dir).unwrap();
+        assert!(needs_another_pass(Some(&first), &edited), "an edit since is");
+        std::fs::write(dir.join("page.html"), "<h1>Hey</h1>").unwrap();
+        assert!(needs_another_pass(Some(&edited), &worktree_head(&dir).unwrap()), "and another, different edit too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn shot(key: &str, condition: &str, picture: Option<&str>, error: bool) -> Shot {
         Shot { key: key.into(), condition: condition.into(), picture: picture.map(str::to_owned), error: error.then(|| "timed out".into()), ..Shot::default() }
@@ -1305,6 +1493,27 @@ mod tests {
     }
 
     #[test]
+    fn screen_checks_count_however_they_are_spelled_and_nothing_else_does() {
+        for (said, means) in [("light_dark", "light_dark"), ("Light-Dark", "light_dark"), ("light and dark", "light_dark"), ("dark/light mode", "light_dark"), ("large text", "large_text"), ("Large-Text", "large_text"), ("language", "languages"), ("Widths", "widths")] {
+            assert_eq!(screen_check(said), Some(means), "{said}");
+        }
+        for nothing in ["dark", "390", "all", "everything", "text", ""] {
+            assert_eq!(screen_check(nothing), None, "{nothing} confirms none of the four");
+        }
+    }
+
+    #[test]
+    fn a_design_qa_call_missing_its_verdict_or_findings_is_shown_the_call_that_finishes_it() {
+        use serde_json::json;
+        assert_eq!(qa_verdict(&json!({ "verdict": "Pass", "findings": "Matches." })), Ok((true, "Matches.".into())));
+        assert_eq!(qa_verdict(&json!({ "verdict": "changes requested", "summary": "Title off." })), Ok((false, "Title off.".into())), "the hand-in's `summary` is its findings");
+        let said = qa_verdict(&json!({ "verdict": "pass", "checked": ["390", "1280", "dark"] })).unwrap_err();
+        assert!(said.contains("design_qa({") && said.contains("\"findings\"") && said.contains("\"checked\":[\"390\""), "{said}");
+        let said = qa_verdict(&json!({ "verdict": "looks good", "findings": "Fine." })).unwrap_err();
+        assert!(said.contains("`pass` or `changes`") && !said.contains("`findings`:"), "{said}");
+    }
+
+    #[test]
     fn a_design_check_past_its_calls_or_its_time_is_over_budget() {
         let cap = (QA_TURN_CALLS, QA_TURN_SECS);
         assert!(!over_budget(QA_TURN_CALLS - 1, QA_TURN_SECS - 1, cap));
@@ -1331,7 +1540,7 @@ mod tests {
 
     #[test]
     fn a_designer_with_a_precheck_report_starts_from_it_instead_of_shooting_everything() {
-        let checked = Ticket {
+        let checked = Ticket { extra: false, summary: None,
             id: 4,
             title: "Add a pricing page".into(),
             body: "Build the pricing page from the mockup.".into(),
@@ -1357,6 +1566,8 @@ mod tests {
             label: None, remaining: vec![],
             images: vec![],
             updated_at: None,
+            started_at: None,
+            app: None,
             priority: Default::default(),
             rank: 0,
         };

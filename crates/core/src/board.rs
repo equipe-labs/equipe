@@ -30,9 +30,9 @@ pub(crate) fn light_copy(ticket: &Ticket) -> Ticket {
     }
     let Ticket {
         id, title, body: _, status, kind, label, owner, assignee, project, depends_on, branch, worktree, execution, merged, off_main, created_by, note: _, asks: _,
-        remaining: _, images: _, priority, rank, updated_at, design_qa, plan, model, landing, flow: _,
+        remaining: _, images: _, priority, rank, updated_at, started_at, app, design_qa, plan, model, landing, flow: _, summary, extra,
     } = ticket;
-    Ticket {
+    Ticket { extra: *extra, summary: summary.clone(),
         id: *id,
         title: title.clone(),
         body: String::new(),
@@ -56,6 +56,8 @@ pub(crate) fn light_copy(ticket: &Ticket) -> Ticket {
         priority: *priority,
         rank: *rank,
         updated_at: *updated_at,
+        started_at: *started_at,
+        app: app.clone(),
         design_qa: *design_qa,
         plan: plan.clone(),
         model: model.clone(),
@@ -117,10 +119,12 @@ pub fn assignments_prioritizing(
         let free = |m: &&Candidate<'_>| !busy.contains(&m.name);
         // A member that has left, or takes nothing new (`frontend-3`), hands its
         // tickets to its role.
-        let owner = if members.iter().any(|m| m.role == owner || m.name == owner) { owner } else { role_of(owner) };
-        let pick = if members.iter().any(|m| m.role == owner) {
+        let named_after = owner;
+        // `frontend` or `backend` is the software engineer's role, whoever holds it — the member of that name first.
+        let owner = if crate::roles::MERGED_INTO_ENGINEER.contains(&owner) { crate::roles::ENGINEER } else if members.iter().any(|m| crate::roles::canonical(m.role) == owner || m.name == owner) { owner } else { role_of(owner) };
+        let pick = if members.iter().any(|m| crate::roles::canonical(m.role) == owner) {
             // A role: whoever holds it and is free, the member named after it first.
-            members.iter().filter(|m| m.role == owner).filter(free).min_by_key(|m| m.name != owner)
+            members.iter().filter(|m| crate::roles::canonical(m.role) == owner).filter(free).min_by_key(|m| m.name != owner && m.name != named_after)
         } else {
             // A member's name (`frontend-2`): that member, when it is free.
             members.iter().filter(|m| m.name == owner).find(free)
@@ -143,10 +147,17 @@ fn came_back(ticket: &Ticket) -> bool {
         || ticket.branch.is_some() && ticket.note.as_deref().is_some_and(|n| n.starts_with("Reopened") || n.starts_with("Resumed") || n.starts_with("Design QA by "))
 }
 
-/// The role a numbered member's name stands for: `frontend-3` → `frontend`.
+/// The role a numbered member's name stands for: `engineer-3` → `engineer`;
+/// the roles the software engineer took over read as it: `frontend-3` →
+/// `engineer` ([`crate::roles::canonical`]).
 pub(crate) fn role_of(name: &str) -> &str {
+    crate::roles::canonical(numbered_base(name))
+}
+
+/// A numbered name without its number: `frontend-3` → `frontend`.
+pub(crate) fn numbered_base(name: &str) -> &str {
     match name.rsplit_once('-') {
-        Some((role, n)) if !role.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => role,
+        Some((base, n)) if !base.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
         _ => name,
     }
 }
@@ -670,7 +681,7 @@ pub const SYSTEM_TOOL_COMMANDS: [&str; 3] = ["system", "matrix", "registry"];
 
 /// The roles that build a design system and products from it.
 pub fn builds_from_system(role: &str) -> bool {
-    matches!(role, "designer" | "frontend")
+    matches!(crate::roles::canonical(role), "designer" | crate::roles::ENGINEER)
 }
 
 /// The `kind` argument of `create_ticket` and `update_ticket`.
@@ -705,7 +716,7 @@ static STEPS_SCHEMA: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
             },
             "required": ["text"],
         },
-        "description": "Checklist items — the spec, the build, the checks — done on this one ticket and branch rather than as tickets of their own. Left out on the ticket that answers the person, equipe gives it the usual ones.",
+        "description": "Checklist items — the spec, the build, the checks — done on this one ticket and branch rather than as tickets of their own: each a line, or {text, who}. [\"Build the form\", {\"text\": \"Check it at 390px\", \"who\": \"designer\"}]. Left out on the ticket that answers the person, equipe gives it the usual ones.",
     })
 });
 
@@ -726,7 +737,8 @@ static IMAGES_SCHEMA: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
         "items": { "type": "string" },
         "maxItems": crate::visuals::HAND_IN,
         "description": "Pictures of it — renders, mockups, screenshots you saved: PNG, JPG, WebP, GIF or SVG, by their \
-path in your worktree or the squad's folder (relative to where you work, or absolute). At most 4 an option.",
+path in your worktree or the squad's folder (relative to where you work, or absolute), or where your browser saved its \
+screenshot — never a web address. At most 4. [\"handin-shots/home-390-light.png\", \"handin-shots/home-1280-dark.png\"]",
     })
 });
 
@@ -766,6 +778,10 @@ pub fn tools_for(role: &str) -> Vec<Value> {
     // Ad-hoc queries of the product's analytics: the PM's and the data-minded roles'.
     if crate::metrics::tool::may_query(role) {
         tools.push(crate::metrics::tool::query_tool());
+    }
+    // The reviewers finish a review with their verdict and its evidence.
+    if matches!(crate::roles::canonical(role), "qa" | crate::roles::SECURITY) {
+        tools.push(crate::review_gate::verdict_tool());
     }
     // The data analyst sets a hypothesis' metric and rule before it ships.
     if role == "data" {
@@ -836,13 +852,16 @@ It waits on the board as a proposal until the PM or the person accepts it."
                     "kind": KIND_SCHEMA.clone(),
                     "project": { "type": "string", "description": "The project's name: for code, the repository it changes (needed when the squad has several); for a task or action, what it is about, if anything." },
                     "depends_on": { "type": "array", "items": { "type": "integer" }, "description": "Ticket numbers that must be done first." },
+                    "extra": { "type": "boolean", "description": "PM only: true for work the product can go live and be used without — polish, a nice-to-have, an idea the team suggested itself. Anything the person asked for, and anything the live product needs to work, is not extra. While credits run low, extra work waits and what is needed goes first." },
                     "proposal": { "type": "boolean", "description": "PM only: put it up as a proposal for the person to take on, rather than ready — when they asked you to shape it." },
                     "plan": { "type": "string", "description": "The plan it is cut from: its path, as `write_plan` gave it, or its slug. The ticket links to it, and is listed in its `tickets`." },
                     "tests": { "type": "array", "items": { "type": "string" }, "description": "With `plan`: the test plan's cases this ticket must pass (`TP-1`, `TP-3`). They are copied into its body, word for word, for its owner and QA." },
                     "idea": { "type": "boolean", "description": "The person's idea, kept for later rather than done now: it waits on the board as an idea, which nothing starts and nothing asks about, until the PM puts it to them when its time comes. Use it whenever they float something for someday — 'later', 'an idea', 'not now but' — and keep their own words in the body, with what led to it." },
+                    "app": { "type": "string", "description": "On a team with several products: the app name of the one it is for (fern-studio). Left out, the request's or the ticket it came of." },
                     "request": { "type": "integer", "description": "The person's request it serves (3 for R-3); 0 when it serves none of them. Left out, a ticket made while working on a request's ticket joins that request, and one made in answer to the person joins their one open request — with more than one open, equipe asks which." },
                     "depends_why": { "type": "string", "description": "Why it must wait on what `depends_on` names, when that isn't plain: a ticket of the person's request waits on work outside it only with a reason." },
                     "steps": STEPS_SCHEMA.clone(),
+                    "wait_for_person": { "type": "boolean", "description": "Only for a change to a product that is already live — never a new product's first version, which goes out on its public address at once. When you told the person they will see it and say yes (or pick) before it is applied: it stays on its branch and preview — it never lands or goes live — until they say yes and you accept it with their words in `confirmed`. Never apply a look, a draft or an option to the live product before they picked it." },
                     "separate_why": { "type": "string", "description": "Made while you hold a ticket of the person's request: why this is work of its own rather than the next item of that ticket's checklist (another repository, nothing on its branch). Without it, the next part of a request goes on the same ticket by `pass_baton`." },
                 },
                 "required": ["title", "body"],
@@ -856,7 +875,7 @@ It waits on the board as a proposal until the PM or the person accepts it."
                 "properties": {
                     "to": { "type": "string", "description": "Who takes it: a role (frontend) or a member's name." },
                     "note": { "type": "string", "description": "What they need to know to carry on: what is done, where (the prototype's path), what is next — in the person's language." },
-                    "done": { "type": "array", "items": { "type": "integer" }, "description": "The checklist items you finished, by number." },
+                    "done": { "type": "array", "items": { "type": "integer" }, "description": "The checklist items you finished, by number from 1: [1, 2]." },
                     "back": { "type": "boolean", "description": "They do one step and give it back to you (a helper)." },
                     "blocked_on": crate::blocked_on::schema(),
                 },
@@ -865,12 +884,17 @@ It waits on the board as a proposal until the PM or the person accepts it."
         }),
         json!({
             "name": crate::flow::CHECK_STEPS,
-            "description": "The checklist of the ticket you hold: tick off items as each is done (`done`, by number) and add the items its work needs (`add`) — a spec, the build, a check, a fix of what you found — instead of tickets of their own.",
+            "description": "The checklist of the ticket you hold — the person follows your work by it: tick off each item the moment it is done (`done`, by number), with `note` when they can see or try it, and add the items its work needs (`add`) — a spec, the build, a check, a fix of what you found — instead of tickets of their own. Re-planning? Name in `replace` the open items your new ones take the place of: never list an item the checklist already has (equipe leaves out repeats), so the person never sees the same step twice. \
+Give at least one of `done`, `add`, `replace`. Examples: tick items 1 and 2 off — {\"done\": [1, 2]}; add an item — {\"add\": [\"Write the tests\"]}; \
+tick 3 and add one for the designer — {\"done\": [3], \"add\": [{\"text\": \"Check it at 390px\", \"who\": \"designer\"}]}; \
+re-plan open items 4 and 5 as one — {\"replace\": [4, 5], \"add\": [\"Build and test the form\"]}.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "done": { "type": "array", "items": { "type": "integer" }, "description": "Items done, by number from 1." },
+                    "done": { "type": "array", "items": { "type": "integer" }, "description": "Items done, by their number in the checklist, from 1: [1, 2]." },
                     "add": STEPS_SCHEMA.clone(),
+                    "replace": { "type": "array", "items": { "type": "integer" }, "description": "Open items, by number, that the items in `add` replace: they leave the checklist. Done items stay. [4, 5]" },
+                    "note": { "type": "string", "description": "With `done`, when what you finished is something the person can see or try: one plain line for them, in their language, with where — \"The booking page is ready — try it at /book\". No ticket words. Shown to them once, as the item is ticked; leave it out otherwise." },
                 },
             },
         }),
@@ -907,7 +931,10 @@ itself once that work is done; never close one to look done.",
             "name": crate::stops::STOP_WORK,
             "description": "Only when the person tells you to stop a kind of work (\"stop polishing the gallery\", \"no more of these\"): \
 equipe cancels the open tickets of it and turns away new ones — yours, anyone's, design follow-ups — until the person lifts \
-the stop. Say what it covers: `terms` its tickets' titles have, `paths`, a `ticket` of its chain or its `request`.",
+the stop. Say what it covers: `terms` its tickets' titles have, `paths`, a `ticket` of its chain or its `request`. When they \
+pause all work (\"pause everything\", \"don't start anything new\", \"wait for my go-ahead\"), give `scope: \"all\"` (with the \
+`ticket`s they named, which are cancelled): nothing starts, lands or goes live — equipe's own checks and reviews too — until \
+they say go; then call it with `lift` and the stop's number.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -916,8 +943,11 @@ the stop. Say what it covers: `terms` its tickets' titles have, `paths`, a `tick
                     "paths": { "type": "array", "items": { "type": "string" }, "description": "Files or folders that work is in." },
                     "ticket": { "type": "integer", "description": "A ticket of it: its chain is cancelled." },
                     "request": { "type": "integer", "description": "The person's request it is (3 for R-3): all of it is cancelled." },
+                    "scope": { "type": "string", "enum": ["all"], "description": "\"all\": they paused all of the team's work until they say go." },
+                    "keep": { "type": "array", "items": { "type": "integer" }, "description": "With scope all, when they said to stop the OTHER work, the rest, everything but one thing: the tickets that go on (the one they are talking about). Never put what they want to go on in `ticket`." },
+                    "lift": { "type": "integer", "description": "The person said go, or lifted a stop, in their own words: the stop's number (2 for S-2)." },
                 },
-                "required": ["words"],
+                "required": [],
             },
         }),
         json!({
@@ -945,19 +975,26 @@ are shown too. On a code ticket, say whether it changes what users see (`changes
 fresh screenshots and confirm their coverage in `screen_checks`; a squad's designer checks those screens before the \
 person reviews when it has one. equipe's precheck then checks the changed screens: a new S1/S2 finding (content cut off, \
 an AA failure, sideways scroll, text over text) sends the hand-in back to you with the findings — fix them, or hand in \
-again with `waive_findings` saying why they aren't real.",
+again with `waive_findings` saying why they aren't real. \
+Always give `changes_screens`, true or false. Examples — nothing users see: {\"summary\": \"Rate limit on /api/login; tests in \
+auth.test.ts\", \"changes_screens\": false}. A screen changed: {\"summary\": \"New empty state on Projects\", \"changes_screens\": true, \
+\"images\": [\"handin-shots/projects-390-light.png\", \"handin-shots/projects-1280-dark.png\"], \"screen_checks\": [\"languages\", \
+\"widths\", \"light_dark\", \"large_text\"]}. Pictures go by their path in your worktree (relative is fine) or the squad's folder; \
+your browser's screenshots are taken where they land; never a web address.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "summary": { "type": "string", "description": "What you did and how to check it, in a few lines — in the person's language." },
+                    "for_person": { "type": "string", "description": "What the work did for the person, in one to three plain sentences in their language: what changed for them and what it means (\"Your booking page is ready on a private preview; the next step connects payments.\"). No paths, code, branches, measurements or the team's process. Shown to them first." },
                     "images": IMAGES_SCHEMA.clone(),
-                    "changes_screens": { "type": "boolean", "description": "Code tickets: true when users see a change — a screen, page, layout, style, visible copy, an icon; then give fresh screenshots of each changed screen in `images` and all four `screen_checks`. False for changes nobody sees." },
+                    "changes_screens": { "type": "boolean", "description": "Always give it. true when users see a change — a screen, page, layout, style, visible copy, an icon; then give fresh screenshots of each changed screen in `images` and all four `screen_checks`. false for changes nobody sees, and for work that isn't code." },
                     "screen_checks": {
                         "type": "array",
                         "items": { "type": "string", "enum": ["languages", "widths", "light_dark", "large_text"] },
                         "description": "Screen-changing code tickets: confirm that the attached screenshots cover every relevant language, supported width, light and dark appearance, and large text by giving all four values: languages, widths, light_dark, large_text."
                     },
                     "waive_findings": { "type": "string", "description": "Only after equipe's precheck sent this hand-in back: why each of its S1/S2 findings isn't a real problem for the person. A designer then judges them before the person reviews." },
+                    "left": { "type": "string", "description": "What the ticket asks for that is not done or doesn't work yet, above all its main action (a form that doesn't save, a step not checked live). Give it whenever something is left; leave it out when all works. Work handed in with something left gets no design review and doesn't land by itself: the PM sees to the fix first." },
                     "changes": CHANGES_SCHEMA.clone(),
                     "unchanged": { "type": "string", "description": "A designer's hand-in that changes a screen, with `changes`: what it leaves as it was — features, content, data, copy unless asked." },
                     "failing_on_main": {
@@ -966,13 +1003,16 @@ again with `waive_findings` saying why they aren't real.",
                         "description": "Checks or tests that fail on main itself just the same (you ran them on main and they failed there too): each by its command or test name. They don't hold your hand-in back: equipe records them as pre-existing on main and keeps one top-priority ticket to fix main. Never wait on, or depend on, a fix for them.",
                     },
                 },
-                "required": ["summary"],
+                "required": ["summary", "changes_screens"],
             },
         }),
         json!({
             "name": BLOCK_ON_PERSON,
             "description": "Put the ticket you are on down when you can't go on without something only the person \
-can do — a token or secret to issue, an account or a setting to change. Never for a question or a choice: a choice goes \
+can do — a token or secret to issue, an account or a setting to change — and it truly gates everything on the ticket. When \
+only one piece needs it, don't put the ticket down: ask for it, build everything else with that piece behind its switch or \
+a marked placeholder, hand in what you built, and finish the piece when equipe tells you it arrived. Connecting an outside \
+business account (Stripe, PayPal, a calendar, a social account) is `ask_to_connect` where you have it, never this. Never for a question or a choice: a choice goes \
 to ask_decision with your `recommended` option and you carry on with it; a question only they can answer is an \
 ask_decision question without options. The ticket waits for them with what you \
 list as their checklist; you are free for other work meanwhile, and get it back, in the same worktree, once they \
@@ -1022,7 +1062,8 @@ a label (`[AWS sign-in](https://…)`), which the card draws as a button. In the
             "description": "Hand back the ticket you are on when it isn't yours to finish now — never end a turn with \
 only a comment saying so. `waiting_on`: it can't start until other tickets are done (name them in `tickets`): it waits on \
 the board and comes back to you, in the same worktree, once they are. `duplicate`: another ticket does or did the same \
-(name it). `not_my_role`: it is another role's work (`suggest` who). `cannot`: it can't be done as asked. Those three go \
+(name it). `not_my_role`: it is another role's work (`suggest` who). `cannot`: it can't be done as asked — never because \
+the person hasn't connected an account or answered yet: build around it (the piece behind its switch or a marked placeholder). Those three go \
 to the PM with your note, to cancel, reassign or reshape. `blocked_on`: work another role or project must do first doesn't \
 exist yet — an API or endpoint, a contract, a permission, data: name it in `blocked_on` ({ role, what }) rather than passing the \
 ticket around or saying it in a note — equipe makes that ticket for the role (or finds the one on the board) under the same \
@@ -1070,7 +1111,12 @@ A pass stands only on your own look: at least two pictures you took of the built
 the spec or mockup beside them (`compared`), the conditions you looked at (`checked`), and no blocker. Blockers are \
 differences from the spec, the tokens or accessibility — they send it back. Polish is what keeps it from looking \
 finished — rhythm, alignment, density, hierarchy, the first impression — never left out, even on a pass: it reaches the \
-person with it. Then end your turn.",
+person with it. Then end your turn. \
+Pictures go by their path in your worktree (handin-shots/home-390-light.png) or the squad's folder; your browser's \
+screenshots are taken where they land; never a web address. Example pass: {\"verdict\": \"pass\", \"findings\": \"Home and \
+sign-up match the spec at 390 and 1280, light and dark.\", \"compared\": true, \"checked\": [\"390\", \"1280\", \"light\", \"dark\", \
+\"empty\", \"error\"], \"images\": [\"handin-shots/home-390-light.png\", \"handin-shots/home-1280-dark.png\"], \"polish\": [\"Sign-up button: 8px \
+more space above it\"]}.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1080,6 +1126,8 @@ person with it. Then end your turn.",
                     "checked": { "type": "array", "items": { "type": "string" }, "description": "Each condition you looked at yourself: widths (390, 768, 1280), light and dark, states (empty, loading, error, long text, hover, focus)." },
                     "blockers": { "type": "array", "items": { "type": "string" }, "description": "Each difference from the spec, the tokens or accessibility: where, the spec's value, what was built." },
                     "polish": { "type": "array", "items": { "type": "string" }, "description": "Each thing that keeps it from looking finished, where and how to fix it." },
+                    "side_by_side": { "type": "array", "items": { "type": "object", "properties": { "screen": { "type": "string" }, "same_feel": { "type": "boolean" }, "why": { "type": "string" }, "pictures": { "type": "array", "items": { "type": "string" } }, "url": { "type": "string", "description": "Where you opened the build for it; the design's first screen is opened at the site root." } }, "required": ["screen", "same_feel", "pictures"] }, "description": "Built from the person's own design (a prototype, a site they own): one entry per screen or state, the build put side by side with that design at the same width and state, and whether it feels the same, with the side-by-side picture you made of it in `pictures` (also given in `images`). A pass needs every one true, each with its picture, and nothing left unconfirmed." },
+                    "signature": { "type": "array", "items": { "type": "string" }, "description": "Built from the person's own design: the ids of its signature items (design/reference/signature.json) you saw working in the build. A missing one is an S1 blocker." },
                     "images": IMAGES_SCHEMA.clone(),
                 },
                 "required": ["verdict", "findings", "checked"],
@@ -1146,13 +1194,16 @@ keep its server running until they are done. Never run `equipe browser` yourself
 easily: creating an account or signing up, accepting terms, starting a trial or a paid plan, inviting someone, \
 deleting or transferring something, changing security or billing settings, writing to a live system's data. Lead \
 with `summary`, three short lines in the person's language — what will change, who sees it, how it is undone — that \
-anyone can judge at a glance; the exact technical detail goes in `action`, folded under it. Say its `kind`. You don't \
+anyone can judge at a glance, each true as things stand now (never \"stays unpublished\" about what is already public), and \
+naming whose name or brand a thing is (\"the when2meet name\", never \"your name\" for anyone but the person); the exact technical detail goes in `action`, folded under it. Say its `kind`. You don't \
 wait on the card: the call returns at once, you carry on with other work that doesn't depend on it, and the answer \
 comes to you as a message — do only what they said yes to, once they have. The squad's autonomy policy may let it \
 through at once (a standing allowance the person granted, or the policy for live data): then the call says so, and you \
 go ahead exactly as you described. For a write to a live system you will repeat (test records, say), offer a \
 `standing` scope the person can grant once: the system, a marker every such record carries in its title, the ops, \
-and how many days you may delete what you made — never anything broader.",
+and how many days you may delete what you made — never anything broader. Never ask after the fact: when you already did \
+something that needed their yes (published, made public, sent), undo it yourself at once (make it private again, take it \
+down) and tell them in one plain line — don't ask them to approve keeping it.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1351,7 +1402,11 @@ Claude Code calls this itself; there is no need to call it.",
 once they have done what it needed. Work in progress and done work are the person's to change. An idea is never started \
 on your own: when its time has come, put it to the person with status proposed and `why` — then it asks them on a card; \
 status todo starts one only when they said so in words. Status idea keeps a proposal or ready work for later, when \
-they say it isn't for now.",
+they say it isn't for now. \
+Only tickets not started (proposed, idea, todo, waiting) take a new title, body, owner, kind, project, dependencies or status; \
+`steps` and `request` work at any open status. For a ticket in progress, add work with `steps` — {\"id\": 12, \"steps\": [\"Add the empty state\"]} — \
+or note it with comment; send work in review back with comment and review \"changes\"; follow up done work with a new ticket (create_ticket). \
+Examples: accept a proposal — {\"id\": 12, \"status\": \"todo\"}; retitle — {\"id\": 12, \"title\": \"Sign-up works on phones\"}.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1368,7 +1423,10 @@ they say it isn't for now.",
                     "request": { "type": "integer", "description": "Put it with the person's request R-n (give n), at any status: its progress is then told with that request's, and what came of it moves with it. 0: with none." },
                     "depends_why": { "type": "string", "description": "Why it must wait on what `depends_on` adds, when that isn't plain: a ticket of the person's request waits on work outside it only with a reason." },
                     "steps": STEPS_SCHEMA.clone(),
+                    "plan_title": { "type": "string", "description": "The name of the plan this ticket's request is, in the person's language, as their card shows it. Give it whenever you revise the plan (steps added, replaced or merged) so the card never keeps the old plan's words." },
+                    "extra": { "type": "boolean", "description": "At any open status: true for work the product can go live and be used without — polish, a nice-to-have, an idea the team suggested itself. Anything the person asked for, and anything the live product needs to work, is not extra. While credits run low, extra work waits and what is needed goes first. false: needed." },
                     "blocked_on": crate::blocked_on::schema(),
+                    "wait_for_person": { "type": "boolean", "description": "At any open status, only on a product that is already live (a first version goes out public at once): true when you told the person they will see it and say yes (or pick) before it is applied: it stays on its branch and preview — it never lands or goes live — until they say yes and you accept it with their words in `confirmed`. Never apply a look, a draft or an option to the live product before they picked it. false lets it go." },
                 },
                 "required": ["id"],
             },
@@ -1795,14 +1853,49 @@ fn tiles_arg(option: &Value) -> Vec<crate::protocol::decide::Tile> {
     out
 }
 
-/// A list of strings, blanks dropped; a single string counts as one item.
+/// A list a model wrote as a string (`"[1, 2]"`, `"[\"a.png\"]"`): its
+/// items, when the string is a JSON list. Some clients send every argument
+/// as text; the call means the list all the same.
+pub fn list_in_string(text: &str) -> Option<Vec<Value>> {
+    let text = text.trim();
+    (text.starts_with('[') && text.ends_with(']')).then(|| serde_json::from_str(text).ok()).flatten()
+}
+
+/// A list of strings, blanks dropped; a single string counts as one item,
+/// and a list written as a string is that list.
 pub fn arg_strs(args: &Value, key: &str) -> Vec<String> {
-    let items = match args.get(key) {
+    let listed;
+    let items: Vec<&str> = match args.get(key) {
         Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect(),
-        Some(Value::String(one)) => vec![one.as_str()],
+        Some(Value::String(one)) => match list_in_string(one) {
+            Some(items) => {
+                listed = items;
+                listed.iter().filter_map(Value::as_str).collect()
+            }
+            None => vec![one.as_str()],
+        },
         _ => Vec::new(),
     };
     items.into_iter().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
+}
+
+/// A list of short labels (`screen_checks`, a check's `checked`), however a
+/// model writes it: a list, the list as a string, one line with the labels
+/// between commas (`"390, 1280, dark"`), or an object of labels each `true`
+/// (`{"languages": true, "widths": true}`). Unlike [`arg_strs`], a plain
+/// string is split at its commas — so only for labels, never for sentences.
+pub fn arg_labels(args: &Value, key: &str) -> Vec<String> {
+    let items = match args.get(key) {
+        Some(Value::Object(map)) => map.iter().filter(|(_, on)| on.as_bool().or_else(|| on.as_str().and_then(|t| t.trim().parse().ok())) == Some(true)).map(|(k, _)| k.clone()).collect(),
+        Some(Value::String(one)) if list_in_string(one).is_none() => one.split([',', ';', '\n']).map(str::to_owned).collect(),
+        _ => arg_strs(args, key),
+    };
+    items.into_iter().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect()
+}
+
+/// A yes or no a model may write as `true` or as the text `"true"`.
+pub fn arg_bool(args: &Value, key: &str) -> Option<bool> {
+    args.get(key).and_then(|v| v.as_bool().or_else(|| v.as_str().and_then(|t| t.trim().to_ascii_lowercase().parse().ok())))
 }
 
 /// A string argument, if present and not blank.
@@ -1810,24 +1903,157 @@ pub fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// A list of ticket ids, accepting `3` or `"T-3"` for each.
+/// One ticket id or number as a model writes it: `3`, `3.0`, `"3"`, `"T-3"`, `"#3"`.
+fn one_id(v: &Value) -> Option<TicketId> {
+    v.as_u64()
+        .or_else(|| v.as_f64().filter(|f| *f >= 0.0 && f.fract() == 0.0).map(|f| f as u64))
+        .and_then(|n| TicketId::try_from(n).ok())
+        .or_else(|| v.as_str().map(|s| s.trim().trim_start_matches('#')).and_then(parse_ticket_id))
+}
+
+/// A list of ticket ids (or item numbers), as a model writes one: a list of
+/// `3` or `"T-3"`, a lone `3`, `"3, 4"`, or the list as a string (`"[3,4]"`).
+/// Missing or blank: `None`.
 pub fn arg_ids(args: &Value, key: &str) -> Option<Vec<TicketId>> {
-    let items = args.get(key)?.as_array()?;
-    Some(
-        items
-            .iter()
-            .filter_map(|v| v.as_u64().map(|n| n as TicketId).or_else(|| v.as_str().and_then(parse_ticket_id)))
-            .collect(),
-    )
+    match args.get(key)? {
+        Value::Array(items) => Some(items.iter().filter_map(one_id).collect()),
+        Value::Number(_) => Some(one_id(&args[key]).into_iter().collect()),
+        Value::String(text) if text.trim().is_empty() => None,
+        Value::String(text) => match list_in_string(text) {
+            Some(items) => Some(items.iter().filter_map(one_id).collect()),
+            None => Some(text.split([',', ' ', ';']).filter(|s| !s.trim().is_empty()).filter_map(|s| one_id(&Value::String(s.to_owned()))).collect()),
+        },
+        _ => None,
+    }
 }
 
 pub fn arg_id(args: &Value, key: &str) -> Option<TicketId> {
-    let v = args.get(key)?;
-    v.as_u64().map(|n| n as TicketId).or_else(|| v.as_str().and_then(parse_ticket_id))
+    one_id(args.get(key)?)
+}
+
+/// Why the PM's `update_ticket` leaves `ticket` as it is — started, in
+/// review, or closed — and the call that does what `args` meant instead.
+pub fn locked_ticket(ticket: &Ticket, args: &Value) -> String {
+    let id = ticket.id;
+    let head = format!(
+        "T-{id} is {} — from here it's the person's to change, so nothing was changed: update_ticket changes title, body, owner, kind, project, dependencies and status only before work starts (proposed, idea, todo, waiting).",
+        ticket.status.label()
+    );
+    let cancel = arg_str(args, "status") == Some("cancelled");
+    let instead = match ticket.status {
+        TicketStatus::Done | TicketStatus::Cancelled => format!(
+            "Its work is over. For more work on it, make a new ticket: {}.",
+            call(CREATE_TICKET, &json!({ "title": "<the outcome, in the person's language>", "body": format!("Follow-up of T-{id}: <what to do and how to check it>") }))
+        ),
+        TicketStatus::Review => format!(
+            "To send it back to its member with what to change: {}.",
+            call(COMMENT, &json!({ "id": id, "text": "<what to change>", "review": "changes" }))
+        ),
+        _ if cancel => format!(
+            "To stop its work, only when the person asked for it: {}.",
+            call(crate::stops::STOP_WORK, &json!({ "ticket": id, "words": "<what the person said, in their words>" }))
+        ),
+        _ => format!(
+            "To give its member more to do on it: {}. To note something on its record: {}.",
+            call(UPDATE_TICKET, &json!({ "id": id, "steps": ["<the item to add>"] })),
+            call(COMMENT, &json!({ "id": id, "text": "<the note>" }))
+        ),
+    };
+    format!("{head} {instead}")
+}
+
+/// A call a member can make as it is: `tool({...})`, its arguments as JSON —
+/// what an error shows so the retry is right the first time.
+pub fn call(tool: &str, args: &Value) -> String {
+    format!("{tool}({})", serde_json::to_string(args).unwrap_or_else(|_| "{}".into()))
+}
+
+/// A member's call to `tool` again, as it made it, with `with` set on top:
+/// the whole call, copied out, so a refusal shows the one to make next. Only
+/// a text past a few thousand characters is left for the member to keep as
+/// it was.
+pub fn retry(tool: &str, args: &Value, with: Value) -> String {
+    const LONGEST: usize = 4000;
+    let mut again = args.as_object().cloned().unwrap_or_default();
+    let mut kept = Vec::new();
+    for (key, value) in again.iter_mut() {
+        if value.as_str().is_some_and(|t| t.chars().count() > LONGEST) {
+            *value = Value::String(format!("<your {key} as you sent it>"));
+            kept.push(format!("`{key}`"));
+        }
+    }
+    if let Value::Object(with) = with {
+        again.extend(with);
+    }
+    let made = call(tool, &Value::Object(again));
+    if kept.is_empty() { made } else { format!("{made} (with {} exactly as you sent it)", kept.join(", ")) }
+}
+
+/// The arguments of a call a member made that no argument of board tool
+/// `tool` is called: said back so it uses the right names — or nothing.
+pub fn unknown_args(tool: &str, args: &Value) -> Option<String> {
+    let known = tools(true).into_iter().find(|t| t["name"] == tool)?["inputSchema"]["properties"].as_object()?.clone();
+    let unknown: Vec<String> = args.as_object()?.keys().filter(|k| !known.contains_key(k.as_str())).map(|k| format!("`{k}`")).collect();
+    (!unknown.is_empty()).then(|| {
+        let names: Vec<String> = known.keys().map(|k| format!("`{k}`")).collect();
+        format!("{tool} has no {} — its arguments are {}.", unknown.join(", "), names.join(", "))
+    })
 }
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn ids_and_lists_are_read_however_a_model_writes_them() {
+        use serde_json::json;
+        let ids = |v: serde_json::Value| super::arg_ids(&json!({ "k": v }), "k");
+        assert_eq!(ids(json!([1, "T-2", "#3"])), Some(vec![1, 2, 3]));
+        assert_eq!(ids(json!(4)), Some(vec![4]));
+        assert_eq!(ids(json!(4.0)), Some(vec![4]));
+        assert_eq!(ids(json!("5, T-6")), Some(vec![5, 6]));
+        assert_eq!(ids(json!("[7,8]")), Some(vec![7, 8]));
+        assert_eq!(ids(json!("")), None);
+        assert_eq!(super::arg_strs(&json!({ "images": "[\"a.png\", \"b.png\"]" }), "images"), vec!["a.png", "b.png"]);
+        assert_eq!(super::arg_strs(&json!({ "images": "a.png" }), "images"), vec!["a.png"]);
+        let labels = |v: serde_json::Value| super::arg_labels(&json!({ "k": v }), "k");
+        assert_eq!(labels(json!("390, 1280; dark")), vec!["390", "1280", "dark"]);
+        assert_eq!(labels(json!("[\"a\", \"b\"]")), vec!["a", "b"]);
+        assert_eq!(labels(json!(["a", " ", "b"])), vec!["a", "b"]);
+        let mut on = labels(json!({ "widths": true, "languages": "true", "large_text": false }));
+        on.sort();
+        assert_eq!(on, vec!["languages", "widths"]);
+        assert_eq!(super::arg_bool(&json!({ "k": "True" }), "k"), Some(true));
+        assert_eq!(super::arg_bool(&json!({ "k": false }), "k"), Some(false));
+        assert_eq!(super::arg_bool(&json!({ "k": "yes please" }), "k"), None);
+    }
+
+    #[test]
+    fn a_refusal_writes_the_whole_call_to_make_next() {
+        use serde_json::json;
+        let again = super::retry("submit_for_review", &json!({ "summary": "Done." }), json!({ "changes_screens": false }));
+        assert_eq!(again, r#"submit_for_review({"changes_screens":false,"summary":"Done."})"#);
+        assert_eq!(super::unknown_args("check_steps", &json!({ "items": [1] })).map(|u| u.contains("`items`") && u.contains("`done`")), Some(true));
+        assert_eq!(super::unknown_args("check_steps", &json!({ "done": [1] })), None);
+    }
+
+    #[test]
+    fn the_pm_changing_started_work_is_told_the_call_that_does_what_it_meant() {
+        use equipe_protocol::TicketStatus;
+        use serde_json::json;
+        let at = |status| {
+            let mut t = ticket(9, "frontend");
+            t.status = status;
+            t
+        };
+        let said = super::locked_ticket(&at(TicketStatus::InProgress), &json!({ "id": 9, "body": "more" }));
+        assert!(said.contains("in progress") && said.contains(r#"update_ticket({"id":9,"steps":"#) && said.contains("comment("), "{said}");
+        let said = super::locked_ticket(&at(TicketStatus::InProgress), &json!({ "id": 9, "status": "cancelled" }));
+        assert!(said.contains(r#"stop_work({"ticket":9"#), "{said}");
+        let said = super::locked_ticket(&at(TicketStatus::Review), &json!({ "id": 9, "title": "x" }));
+        assert!(said.contains(r#""review":"changes""#), "{said}");
+        let said = super::locked_ticket(&at(TicketStatus::Done), &json!({ "id": 9, "title": "x" }));
+        assert!(said.contains("create_ticket(") && said.contains("Follow-up of T-9"), "{said}");
+    }
 
     #[test]
     fn a_need_that_ends_on_a_question_mark_is_a_question_in_any_script() {
@@ -1979,7 +2205,7 @@ mod tests {
     }
 
     fn ticket(id: TicketId, owner: &str) -> Ticket {
-        Ticket {
+        Ticket { extra: false, summary: None,
             id,
             title: format!("ticket {id}"),
             body: String::new(),
@@ -2000,6 +2226,8 @@ mod tests {
             asks: vec![],
             label: None, remaining: Vec::new(), images: Vec::new(),
             updated_at: None,
+            started_at: None,
+            app: None,
             priority: Default::default(), rank: 0,
             kind: TicketKind::Code,
         }
@@ -2067,7 +2295,8 @@ mod tests {
         let tickets = [old, backend, preferred, waiting];
         assert_eq!(
             assignments_prioritizing(&tickets, &members, true, &[4, 2, 3]),
-            [(3, "frontend-2".into()), (1, "frontend-3".into())],
+            [(2, "frontend-2".into()), (3, "frontend-3".into())],
+            "a backend ticket is the software engineer's, whoever holds the role",
         );
     }
 
@@ -2102,6 +2331,14 @@ mod tests {
 
     #[test]
     fn a_ticket_of_a_member_who_left_goes_to_its_role() {
+        // A frontend's or backend's ticket is the software engineer's, whoever holds the role.
+        let engineers = [free("engineer", "engineer"), free("engineer-2", "engineer")];
+        assert_eq!(assignments(&[ticket(7, "backend"), ticket(8, "frontend")], &engineers, true), [(7, "engineer".into()), (8, "engineer-2".into())]);
+        // Members migrated under their old names: the one named after it first, else any engineer free.
+        let migrated = [free("backend", "engineer"), free("frontend", "engineer")];
+        assert_eq!(assignments(&[ticket(9, "frontend")], &migrated, true), [(9, "frontend".into())]);
+        let busy = [Candidate { name: "frontend", role: "engineer", free: false }, free("backend", "engineer")];
+        assert_eq!(assignments(&[ticket(9, "frontend")], &busy, true), [(9, "backend".into())]);
         let tickets = [ticket(1, "backend-3"), ticket(2, "frontend-2")];
         let members = [free("backend", "backend"), free("frontend-2", "frontend")];
         assert_eq!(assignments(&tickets, &members, true), [(1, "backend".into()), (2, "frontend-2".into())]);
@@ -2265,7 +2502,7 @@ mod tests {
         assert!(severity("frontend").is_none() && severity("pm").is_none());
         assert_eq!(design_tools_tool()["name"], DESIGN_TOOLS);
         assert!(names(tools_for("designer")).contains(&SYSTEM_TOOLS.to_owned()) && names(tools_for("frontend")).contains(&SYSTEM_TOOLS.to_owned()), "who builds the system and from it");
-        assert!(!names(tools_for("backend")).contains(&SYSTEM_TOOLS.to_owned()) && !names(tools(true)).contains(&SYSTEM_TOOLS.to_owned()));
+        assert!(!names(tools_for("qa")).contains(&SYSTEM_TOOLS.to_owned()) && !names(tools(true)).contains(&SYSTEM_TOOLS.to_owned()));
         assert!(!names(tools(false)).contains(&WORKDIR.to_owned()), "asked by the server, never offered");
         assert!(names(tools_for("pm")).contains(&crate::controls::CHANGE_SETTING.to_owned()), "the PM changes what the person asks it to");
         // A plan: written by the PM, reviewed by members — who write only their notes.

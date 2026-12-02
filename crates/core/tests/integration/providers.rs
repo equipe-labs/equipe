@@ -343,7 +343,7 @@ async fn a_member_set_to_a_provider_that_isnt_connected_says_how_to_connect_it()
 /// LIVE, by hand only: Nebius Token Factory's models listed the way a
 /// screen's Test lists them, with the key in the file
 /// `EQUIPE_LIVE_NEBIUS_KEY_FILE` names — saved on a home of its own, never
-/// printed. `cargo test -p equipe-core --test providers -- --ignored live_`
+/// printed. `cargo test -p equipe-core --test integration -- providers::live_ --ignored`
 #[tokio::test]
 #[ignore = "reaches Nebius Token Factory with a real key"]
 async fn live_nebius_lists_its_models_through_the_provider_list() {

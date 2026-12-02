@@ -105,7 +105,7 @@ impl Demo {
 }
 
 fn ticket(id: TicketId, title: &str, status: TicketStatus, who: Option<&str>, note: Option<&str>) -> Ticket {
-    Ticket {
+    Ticket { extra: false, summary: None,
         id,
         title: title.into(),
         body: String::new(),
@@ -127,6 +127,8 @@ fn ticket(id: TicketId, title: &str, status: TicketStatus, who: Option<&str>, no
         asks: vec![],
         label: None, remaining: Vec::new(), images: Vec::new(),
         updated_at: None,
+        started_at: None,
+        app: None,
         priority: Default::default(), rank: 0,
     }
 }

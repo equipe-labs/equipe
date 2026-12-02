@@ -246,6 +246,7 @@ pub fn pause_words(pause: &equipe_core::protocol::RunPause) -> String {
         (PauseWhy::Retrying, _, at) => t!("app.run_pause_retry", cause = cause, span = span(at.unwrap_or_default() as i64)),
         (PauseWhy::SquadPaused, _, _) => t!("app.run_pause_squad", cause = cause),
         (PauseWhy::SignIn, _, _) => t!("app.run_pause_sign_in", engine = engine),
+        (PauseWhy::Allowance, _, at) => t!("app.run_pause_allowance", span = span(at.unwrap_or_default() as i64)),
     }
 }
 
@@ -3645,7 +3646,7 @@ what to do with each — close, merge into another, or keep, and why. Don't canc
             self.flash = Some(t!("app.pm_rests").into());
             return Vec::new();
         }
-        vec![Command::SetResting { squad, member: name.to_owned(), resting, stop }]
+        vec![Command::SetResting { squad, member: name.to_owned(), resting, stop, why: None }]
     }
 
     /// `/add designer frontend`, `/add qa codex`, `/add custom writer`,
@@ -4067,7 +4068,7 @@ mod tests {
     }
 
     pub(super) fn ticket(id: TicketId, status: TicketStatus) -> Ticket {
-        Ticket {
+        Ticket { extra: false, summary: None,
             id,
             title: format!("ticket {id}"),
             body: String::new(),
@@ -4089,6 +4090,8 @@ mod tests {
             asks: vec![],
             label: None, remaining: Vec::new(), images: Vec::new(),
             updated_at: None,
+            started_at: None,
+            app: None,
             priority: Default::default(), rank: 0,
         }
     }
@@ -4307,7 +4310,7 @@ mod tests {
             type_text(app, text);
             enter(app)
         };
-        let rest = |member: &str, resting: bool, stop: bool| vec![Command::SetResting { squad: "acme".into(), member: member.into(), resting, stop }];
+        let rest = |member: &str, resting: bool, stop: bool| vec![Command::SetResting { squad: "acme".into(), member: member.into(), resting, stop, why: None }];
         assert_eq!(run(&mut app, "/rest frontend"), rest("frontend", true, false), "its work in progress finishes");
         assert_eq!(run(&mut app, "/rest frontend stop"), rest("frontend", true, true));
         assert_eq!(run(&mut app, "/rest frontend off"), rest("frontend", false, false));
@@ -4348,7 +4351,7 @@ mod tests {
                 other => panic!("{other:?}"),
             })
             .collect();
-        assert_eq!(specs, [("designer".into(), Access::EditFiles), ("backend".into(), Access::EditFiles)]);
+        assert_eq!(specs, [("designer".into(), Access::EditFiles), ("engineer".into(), Access::EditFiles)], "a backend is the software engineer");
         assert_eq!(app.selected().unwrap().label(), "pm", "the conversation stays where it was");
         assert_eq!(app.agents.len(), 4);
     }

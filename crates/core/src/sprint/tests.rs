@@ -526,7 +526,7 @@ fn the_loop_is_kept_and_read_back() {
 }
 
 fn ticket(id: TicketId, status: TicketStatus) -> Ticket {
-    Ticket {
+    Ticket { extra: false, summary: None,
         id,
         title: format!("t{id}"),
         body: String::new(),
@@ -553,6 +553,8 @@ fn ticket(id: TicketId, status: TicketStatus) -> Ticket {
         remaining: vec![],
         images: Vec::new(),
         updated_at: None,
+        started_at: None,
+        app: None,
         priority: Default::default(),
         rank: 0,
     }

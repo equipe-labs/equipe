@@ -326,6 +326,7 @@ pub fn pause_words(pause: &RunPause, now: i64) -> String {
         (PauseWhy::Retrying, _, at) => t!("run.pause_retry", cause = cause, span = span(at.map_or(now, |at| at as i64), now)),
         (PauseWhy::SquadPaused, _, _) => t!("run.pause_squad", cause = cause),
         (PauseWhy::SignIn, _, _) => t!("run.pause_sign_in", engine = engine),
+        (PauseWhy::Allowance, _, at) => t!("run.pause_allowance", span = span(at.map_or(now, |at| at as i64), now)),
     }
 }
 

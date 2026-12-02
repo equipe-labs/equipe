@@ -1,0 +1,155 @@
+## args
+-p
+--input-format stream-json
+--replay-user-messages
+--output-format stream-json
+--verbose
+--include-partial-messages
+--permission-mode acceptEdits
+--model opus
+--autocompact 160000
+--resume sess-1
+--append-system-prompt <charter>
+    language: Write for the person in the language they write in; until they have written, in English, the language of their screen.
+--plugin-dir <home>/skills/test/pm-<id>
+--settings
+    autoMemoryDirectory: "<home>/squads/acme/members/pm/memory"
+    claudeMdExcludes:
+      - "<claude-config>/CLAUDE.md"
+      - "<claude-config>/rules/**"
+    hooks:
+      PostToolUse:
+        -
+          hooks:
+            -
+              command: "/opt/equipe hook --work <home>/squads/acme/home --read-only <site>"
+              timeout: 30
+              type: "command"
+          matcher: "Bash"
+      PreToolUse:
+        -
+          hooks:
+            -
+              command: "/opt/equipe hook --work <home>/squads/acme/home --read-only <site>"
+              timeout: 30
+              type: "command"
+          matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit"
+        -
+          hooks:
+            -
+              command: "/opt/equipe hook --images <home>/tmp/acme/pm"
+              timeout: 10
+              type: "command"
+          matcher: "Read"
+    language: ""
+    outputStyle: "default"
+    permissions:
+      ask:
+        - "Bash(git push:*)"
+        - "Bash(npm publish:*)"
+        - "Bash(pnpm publish:*)"
+        - "Bash(yarn publish:*)"
+        - "Bash(cargo publish:*)"
+        - "Bash(gh:*)"
+        - "Bash(vercel:*)"
+        - "Bash(netlify:*)"
+        - "Bash(fly:*)"
+        - "Bash(docker push:*)"
+        - "Bash(twine upload:*)"
+    sandbox:
+      allowUnsandboxedCommands: true
+      autoAllowBashIfSandboxed: true
+      enabled: true
+      filesystem:
+        allowWrite:
+          - "<home>/cache/build/acme/pm"
+          - "<home>/tmp/acme/pm"
+        denyRead:
+          - "<home>/browser"
+          - "<home>/credentials"
+          - "<home>/desktop"
+        denyWrite:
+          - "<site>"
+      network:
+        allowLocalBinding: true
+        allowedDomains:
+          - "registry.npmjs.org"
+          - "registry.yarnpkg.com"
+          - "nodejs.org"
+          - "pypi.org"
+          - "files.pythonhosted.org"
+          - "crates.io"
+          - "index.crates.io"
+          - "static.crates.io"
+          - "proxy.golang.org"
+          - "sum.golang.org"
+          - "rubygems.org"
+          - "repo.maven.apache.org"
+          - "github.com"
+          - "codeload.github.com"
+          - "objects.githubusercontent.com"
+          - "raw.githubusercontent.com"
+--permission-prompts host
+--permission-prompt-tool mcp__equipe__approve
+--disallowedTools
+    - Bash(sudo:*)
+    - Bash(su:*)
+    - Bash(rm -rf /:*)
+    - Bash(rm -rf /*:*)
+    - Bash(rm -rf ~:*)
+    - Bash(rm -rf $HOME:*)
+    - Bash(mkfs:*)
+    - Bash(dd if=:*)
+    - Bash(shutdown:*)
+    - Bash(reboot:*)
+    - Bash(git push --force:*)
+    - Bash(git push -f:*)
+    - AskUserQuestion
+    - Bash(equipe browser:*)
+    - Bash(/opt/equipe browser:*)
+    - mcp__equipe-platform__google_setup
+--add-dir <site>
+--mcp-config
+    mcpServers:
+      equipe:
+        args:
+          - "mcp"
+          - "--squad"
+          - "acme"
+          - "--member"
+          - "pm"
+          - "--role"
+          - "pm"
+          - "--home"
+          - "<home>"
+        command: "/opt/equipe"
+        type: "stdio"
+--strict-mcp-config
+--allowedTools
+    - mcp__equipe
+    - Skill(equipe:office-hours)
+    - Skill(equipe:planning)
+    - Skill(equipe:working-with-design)
+    - Skill(equipe:design-loop)
+    - Skill(equipe:routines-and-signals)
+    - Skill(equipe:product-ideas)
+    - Skill(equipe:research-report)
+    - Skill(equipe:measure)
+    - Read(/<home>/skills/test/pm-<id>/**)
+## prompt
+[equipe: what changed since you were told this earlier in this conversat …
+and the app?
+## env
+CARGO_INCREMENTAL=0
+CARGO_PROFILE_DEV_DEBUG=line-tables-only
+CARGO_TARGET_DIR=<home>/cache/build/acme/pm
+CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1
+CLAUDE_CODE_DISABLE_1M_CONTEXT=1
+EQUIPE_DESIGN_REVIEWER={"engine":"claude","member":"claude","why":{"kind":"not_installed"}}
+EQUIPE_MEMBER=pm
+EQUIPE_MEMBER_ENGINE=claude
+EQUIPE_RUN=acme:1:-
+TEMP=<home>/tmp/acme/pm
+TMP=<home>/tmp/acme/pm
+TMPDIR=<home>/tmp/acme/pm
+TZ=UTC

@@ -1,0 +1,113 @@
+## args
+-p
+--input-format stream-json
+--replay-user-messages
+--output-format stream-json
+--verbose
+--include-partial-messages
+--permission-mode dontAsk
+--model sonnet
+--effort medium
+--append-system-prompt <charter>
+    language: Write for the person in the language they write in; until they have written, in English, the language of their screen.
+--plugin-dir <home>/skills/test/engineer-<id>
+--settings
+    autoMemoryDirectory: "<home>/squads/acme/members/engineer/memory"
+    claudeMdExcludes:
+      - "<claude-config>/CLAUDE.md"
+      - "<claude-config>/rules/**"
+    hooks:
+      PostToolUse:
+        -
+          hooks:
+            -
+              command: "/opt/equipe hook --work <home>/worktrees/site/t1-<id>-1 --read-only <home>/squads/acme/home"
+              timeout: 30
+              type: "command"
+          matcher: "Bash"
+      PreToolUse:
+        -
+          hooks:
+            -
+              command: "/opt/equipe hook --work <home>/worktrees/site/t1-<id>-1 --read-only <home>/squads/acme/home"
+              timeout: 30
+              type: "command"
+          matcher: "Bash|Edit|Write|MultiEdit|NotebookEdit"
+        -
+          hooks:
+            -
+              command: "/opt/equipe hook --images <home>/tmp/acme/t1"
+              timeout: 10
+              type: "command"
+          matcher: "Read"
+    language: ""
+    outputStyle: "default"
+--disallowedTools
+    - Bash(sudo:*)
+    - Bash(su:*)
+    - Bash(rm -rf /:*)
+    - Bash(rm -rf /*:*)
+    - Bash(rm -rf ~:*)
+    - Bash(rm -rf $HOME:*)
+    - Bash(mkfs:*)
+    - Bash(dd if=:*)
+    - Bash(shutdown:*)
+    - Bash(reboot:*)
+    - Bash(git push --force:*)
+    - Bash(git push -f:*)
+    - AskUserQuestion
+    - Bash(equipe browser:*)
+    - Bash(/opt/equipe browser:*)
+--add-dir <home>/squads/acme/home
+--mcp-config
+    mcpServers:
+      equipe:
+        args:
+          - "mcp"
+          - "--squad"
+          - "acme"
+          - "--member"
+          - "frontend"
+          - "--role"
+          - "engineer"
+          - "--home"
+          - "<home>"
+          - "--run"
+          - "<n>:1:1"
+        command: "/opt/equipe"
+        type: "stdio"
+--strict-mcp-config
+--allowedTools
+    - mcp__equipe
+    - Skill(equipe:design-loop)
+    - Skill(equipe:plan-review)
+    - Skill(equipe:research-report)
+    - Skill(equipe:measure)
+    - Skill(equipe:design-system)
+    - Skill(equipe:web-stack)
+    - Skill(equipe:ui-floor)
+    - Skill(equipe:ui-forms)
+    - Skill(equipe:ui-motion)
+    - Skill(equipe:ui-accessibility)
+    - Skill(equipe:ui-polish)
+    - Skill(equipe:ui-design-systems)
+    - Read(/<home>/skills/test/engineer-<id>/**)
+## prompt
+[equipe] You're on T-1: Hero …
+Make the hero section.
+When it meets the acceptance criteria, call submit_for_review with a sho …
+## env
+CARGO_INCREMENTAL=0
+CARGO_PROFILE_DEV_DEBUG=line-tables-only
+CARGO_TARGET_DIR=<home>/cache/build/acme/frontend
+CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1
+CLAUDE_CODE_DISABLE_1M_CONTEXT=1
+EQUIPE_DESIGN_REVIEWER={"engine":"claude","member":"claude","why":{"kind":"not_installed"}}
+EQUIPE_MEMBER=frontend
+EQUIPE_MEMBER_ENGINE=claude
+EQUIPE_RUN=acme:<n>:1
+EQUIPE_TICKET=T-1
+TEMP=<home>/tmp/acme/t1
+TMP=<home>/tmp/acme/t1
+TMPDIR=<home>/tmp/acme/t1
+TZ=UTC

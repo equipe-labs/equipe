@@ -22,6 +22,17 @@
 //!   person told in a line, and goes back to its own model at its first turn
 //!   after the plan's week starts over; in `suggest` a card offers it, one
 //!   tap; in `off` it waits, as before.
+//! - **The gateway refused the run for the team's own improvements money.**
+//!   A run the team started by itself (its operating loop) spends the weekly
+//!   amount the person set; when that is used up, equipe's gateway refuses
+//!   the ticket's model calls (`[equipe:auto_cap resets=…]`). That is not a
+//!   failure to retry: the run sleeps until the week's amount starts over —
+//!   no retries and no wakes before then — and goes on by itself after, or as
+//!   soon as the person says anything to a member (they may have added to the
+//!   week). One improvement that reached the most it may spend on its own
+//!   (`[equipe:auto_run_cap]`) is handed to the PM, as a run stopped for what
+//!   it cost is (team-ch66, 2026-11-29..30: T-13 failed 30 times in a row on
+//!   the weekly amount and woke the machine every 30 minutes).
 //! - **The turn ended with no end to the work** — no hand-in, wait, question,
 //!   hand-back or design QA verdict, nothing waiting on the person. equipe
 //!   resumes the same conversation once with a short reminder of the ways to
@@ -75,6 +86,10 @@ pub mod turn_ending {
 /// stopped, and a run on a ticket reminded once how to finish.
 pub(super) const SILENT_AFTER: std::time::Duration = std::time::Duration::from_secs(45 * 60);
 
+/// The context window a conversation that overflowed is taken to have had,
+/// when its engine never said (Claude's standard window).
+pub(super) const OVERFLOW_WINDOW: u64 = 200_000;
+
 /// A failure within this many seconds, with nothing done, is a fast one.
 pub(super) const FAST_SECS: u64 = 20;
 /// How long a run waits before going again after its engine failed, by the
@@ -90,6 +105,8 @@ pub(super) const PROBE_FIRST: u64 = 2 * 60;
 pub(super) const PROBE_MOST: u64 = 30 * 60;
 /// A limit with no known reset is looked at again this long after.
 pub(super) const LIMIT_RECHECK: u64 = 30 * 60;
+/// The improvements money refused with no reset in its words is tried again this long after.
+pub(super) const ALLOWANCE_RECHECK: u64 = 24 * 3600;
 /// After this many failures in a row on one ticket, the person is told (once).
 pub(super) const TELL_AFTER: u32 = 3;
 /// A limit message an engine ends its turn on is a short line: no longer.
@@ -234,6 +251,32 @@ enum ParkWhy {
     Failed { attempt: u32, cause: String },
     Limit { engine: Engine },
     SignIn { engine: Engine },
+    /// The team's own improvements money for the week is used up: it sleeps until it starts over.
+    Allowance { cause: String },
+}
+
+/// How equipe's gateway refused a run's model calls for the team's own
+/// improvements money (platform gateway.js `pauseMessage`, tag
+/// `[equipe:<pause> resets=<unix> cap=<usd>]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Improvements {
+    /// The week's amount is used up (`auto_cap`): until it starts over, if said (unix seconds).
+    WeekUsed { resets: Option<u64> },
+    /// This one improvement reached the most one may spend (`auto_run_cap`).
+    RunUsed,
+}
+
+/// Whether what an engine said is the gateway refusing the run for the
+/// team's own improvements money, and how.
+pub(super) fn improvements_refused(text: &str) -> Option<Improvements> {
+    let tag = |name: &str| text.find(&format!("[equipe:{name}")).map(|at| &text[at + name.len() + 8..]).filter(|rest| rest.starts_with([' ', ']']));
+    if tag("auto_run_cap").is_some() {
+        return Some(Improvements::RunUsed);
+    }
+    let rest = tag("auto_cap")?;
+    let inside = &rest[..rest.find(']').unwrap_or(rest.len())];
+    let resets = inside.split_whitespace().find_map(|w| w.strip_prefix("resets=")).and_then(|n| n.parse::<u64>().ok()).filter(|n| *n > 0);
+    Some(Improvements::WeekUsed { resets })
 }
 
 /// A ticket handed back: why, and what goes with it.
@@ -313,6 +356,8 @@ pub(super) struct TurnEnds {
     /// Each squad's recent fast failures: when, on which ticket, why.
     fast: HashMap<String, Vec<(u64, TicketId, String)>>,
     breakers: HashMap<String, Breaker>,
+    /// Runs asleep on the week's improvements money the PM was told of, and until when.
+    told_allowance: HashMap<(String, TicketId), u64>,
     /// Tickets whose repeated failures the person was told of.
     told: HashSet<(String, TicketId)>,
     /// Engines out of their limit the person was told of, per squad: until when.
@@ -376,6 +421,25 @@ pub(super) fn says_limit(text: &str) -> bool {
 pub(super) fn lost_conversation(text: &str) -> bool {
     let lower = text.to_lowercase();
     lower.contains("no conversation found") || lower.contains("conversation not found")
+}
+
+/// Whether what an engine said means the conversation outgrew its model's
+/// context window (Claude Code: "Prompt is too long"; the API's
+/// `prompt_too_long`; OpenAI's `context_length_exceeded`). Like a lost
+/// conversation it is equipe's to recover: the turn is asked again at once in
+/// a fresh conversation opened with the end of the last, and the person never
+/// reads the engine's line (inhwadoen, 2026-11-28: the PM's conversation grew
+/// to 195k tokens and "Prompt is too long" showed in the team chat).
+pub(super) fn context_overflow(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    ["prompt is too long", "prompt_too_long", "context_length_exceeded", "maximum context length", "input is too long", "exceeds the context window", "context window exceeded"]
+        .iter()
+        .any(|w| lower.contains(w))
+}
+
+/// Whether a turn's failure is a conversation equipe starts afresh rather than retries as it was.
+pub(super) fn needs_fresh_conversation(text: &str) -> bool {
+    lost_conversation(text) || context_overflow(text)
 }
 
 fn clip_chars(text: &str, most: usize) -> String {
@@ -445,12 +509,24 @@ impl Runtime {
 
     /// A turn of run `id` ended well (it didn't fail, and its engine had
     /// room): its ticket's failures in a row are over, and a test turn of
-    /// its squad's breaker passed.
+    /// its squad's breaker passed. A PM told the ticket kept failing hears
+    /// it is over, so it never tells the person of a failure that has
+    /// passed (credits that ran out and came back, a provider down a while).
     pub(super) fn ended_well(&mut self, id: SessionId) {
         let Some(s) = self.sessions.get(&id) else { return };
         let (Some(squad), Some(ticket)) = (s.squad.clone(), s.work.as_ref().map(|w| w.ticket)) else { return };
+        let name = s.name().unwrap_or_default().to_owned();
         self.turn_ends.failures.remove(&(squad.clone(), ticket));
-        self.turn_ends.told.remove(&(squad.clone(), ticket));
+        if self.turn_ends.told.remove(&(squad.clone(), ticket)) {
+            self.brief_pm(
+                &squad,
+                format!(
+                    "T-{ticket}: {name}'s engine works again — its last turn ended well. The failure you were told about is over: \
+don't tell the person this work is failing or stopped for it."
+                ),
+                None,
+            );
+        }
         if self.turn_ends.breakers.get(&squad).is_some_and(|b| b.probing == Some(id)) {
             self.close_breaker(&squad);
         }
@@ -471,11 +547,22 @@ impl Runtime {
             // Only a conversation it was asked to resume: a fresh one can't be lost again.
             && s.claude_session.is_some()
             && ending.outcome == TurnOutcome::Failed
-            && ending.error.as_ref().is_some_and(|(m, _)| lost_conversation(m))
+            && ending.error.as_ref().is_some_and(|(m, _)| needs_fresh_conversation(m))
             && let Some(prompt) = ending.prompt.clone()
         {
+            let overflow = ending.error.as_ref().is_some_and(|(m, _)| context_overflow(m));
             if let Some(s) = self.sessions.get_mut(&id) {
                 s.refresh = Some(true);
+                // Outgrown: the hand-off says so, whatever equipe last read of its size.
+                if overflow {
+                    let window = s.desk_context.map_or(OVERFLOW_WINDOW, |(_, w)| w.max(1));
+                    s.desk_context = Some((window, window));
+                }
+            }
+            if overflow
+                && let Some(squad) = self.sessions.get(&id).and_then(|s| s.squad.clone())
+            {
+                crate::daemon_log!("equipe: {squad}: session {id}'s conversation outgrew its context; asked again in a fresh one");
             }
             self.start_turn(id, prompt);
             return true;
@@ -503,6 +590,13 @@ impl Runtime {
         // A model the account refused isn't the engine's limit either: another
         // model does the turn when it goes on.
         let refused = self.model_refused_turns.remove(&id) && failed;
+        // The team's own improvements money, refused by the gateway: never a failure to retry.
+        let said_api_error = ending.last_words().filter(|w| w.contains("API Error"));
+        let improvements = ending.error.as_ref().filter(|_| failed).and_then(|(m, _)| improvements_refused(m)).or_else(|| said_api_error.as_deref().and_then(improvements_refused));
+        if let Some(how) = improvements.filter(|_| !signed_out) {
+            self.improvements_used(id, &squad, &name, ticket, how, &ending);
+            return true;
+        }
         let out = self.engine_out(&squad, engine).is_some();
         if limit_ending(ending.limit && !refused, signed_out || refused, out) {
             self.park_for_limit(id, &squad, &name, ticket, engine, &ending);
@@ -533,6 +627,11 @@ impl Runtime {
         // much already — no more turns on it, and the PM decides (`guards`).
         if self.budget_stop(id, &squad, &name, ticket) {
             return true;
+        }
+        // All work paused by the person: the run is left as it is, carried on when they say go.
+        if self.pause_holding(&squad, ticket).is_some() {
+            crate::daemon_log!("equipe: {squad}: T-{ticket}'s run waits: all work is paused until the person says go");
+            return false;
         }
         self.count_ending(&squad, if ending.silent { turn_ending::WENT_SILENT } else { turn_ending::NO_END }, Some(ticket), &name);
         if !nudged {
@@ -650,7 +749,7 @@ impl Runtime {
 
     /// Resume run `id`'s conversation once with the ways to finish its
     /// ticket — after a turn that went silent ([`SILENT_AFTER`]), saying so.
-    fn nudge(&mut self, id: SessionId, squad: &str, name: &str, ticket: TicketId, silent: bool) {
+    pub(super) fn nudge(&mut self, id: SessionId, squad: &str, name: &str, ticket: TicketId, silent: bool) {
         self.count_ending(squad, turn_ending::NUDGED, Some(ticket), name);
         let designer = self.sessions.get(&id).and_then(|s| s.member.as_ref()).is_some_and(|m| m.role == design_qa::DESIGNER);
         let qa = if designer { "\n- a design QA ticket checked: `design_qa` with your verdict;" } else { "" };
@@ -688,7 +787,7 @@ already done — look at where you are, then end the turn in one of the ways abo
         // after a move): the next try starts a fresh one at once. That is
         // equipe's own bookkeeping, not an engine failing, so it never counts
         // toward the squad's breaker nor waits out a backoff.
-        let lost = ending.error.as_ref().is_some_and(|(m, _)| lost_conversation(m));
+        let lost = ending.error.as_ref().is_some_and(|(m, _)| needs_fresh_conversation(m));
         let fast = ending.fast() && !lost;
         let cause = ending.cause();
         let key = (squad.to_owned(), ticket);
@@ -823,7 +922,24 @@ don't requeue or reassign the paused tickets."
 
     /// The person acted in `squad` — said something to a member: an open
     /// breaker tries a test turn now, rather than at its next time.
+    /// Runs asleep on the week's improvements money try once now: the person
+    /// may have added to the week. Refused again, they sleep on to its reset.
     pub(super) fn person_acted(&mut self, squad: &str) {
+        self.probe_now(squad);
+        let now = now_secs();
+        let asleep = self.parked_runs(squad, |w| matches!(w, ParkWhy::Allowance { .. }));
+        for id in &asleep {
+            if let Some(park) = self.sessions.get_mut(id).and_then(|s| s.work.as_mut()).and_then(|w| w.end.parked.as_mut()) {
+                park.due = Some(now);
+            }
+        }
+        if !asleep.is_empty() {
+            let _ = self.internal.send(Internal::TurnEndsDue);
+        }
+    }
+
+    /// `squad`'s open breaker tries a test turn now.
+    fn probe_now(&mut self, squad: &str) {
         if let Some(b) = self.turn_ends.breakers.get_mut(squad).filter(|b| b.probing.is_none()) {
             b.probe_at = now_secs();
             let _ = self.internal.send(Internal::TurnEndsDue);
@@ -835,7 +951,60 @@ don't requeue or reassign the paused tickets."
     pub(super) fn try_breakers_now(&mut self) {
         let squads: Vec<String> = self.turn_ends.breakers.keys().cloned().collect();
         for squad in squads {
-            self.person_acted(&squad);
+            self.probe_now(&squad);
+        }
+    }
+
+    /// equipe's gateway refused run `id`'s model calls for the team's own
+    /// improvements money. The week's amount used up: the run sleeps, its
+    /// ticket, branch and conversation kept, until the amount starts over —
+    /// nothing retried and nothing woken before — then goes on by itself.
+    /// One improvement at the most it may spend: handed to the PM, as a run
+    /// stopped for what it cost is; going on would only be refused again.
+    fn improvements_used(&mut self, id: SessionId, squad: &str, name: &str, ticket: TicketId, how: Improvements, ending: &Ending) {
+        // Not an engine failing: its count of failures in a row starts over.
+        self.turn_ends.failures.remove(&(squad.to_owned(), ticket));
+        self.count_ending(squad, turn_ending::LIMITED, Some(ticket), name);
+        let now = now_secs();
+        match how {
+            Improvements::WeekUsed { resets } => {
+                let due = resets.filter(|at| *at > now).unwrap_or(now + ALLOWANCE_RECHECK);
+                crate::daemon_log!("equipe: {squad}: T-{ticket} sleeps until this week's improvements amount starts over (unix {due})");
+                let prompt = match ending.prompt.as_deref().filter(|_| ending.did_nothing()) {
+                    Some(asked) => format!("{asked}\n\n[equipe: this improvement waited for the week's improvements amount to start over; it has. Go on as asked above.]"),
+                    None => format!(
+                        "[equipe] Your last turn on T-{ticket} stopped when this week's improvements amount was used up; it has started over. \
+Carry on where you left off — look at what is already done in your worktree first, and don't redo it."
+                    ),
+                };
+                // Told to the PM once per sleep, not at every refusal (the person sees the weekly bar).
+                let told = self.turn_ends.told_allowance.insert((squad.to_owned(), ticket), due).is_some_and(|before| before == due);
+                self.park(id, Park { why: ParkWhy::Allowance { cause: ending.cause() }, at: now, due: Some(due), prompt });
+                if !told {
+                    let line = format!(
+                        "T-{ticket} sleeps: this week's improvements amount (what the person set for the team's own work) is used up. Its branch, \
+worktree and conversation are kept; it goes on by itself when the week starts over. Don't requeue, reassign or restart it, and \
+start no other improvement this week; what the person asks for goes ahead as usual."
+                    );
+                    self.brief_pm(squad, line, None);
+                }
+            }
+            Improvements::RunUsed => {
+                crate::daemon_log!("equipe: {squad}: T-{ticket} reached the most one improvement may spend: to the PM");
+                if let Some(work) = self.sessions.get_mut(&id).and_then(|s| s.work.as_mut()) {
+                    work.end.parked = None;
+                    work.end.handed_back = Some(HandBack {
+                        reason: Reason::Budget,
+                        tickets: Vec::new(),
+                        suggest: None,
+                        note: "it reached the most one improvement may spend of the week's improvements amount; its branch keeps what is done. \
+Land what is worth keeping as it is, or cancel it — don't put it back to run as an improvement again"
+                            .to_owned(),
+                        blocked_on: None,
+                    });
+                }
+                self.end_work(id, WorkEnd::HandedBack);
+            }
         }
     }
 
@@ -1066,6 +1235,7 @@ kept; it goes on by itself — on the other engine if {name} moves there, or onc
                 attempt: 0,
             },
             ParkWhy::SignIn { engine } => RunPause { why: PauseWhy::SignIn, engine: Some(*engine), resumes_at: None, moves_to: None, cause: None, attempt: 0 },
+            ParkWhy::Allowance { cause } => RunPause { why: PauseWhy::Allowance, engine: None, resumes_at: park.due, moves_to: None, cause: Some(cause.clone()), attempt: 0 },
         });
         let Some(journal) = self.journal(&squad) else { return };
         // Told again only when it says something new.
@@ -1109,7 +1279,7 @@ kept; it goes on by itself — on the other engine if {name} moves there, or onc
                 let park = s.work.as_ref()?.end.parked.as_ref()?;
                 match park.why {
                     ParkWhy::Failed { .. } if s.squad.as_deref().is_some_and(|q| self.turn_ends.paused(q)) => None,
-                    ParkWhy::Failed { .. } | ParkWhy::Limit { .. } => park.due,
+                    ParkWhy::Failed { .. } | ParkWhy::Limit { .. } | ParkWhy::Allowance { .. } => park.due,
                     ParkWhy::SignIn { .. } => None,
                 }
             })
@@ -1118,6 +1288,11 @@ kept; it goes on by itself — on the other engine if {name} moves there, or onc
 
     pub(super) fn is_parked(session: &Session) -> bool {
         session.work.as_ref().is_some_and(|w| w.end.parked.is_some())
+    }
+
+    /// Whether `session`'s run sleeps until the week's improvements money starts over: it holds no slot meanwhile.
+    pub(super) fn asleep_on_allowance(session: &Session) -> bool {
+        session.work.as_ref().and_then(|w| w.end.parked.as_ref()).is_some_and(|p| matches!(p.why, ParkWhy::Allowance { .. }))
     }
 
     /// As of unix time `now`: every paused run whose time has come goes on —
@@ -1140,6 +1315,7 @@ kept; it goes on by itself — on the other engine if {name} moves there, or onc
             let at = park.at;
             match park.why {
                 ParkWhy::Failed { .. } if due && !self.turn_ends.paused(&squad) => self.go_on(id),
+                ParkWhy::Allowance { .. } if due => self.go_on(id),
                 ParkWhy::Limit { engine } => {
                     // Moving to the other engine: the move takes the ticket there;
                     // a lighter model offered: the person's answer does.
@@ -1254,7 +1430,7 @@ kept; it goes on by itself — on the other engine if {name} moves there, or onc
         self.start_turn(id, park.prompt.clone());
         // What it was asked first stays what a retry asks again.
         if let (Some(asked), Some(s)) = (asked, self.sessions.get_mut(&id))
-            && matches!(park.why, ParkWhy::Failed { .. } | ParkWhy::Limit { .. })
+            && matches!(park.why, ParkWhy::Failed { .. } | ParkWhy::Limit { .. } | ParkWhy::Allowance { .. })
             && park.prompt.starts_with(asked.as_str())
         {
             s.watch.prompt = Some(asked);
@@ -1452,6 +1628,29 @@ with what to do next in `body`, cancel it, or ask the person.",
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gateways_refusals_for_the_improvements_money_are_known() {
+        let week = r#"API Error: 402 {"type":"error","error":{"type":"billing_error","message":"This week's improvement money (the amount the person set) is used up, so this run stops here. [equipe:auto_cap resets=1765152000 cap=5.00]: https://app.equipe.im/t/x/#/goal"}}"#;
+        assert_eq!(improvements_refused(week), Some(Improvements::WeekUsed { resets: Some(1_765_152_000) }));
+        assert_eq!(improvements_refused("… [equipe:auto_cap cap=5.00]: https://x"), Some(Improvements::WeekUsed { resets: None }));
+        assert_eq!(improvements_refused("… [equipe:auto_cap]: https://x"), Some(Improvements::WeekUsed { resets: None }));
+        assert_eq!(improvements_refused("… [equipe:auto_run_cap cap=1.50]: https://x"), Some(Improvements::RunUsed));
+        // Other pauses, and other words, are not.
+        for other in ["[equipe:no_credits]: https://x", "[equipe:daily_stop resets=1]: x", "[equipe:auto_capped]", "API Error: 500 Internal server error", "auto_cap"] {
+            assert_eq!(improvements_refused(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_conversation_that_outgrew_its_context_is_started_afresh_like_a_lost_one() {
+        for said in ["Prompt is too long", "API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 201234 tokens > 200000 maximum\"}}", "context_length_exceeded"] {
+            assert!(context_overflow(said) && needs_fresh_conversation(said), "{said}");
+        }
+        assert!(needs_fresh_conversation("No conversation found with session ID: abc"));
+        assert!(!context_overflow("No conversation found with session ID: abc"));
+        assert!(!needs_fresh_conversation("You've hit your usage limit") && !needs_fresh_conversation("Connection reset by peer"));
+    }
 
     #[test]
     fn a_failed_turn_on_an_engine_out_of_its_limit_is_limited_not_a_fast_failure() {

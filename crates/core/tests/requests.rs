@@ -265,6 +265,48 @@ async fn what_the_person_asks_for_is_one_request_its_tickets_follow_and_its_news
 }
 
 #[tokio::test]
+async fn work_asked_for_with_a_project_picked_is_for_that_product_and_says_when_it_began() {
+    // SAFETY: every test in this file sets it the same, before its daemon starts.
+    unsafe { std::env::set_var("EQUIPE_REQUEST_SETTLE", "0") };
+    let repo = repo();
+    let home = scratch("home");
+    squads::create(&home, "acme", &repo).unwrap();
+    let (claude, _calls) = recording_claude();
+    let (handle, mut events) = runtime::start(config(&claude, &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 3, member(&repo, "frontend")).await;
+    let ticket = |id: u32| {
+        let handle = handle.clone();
+        async move { handle.snapshot("acme").await.tickets.into_iter().find(|t| t.id == id).unwrap() }
+    };
+
+    // The person writes with a project picked in a hosted team's web: its note names the app.
+    handle.send(Command::Submit { session: 1, text: "Make the logo bigger (LONG)\n\n[equipe: project fern-studio. The person wrote this while looking at the project \"Fern\" (app name fern-studio).]".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::UserMessage { session: 1, .. })).await;
+    let made = tool(&handle, "pm", "create_ticket", json!({ "title": "Bigger logo", "body": "-", "owner": "frontend" })).await;
+    assert!(made.text.contains("R-1"), "{made:?}");
+    let t = ticket(1).await;
+    assert_eq!(t.app.as_deref(), Some("fern-studio"));
+
+    // Its run starts (its member is free: at once): when is kept. What it files while working is for the same product.
+    until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
+    let started = ticket(1).await.started_at.expect("started");
+    assert!(started > 0);
+    let follow = tool_on(&handle, "frontend", 1, "create_ticket", json!({ "title": "Check the logo on phones", "body": "-", "owner": "qa", "kind": "task", "separate_why": "A check on real phones, nothing on this branch" })).await;
+    assert!(!follow.is_error, "{follow:?}");
+    assert_eq!(ticket(2).await.app.as_deref(), Some("fern-studio"));
+
+    // Named by its maker: that one; a name that isn't an app's is refused.
+    let named = tool(&handle, "pm", "create_ticket", json!({ "title": "Tidy the docs", "body": "-", "owner": "pm", "kind": "task", "app": "docs-site", "request": 0 })).await;
+    assert!(!named.is_error, "{named:?}");
+    assert_eq!(ticket(3).await.app.as_deref(), Some("docs-site"));
+    let odd = tool(&handle, "pm", "create_ticket", json!({ "title": "Tidy more", "body": "-", "owner": "pm", "kind": "task", "app": "Docs Site", "request": 0 })).await;
+    assert!(odd.is_error && odd.text.contains("app name"), "{odd:?}");
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_ticket_the_person_puts_on_the_board_is_a_request_told_in_the_pms_conversation() {
     // SAFETY: as above.
     unsafe { std::env::set_var("EQUIPE_REQUEST_SETTLE", "0") };
@@ -321,6 +363,10 @@ async fn a_stopped_kind_of_work_is_cancelled_and_turned_away_until_the_person_li
     assert_eq!(stops[0].cancelled, [1, 2]);
     let board = handle.snapshot("acme").await;
     assert!(board.tickets.iter().filter(|t| t.id <= 2).all(|t| t.status == TicketStatus::Cancelled), "{:?}", board.tickets);
+    // The PM's one-line turn about the stop (its prompt carries the request's words, LONG here) is let go.
+    assert!(seen.iter().any(|e| matches!(e, Event::SystemMessage { session: 1, text, .. } if text.starts_with("[Stopped by the person]"))), "{seen:#?}");
+    handle.send(Command::Interrupt { session: 1 });
+    until(&mut events, |e| matches!(e, Event::TurnEnded { session: 1, .. })).await;
 
     // New tickets of it are turned away, whoever files them, with why; others go on.
     let again = tool(&handle, "designer", "create_ticket", json!({ "title": "Tighten the component galleries grid", "body": "-", "kind": "task" })).await;
@@ -365,6 +411,150 @@ async fn a_stopped_kind_of_work_is_cancelled_and_turned_away_until_the_person_li
     until(&mut events, |e| matches!(e, Event::StopsChanged { stops, .. } if stops.iter().all(|s| s.id != 1))).await;
     let lifted = tool(&handle, "pm", "create_ticket", json!({ "title": "Component gallery fonts", "body": "-", "kind": "task" })).await;
     assert!(!lifted.is_error, "{lifted:?}");
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn stopped_from_a_screen_the_pm_says_so_and_undo_puts_the_work_back() {
+    // my-team-qjba (2026-11-26): the founder switched ideas and had no way to stop the build they no longer wanted.
+    // SAFETY: as above.
+    unsafe { std::env::set_var("EQUIPE_REQUEST_SETTLE", "0") };
+    let repo = repo();
+    let home = scratch("home");
+    squads::create(&home, "acme", &repo).unwrap();
+    let (claude, _calls) = recording_claude();
+    let (handle, mut events) = runtime::start(config(&claude, &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+
+    handle.send(Command::Submit { session: 1, text: "Build the RentWise site\n(LONG)".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::UserMessage { session: 1, .. })).await;
+    for title in ["Build the RentWise homepage", "Build the RentWise rentals page"] {
+        let made = tool(&handle, "pm", "create_ticket", json!({ "title": title, "body": "-", "owner": "frontend", "kind": "task", "request": 1 })).await;
+        assert!(!made.is_error, "{made:?}");
+    }
+    handle.send(Command::Interrupt { session: 1 });
+    until(&mut events, |e| matches!(e, Event::TurnEnded { session: 1, .. })).await;
+    drain(&mut events);
+
+    // "Stop this": cancelled, and the PM is handed a note to say so in one line (a turn of its own, not a later briefing).
+    handle.send(Command::StopWork { squad: "acme".into(), request: Some(1), ticket: None, words: String::new() });
+    let seen = until(&mut events, |e| matches!(e, Event::SystemMessage { session: 1, text, .. } | Event::MessageQueued { session: 1, text, .. } if text.starts_with("[Stopped by the person]"))).await;
+    let told = seen.iter().find_map(|e| match e {
+        Event::SystemMessage { text, .. } | Event::MessageQueued { text, .. } if text.starts_with("[Stopped by the person]") => Some(text.clone()),
+        _ => None,
+    }).unwrap();
+    assert!(told.contains("ONE short line") && told.contains("Build the RentWise site"), "{told}");
+    let board = handle.snapshot("acme").await;
+    assert!(board.tickets.iter().all(|t| t.status == TicketStatus::Cancelled), "{:?}", board.tickets);
+    let stop = board.stops[0].id;
+
+    // "Undo": lifted, and both pieces back on the board.
+    handle.send(Command::UndoStop { squad: "acme".into(), stop });
+    until(&mut events, |e| matches!(e, Event::StopsChanged { stops, .. } if stops.is_empty())).await;
+    let board = handle.snapshot("acme").await;
+    assert!(board.tickets.iter().all(|t| t.status != TicketStatus::Cancelled), "{:?}", board.tickets);
+    assert!(board.stops.is_empty());
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_pause_of_all_work_holds_the_teams_own_work_too_until_the_person_says_go() {
+    // Golden Boot (11-24, 23:27): "Please pause all work right now: stop T-29, T-30 and T-31 and don't start anything
+    // new." The stop was kept as the one term "book", and equipe's own speed tickets and reviews ran on meanwhile.
+    // SAFETY: as above.
+    unsafe { std::env::set_var("EQUIPE_REQUEST_SETTLE", "0") };
+    let repo = repo();
+    let home = scratch("home");
+    squads::create(&home, "acme", &repo).unwrap();
+    let (claude, _calls) = recording_claude();
+    let (handle, mut events) = runtime::start(config(&claude, &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+
+    handle.send(Command::Submit { session: 1, text: "Please pause all work right now and don't start anything new.\n(LONG)".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::UserMessage { session: 1, .. })).await;
+    // The PM keeps it with a term, as on Golden Boot: the person's own words make it a pause of everything.
+    let paused = tool(&handle, "pm", "stop_work", json!({ "words": "stop the book buttons", "terms": ["book"] })).await;
+    assert!(!paused.is_error && paused.text.contains("Paused all work as S-1"), "{paused:?}");
+    let stops = handle.snapshot("acme").await.stops;
+    assert!(stops.len() == 1 && stops[0].all, "{stops:?}");
+
+    // equipe's own work filed meanwhile (a "main is red" speed check, say) goes on the board but doesn't start.
+    let check = tool(&handle, "pm", "create_ticket", json!({ "title": "Main is red: Lighthouse 91", "body": "-", "owner": "frontend" })).await;
+    assert!(!check.is_error, "{check:?}");
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let seen = drain(&mut events);
+    assert!(!seen.iter().any(|e| matches!(e, Event::WorkStarted { .. })), "nothing starts while paused: {seen:#?}");
+    assert_eq!(handle.snapshot("acme").await.tickets.iter().find(|t| t.id == 1).map(|t| t.status), Some(TicketStatus::Todo));
+    // Nothing is landed while paused.
+    let accept = tool(&handle, "pm", "accept_work", json!({ "tickets": [1], "checked": "-" })).await;
+    assert!(accept.text.contains("paused all the team's work"), "{accept:?}");
+    // Asked again in other words: still one pause.
+    let again = tool(&handle, "pm", "stop_work", json!({ "words": "pause everything", "scope": "all" })).await;
+    assert!(again.text.contains("paused already (S-1)"), "{again:?}");
+
+    // What the person asks for after the pause goes on.
+    handle.send(Command::Interrupt { session: 1 });
+    until(&mut events, |e| matches!(e, Event::TurnEnded { session: 1, .. })).await;
+    handle.send(Command::Submit { session: 1, text: "The FAQ has a spelling mistake in its second answer; correct it when you can.\n(LONG)".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::UserMessage { session: 1, .. })).await;
+    let typo = tool(&handle, "pm", "create_ticket", json!({ "title": "Fix the FAQ typo", "body": "-", "owner": "frontend", "request": 2 })).await;
+    assert!(!typo.is_error && typo.text.contains("R-2"), "{typo:?}");
+    let started = until(&mut events, |e| matches!(e, Event::WorkStarted { .. })).await;
+    assert!(matches!(started.last(), Some(Event::WorkStarted { ticket: 2, .. })), "the new ask starts: {started:#?}");
+
+    // The person says go, in their words: the PM lifts it and what waited starts.
+    handle.send(Command::Interrupt { session: 1 });
+    until(&mut events, |e| matches!(e, Event::TurnEnded { session: 1, .. })).await;
+    handle.send(Command::Submit { session: 1, text: "ok, go ahead with everything\n(LONG)".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::UserMessage { session: 1, .. })).await;
+    let lifted = tool(&handle, "pm", "stop_work", json!({ "lift": 1 })).await;
+    assert!(!lifted.is_error && lifted.text.contains("goes on"), "{lifted:?}");
+    until(&mut events, |e| matches!(e, Event::StopsChanged { stops, .. } if stops.is_empty())).await;
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn work_nobody_asked_for_is_proposed_with_its_cost_and_starts_only_after_the_persons_yes() {
+    // Golden Boot (11-23, 11-24): "Design setup hadn't started yet, so I've opened its first step" — the designer's own
+    // design setup and the restyle that came of it took 38% of the AI spend; 24% went to what the customer asked for.
+    // SAFETY: as above.
+    unsafe { std::env::set_var("EQUIPE_REQUEST_SETTLE", "0") };
+    use equipe_core::protocol::autonomy::Autonomy;
+    let repo = repo();
+    let home = scratch("home");
+    squads::create(&home, "acme", &repo).unwrap();
+    let (claude, _calls) = recording_claude();
+    let (handle, mut events) = runtime::start(config(&claude, &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "designer")).await;
+    add(&handle, &mut events, 3, member(&repo, "frontend")).await;
+    handle.send(Command::SetAutonomyMode { squad: "acme".into(), mode: Autonomy::Full });
+    until(&mut events, |e| matches!(e, Event::AutonomyChanged { state, .. } if state.mode == Autonomy::Full)).await;
+
+    // The designer opens the design setup by itself: proposed with its cost, never started.
+    let setup = tool(&handle, "designer", "create_ticket", json!({ "title": "Design setup: brand brief", "body": "-", "owner": "designer", "label": "design" })).await;
+    assert!(!setup.is_error && setup.text.contains("Proposed T-1, not started: nobody asked for it") && setup.text.contains("about $"), "{setup:?}");
+    // The PM can't wave it through: set to todo, it still waits for the person.
+    let pushed = tool(&handle, "pm", "update_ticket", json!({ "id": 1, "status": "todo" })).await;
+    assert!(!pushed.is_error, "{pushed:?}");
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert!(!drain(&mut events).iter().any(|e| matches!(e, Event::WorkStarted { ticket: 1, .. })), "nothing nobody asked for starts");
+
+    // The person says yes in their words: linked to their request, it starts.
+    handle.send(Command::Submit { session: 1, text: "Yes, go ahead with the brand brief for the site please, that sounds good.\n(LONG)".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::UserMessage { session: 1, .. })).await;
+    let linked = tool(&handle, "pm", "update_ticket", json!({ "id": 1, "request": 1 })).await;
+    assert!(!linked.is_error, "{linked:?}");
+    let started = until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
+    assert!(!started.is_empty());
+
+    // What the person asks for goes on at once, and something broken is fixed without asking.
+    let asked = tool(&handle, "pm", "create_ticket", json!({ "title": "Tidy the booking form", "body": "-", "owner": "frontend", "request": 1 })).await;
+    assert!(!asked.is_error && !asked.text.contains("not started"), "{asked:?}");
+    let broken = tool(&handle, "frontend", "create_ticket", json!({ "title": "Booking form crashes on submit", "body": "-", "label": "fix", "severity": "S1", "request": 0 })).await;
+    assert!(!broken.is_error && !broken.text.contains("nobody asked for it"), "{broken:?}");
     handle.shutdown().await;
 }
 

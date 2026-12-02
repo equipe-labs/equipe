@@ -171,6 +171,19 @@ impl Runtime {
         })
     }
 
+    /// The request a new ticket serves by the tickets its words name (`T-17`):
+    /// the first named ticket that serves one — itself, or the work it is a
+    /// check or follow-up of.
+    pub(super) fn serving_by_mention(&self, squad: &str, title: &str, body: &str) -> Serving {
+        let journal = self.journals.get(squad)?;
+        let store = journal.requests();
+        crate::requests::mentioned(&format!("{title}\n{body}")).into_iter().find_map(|t| {
+            let own = store.of_ticket(t).map(|r| (r, t));
+            own.or_else(|| journal.follow_up(t).and_then(|f| store.of_ticket(f.root).map(|r| (r, f.root)).or_else(|| store.of_ticket(f.parent).map(|r| (r, f.parent)))))
+                .map(|(request, on)| (request, Some(on), Link::Made))
+        })
+    }
+
     /// The person's open requests a ticket put on the board from session
     /// `id` could answer: asked in any conversation of its member, not all
     /// done yet, and asked within [`rules::ASKED_WITHIN`] (`true`) or still
@@ -193,6 +206,26 @@ impl Runtime {
                 (!status.done && (recent || uncovered)).then(|| (row.view(status), recent))
             })
             .collect()
+    }
+
+    /// The product a ticket is for ([`Ticket::app`]) by what it came of: the
+    /// app the person's request `request` was written about, else that of
+    /// ticket `parent` (the one it was made while working, or a follow-up of).
+    pub(super) fn app_for(&self, squad: &str, request: Option<RequestId>, parent: Option<TicketId>) -> Option<String> {
+        let journal = self.journals.get(squad)?;
+        request
+            .and_then(|r| journal.requests().get(r))
+            .and_then(|r| rules::app_of(&r.words))
+            .or_else(|| parent.and_then(|p| journal.ticket(p).ok().flatten()).and_then(|t| t.app))
+    }
+
+    /// Ticket `ticket` joined request `request` (of `parent`): the product it
+    /// is for, when it had none, from them ([`Runtime::app_for`]).
+    fn fill_app(&self, squad: &str, ticket: TicketId, request: Option<RequestId>, parent: Option<TicketId>) {
+        let Some(app) = self.app_for(squad, request, parent) else { return };
+        if let Some(journal) = self.journals.get(squad) {
+            let _ = journal.set_ticket_app(ticket, &app);
+        }
     }
 
     /// Ticket `new`, just put on the board, joins the request [`Runtime::serving`]
@@ -238,6 +271,7 @@ impl Runtime {
             return Ok(());
         }
         journal.requests().link(request, ticket, None, Link::Linked, now_secs()).map_err(|e| e.to_string())?;
+        self.fill_app(squad, ticket, Some(request), None);
         if let Some(was) = was.filter(|w| *w != request) {
             self.request_moved(squad, was);
         }
@@ -260,11 +294,13 @@ impl Runtime {
             && store.link(of_parent, ticket, Some(f.parent), Link::FollowUp, now).is_ok()
         {
             request = Some(of_parent);
+            self.fill_app(squad, ticket, request, Some(f.parent));
         }
         let Some(request) = request else { return };
         let qa = journal.ticket(ticket).ok().flatten().and_then(|t| t.design_qa);
         if let Some(qa) = qa.filter(|qa| store.of_ticket(*qa).is_none()) {
             let _ = store.link(request, qa, Some(ticket), Link::Check, now);
+            self.fill_app(squad, qa, Some(request), Some(ticket));
         }
         self.request_moved(squad, request);
     }
@@ -338,7 +374,32 @@ impl Runtime {
         } else {
             Vec::new()
         };
-        rules::context(&self.requests_in(&squad, id), &elsewhere, now_secs())
+        let context = rules::context(&self.requests_in(&squad, id), &elsewhere, now_secs());
+        // What each of the person's requests cost (`scope_gate`: about, from the work's tokens): the PM answers with it only
+        // when they ask what something cost, and never volunteers it.
+        let costs = if self.pm_of(&squad) == Some(self.member_session(id)) { self.request_costs(&squad) } else { None };
+        match (context, costs) {
+            (Some(c), Some(k)) => Some(format!("{c}\n{k}")),
+            (c, k) => c.or(k),
+        }
+    }
+
+    /// What each of the person's requests listed now has cost so far, in one bracketed line for the PM.
+    fn request_costs(&self, squad: &str) -> Option<String> {
+        let journal = self.journals.get(squad)?;
+        let since = now_secs().saturating_sub(rules::LISTED_DONE);
+        let rows = journal.requests().listed(since);
+        let ids: Vec<TicketId> = rows.iter().flat_map(|r| r.tickets.iter().map(|l| l.ticket)).collect();
+        let spent = journal.ticket_spend(&ids).ok()?;
+        let lines: Vec<String> = rows
+            .iter()
+            .filter_map(|r| {
+                let tokens: u64 = r.tickets.iter().filter_map(|l| spent.get(&l.ticket)).map(|(_, t)| *t).sum();
+                (tokens > 0).then(|| format!("R-{} “{}”: about {}{}", r.id, r.title, crate::scope_gate::said(crate::scope_gate::usd(tokens)), if r.closed_at.is_some() { "" } else { " so far" }))
+            })
+            .take(12)
+            .collect();
+        (!lines.is_empty()).then(|| format!("[equipe: what the team's work on each request has cost, the team's own bookkeeping: never tell the person unless they ask what something cost, then in one short line: {}]", lines.join("; ")))
     }
 
     /// The person wrote `text` to conversation `id` while its member works:
@@ -428,14 +489,21 @@ impl Runtime {
             if !status.uncovered {
                 continue;
             }
+            // Answered with a question for the person (a link that needs their sign-in, "what do you do?"): it waits
+            // on them, not on the board. Nudged, the member only said the same again (my-team-qjba, 2026-11-26).
+            if self.asked_back(squad, &row) {
+                continue;
+            }
             if let Some(journal) = self.journals.get(squad)
                 && let Err(err) = journal.requests().surfaced(row.id, now)
             {
                 crate::daemon_log!("equipe: {squad}: request R-{} is uncovered, but that wasn't kept: {err}", row.id);
                 continue;
             }
+            // Its project said plainly, never as the screen's hidden note: that note would file this whole note in it.
+            let project = rules::app_of(&row.words).map_or_else(String::new, |app| format!(" {}", crate::turn_context::project_tag(&app)));
             lines.push(format!(
-                "- R-{} — asked of {} at {}: “{}”",
+                "- R-{} — asked of {} at {}{project}: “{}”",
                 row.id,
                 row.member.as_deref().unwrap_or("the squad"),
                 rules::clock(row.asked_at, now),
@@ -454,10 +522,19 @@ impl Runtime {
             "[Uncovered requests] No ticket serves these requests of the person's, {minutes} minutes or more after they asked:\n{}\n\n\
 Settle each first: put its work on the board (`create_ticket` with its number as `request`, or `update_ticket` with `request` \
 on a ticket that already does it) — or, when it asks for no work, `close_request` with why, which the person sees. Until then \
-it stays open, shown to the person as not on the board.",
+it stays open, shown to the person as not on the board. Settling it is bookkeeping: don't write to the person again to repeat \
+what you already told them.",
             lines.join("\n")
         );
         self.hand_to_pm(squad, pm, text).await;
+    }
+
+    /// Whether the member `row` was asked of answered it with a question for
+    /// the person, in the conversation it was asked in, after it was asked.
+    fn asked_back(&self, squad: &str, row: &Row) -> bool {
+        let (Some(session), Some(journal)) = (row.session, self.journals.get(squad)) else { return false };
+        let Ok((entries, at)) = journal.recent_at(session, 60) else { return false };
+        entries.iter().zip(at).any(|(entry, at)| matches!(entry, Entry::Reply { text } if at.is_some_and(|at| at >= row.asked_at) && rules::asks_person(text)))
     }
 
     /// `close_request`: the PM — or the member it was asked of — closes one
@@ -547,6 +624,10 @@ impl Runtime {
                 && let Some(warning) = rules::overlap_warning(&format!("{title} {text}"), &d)
             {
                 note.push_str(&warning);
+            }
+            // Server work held behind a screen's look: only attaching it waits.
+            if let Some(split) = rules::split_suggestion(ticket, &format!("{title} {text}"), why, &d) {
+                note.push_str(&split);
             }
         }
         Ok(note)

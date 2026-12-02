@@ -39,7 +39,7 @@ pub fn set(now: u64) -> QuestionSet {
 }
 
 fn ticket(id: u32, title: &str, status: TicketStatus, who: &str, project: &str) -> Ticket {
-    Ticket {
+    Ticket { extra: false, summary: None,
         id,
         title: title.into(),
         body: String::new(),
@@ -64,6 +64,8 @@ fn ticket(id: u32, title: &str, status: TicketStatus, who: &str, project: &str) 
         label: None, remaining: vec![],
         images: Vec::new(),
         updated_at: None,
+        started_at: None,
+        app: None,
         priority: Default::default(),
         rank: 0,
     }

@@ -84,7 +84,7 @@ mod tests {
     use equipe_protocol::TicketKind;
 
     fn ticket(id: TicketId, title: &str) -> Ticket {
-        Ticket {
+        Ticket { extra: false, summary: None,
             id,
             title: title.into(),
             body: String::new(),
@@ -110,6 +110,8 @@ mod tests {
             priority: Default::default(),
             rank: 0,
             updated_at: None,
+            started_at: None,
+            app: None,
             images: Default::default(),
         }
     }

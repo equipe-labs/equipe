@@ -78,6 +78,11 @@ pub struct GoLive {
 }
 
 impl GoLive {
+    /// A cloud team's ([`CLOUD_COMMAND`]): soon after a landing.
+    pub fn cloud() -> Self {
+        GoLive { command: CLOUD_COMMAND.to_owned(), from: None, timeout: DEFAULT_TIMEOUT, quiet: CLOUD_QUIET }
+    }
+
     /// A command the PM confirmed (`set_deploy`), with the defaults.
     pub fn confirmed(command: &str) -> Self {
         GoLive { command: command.trim().to_owned(), from: None, timeout: DEFAULT_TIMEOUT, quiet: DEFAULT_QUIET }
@@ -144,14 +149,49 @@ pub enum Found {
 /// How `repo` goes live: its file on main, else the command the PM
 /// `confirmed`, else a suggestion from the project's own files. Off the loop.
 pub fn find(repo: &Path, confirmed: Option<&str>) -> Found {
+    find_on(repo, confirmed, cloud())
+}
+
+/// [`find`], saying whether this machine is a cloud team's (`cloud`): there a
+/// project with no command of its own goes live by [`CLOUD_COMMAND`].
+pub fn find_on(repo: &Path, confirmed: Option<&str>, cloud: bool) -> Found {
     match declared_on_main(repo) {
         Ok(Some(go)) => Found::Command(go),
         Err(err) => Found::Invalid(err),
         Ok(None) => match confirmed.map(str::trim).filter(|c| !c.is_empty()) {
             Some(command) => Found::Command(GoLive::confirmed(command)),
+            None if cloud => Found::Command(GoLive::cloud()),
             None => Found::Undeclared { suggestion: worktree::main_branch(repo).ok().and_then(|main| suggest(repo, &format!("refs/heads/{main}"))) },
         },
     }
+}
+
+// ── a cloud team ──
+
+/// How a cloud team's products go live after a landing: the platform's own
+/// tool, in the main checkout. It builds each app whose folder changed since
+/// its live version, deploys it from main and checks it answers live
+/// (equipe-cloud `mcp/deploy-main.mjs`), and fails when one didn't. Before,
+/// nothing deployed main after a landing: the PM made tickets only to deploy
+/// (three at o1path, 2026-11-26, Opus turns with no code change) and the
+/// person was told "not live yet" after it was.
+pub const CLOUD_COMMAND: &str = "equipe-platform deploy_main";
+/// A cloud team's landings go live this soon after the last of them.
+pub const CLOUD_QUIET: u64 = 60;
+/// Set to `0` to keep a cloud team from deploying by itself (the PM deploys).
+pub const CLOUD_ENV: &str = "EQUIPE_CLOUD_DEPLOY";
+
+/// Whether this machine is a cloud team's that deploys main by itself: the
+/// platform's settings hold a key, its tool is on the PATH, and it isn't turned off.
+pub fn cloud() -> bool {
+    if std::env::var(CLOUD_ENV).is_ok_and(|v| v.trim() == "0") {
+        return false;
+    }
+    crate::sprint::platform::Platform::discover().is_some() && on_path("equipe-platform")
+}
+
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
 }
 
 // ── discovery ──
@@ -244,7 +284,10 @@ pub fn checkout(repo: &Path, go: &GoLive) -> Result<(PathBuf, String), Blocked> 
         return Err(Blocked::From { from: from.clone(), main });
     }
     let dir = worktree::checked_out_at(repo, &main).ok_or_else(|| Blocked::NotCheckedOut { main: main.clone() })?;
-    let status = worktree::git(&dir, &["status", "--porcelain", "--untracked-files=all"]).map_err(|err| Blocked::NoMain(err.to_string()))?;
+    // The platform's tool deploys exact commits (untracked files never reach it), and a cloud team's main checkout
+    // holds files equipe keeps there uncommitted for a while (its team notes): only changed tracked files block it.
+    let untracked = if go.command == CLOUD_COMMAND { "--untracked-files=no" } else { "--untracked-files=all" };
+    let status = worktree::git(&dir, &["status", "--porcelain", untracked]).map_err(|err| Blocked::NoMain(err.to_string()))?;
     let files: Vec<String> =
         status.lines().filter_map(|l| l.trim_start().split_once(' ').map(|(_, path)| path.trim().to_owned())).filter(|p| !p.is_empty()).collect();
     if !files.is_empty() {
@@ -256,7 +299,9 @@ pub fn checkout(repo: &Path, go: &GoLive) -> Result<(PathBuf, String), Blocked> 
     }
     let head = worktree::git(&dir, &["rev-parse", "HEAD"]).map_err(|err| Blocked::NoMain(err.to_string()))?;
     let origin = worktree::git(repo, &["rev-parse", "-q", "--verify", &format!("refs/remotes/origin/{main}^{{commit}}")]).ok();
-    if origin.as_deref() != Some(head.as_str()) {
+    // A repository kept on this machine only (a cloud team's) has no origin to be at: its main is all there is.
+    let no_remote = origin.is_none() && worktree::git(repo, &["remote"]).is_ok_and(|r| r.trim().is_empty());
+    if !no_remote && origin.as_deref() != Some(head.as_str()) {
         return Err(Blocked::NotAtOrigin { dir, main, head, origin });
     }
     Ok((dir, head))
@@ -359,6 +404,49 @@ pub enum Outcome {
     Invalid(String),
     /// The project declares no command any more, and none is confirmed.
     Gone,
+    /// The platform's `deploy_main` ran on `sha` but put nothing live: each
+    /// app it skipped, and why (`never live`: a first version, which goes out
+    /// with its own first deploy), or a refused deploy (`not_published`).
+    NotLive { command: String, sha: String, skipped: Vec<(String, String)>, refused: Vec<(String, String)> },
+}
+
+/// What the platform's `deploy_main` answered (`equipe-cloud mcp/deploy-main.mjs`):
+/// the apps it put live and checked, those it skipped or that failed, each
+/// with why. `None`: no such answer in what it printed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CloudAnswer {
+    pub live: Vec<String>,
+    pub skipped: Vec<(String, String)>,
+    pub failed: Vec<(String, String)>,
+}
+
+/// The reason equipe gives an app `deploy_main` skipped because it was never
+/// live: a first version goes out with its own first deploy.
+pub const NEVER_LIVE: &str = "never live";
+
+/// [`CloudAnswer`] from what `deploy_main` printed: the last JSON object in
+/// it with a `deployed` list. A skip for want of a live version on record is
+/// said as [`NEVER_LIVE`].
+pub fn cloud_answer(printed: &str) -> Option<CloudAnswer> {
+    let value = printed
+        .match_indices('{')
+        .filter_map(|(at, _)| serde_json::Deserializer::from_str(&printed[at..]).into_iter::<serde_json::Value>().next()?.ok())
+        .rfind(|v| v.get("deployed").is_some_and(serde_json::Value::is_array))?;
+    let list = |key: &str| value.get(key).and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+    let named = |e: &serde_json::Value| e.get("app").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+    let why = |e: &serde_json::Value| e.get("why").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+    let live = list("deployed").iter().filter(|e| e.get("verified").and_then(serde_json::Value::as_bool) != Some(false)).map(named).collect();
+    let skipped = list("skipped")
+        .iter()
+        .map(|e| {
+            let why = why(e);
+            let never = why.contains("no recorded commit") || why.contains("no such live app") || why.contains("never");
+            (named(e), if never { NEVER_LIVE.to_owned() } else { why })
+        })
+        .collect();
+    let mut failed: Vec<(String, String)> = list("failed").iter().map(|e| (named(e), why(e))).collect();
+    failed.extend(list("deployed").iter().filter(|e| e.get("verified").and_then(serde_json::Value::as_bool) == Some(false)).map(|e| (named(e), why(e))));
+    Some(CloudAnswer { live, skipped, failed })
 }
 
 /// One go at deploying `project`: its command found ([`find`]), run on a
@@ -386,6 +474,14 @@ pub fn go(project: &Path, confirmed: Option<&str>, from: Option<&str>, log: &Pat
         let ran = run(&dir, &command, go.timeout, log);
         if !ran.ok {
             return Outcome::Failed { command, sha, ran, timeout: go.timeout };
+        }
+        // The platform's deploy said what it put live: nothing live is never "live" (Team Aman's T-60, 2026-11-28).
+        if command.trim() == CLOUD_COMMAND
+            && let Some(answer) = std::fs::read_to_string(log).ok().as_deref().and_then(cloud_answer)
+            && answer.live.is_empty()
+            && (!answer.skipped.is_empty() || !answer.failed.is_empty())
+        {
+            return Outcome::NotLive { command, sha, skipped: answer.skipped, refused: answer.failed };
         }
         let known = |c: &str| worktree::git(&repo, &["merge-base", "--is-ancestor", c, &sha]).is_ok();
         let from = from
@@ -536,6 +632,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn deploy_mains_answer_says_what_went_live_and_a_never_live_app_is_never_reported_live() {
+        // Team Aman's asap T-60, 2026-11-28: deploy_main skipped the never-live app, and equipe told the PM it was live.
+        let printed = "deploying...\n{\n  \"deployed\": [],\n  \"unchanged\": [],\n  \"skipped\": [{ \"app\": \"when2meet-evolved-spec\", \"why\": \"its live version has no recorded commit (deploy it once with deploy_site from main)\" }],\n  \"failed\": []\n}\n";
+        let answer = cloud_answer(printed).expect("an answer");
+        assert!(answer.live.is_empty());
+        assert_eq!(answer.skipped, vec![("when2meet-evolved-spec".to_owned(), NEVER_LIVE.to_owned())]);
+        // Live and checked: live. Deployed but not answering as that commit: not live.
+        let went = r#"{"deployed":[{"app":"shop","url":"https://shop.equipe.page","commit":"abc","verified":true}],"skipped":[],"failed":[]}"#;
+        assert_eq!(cloud_answer(went).unwrap().live, vec!["shop".to_owned()]);
+        let unverified = r#"{"deployed":[{"app":"shop","verified":false,"why":"the live address answered 500"}],"skipped":[],"failed":[],"live":"not_published"}"#;
+        let a = cloud_answer(unverified).unwrap();
+        assert!(a.live.is_empty() && a.failed == vec![("shop".to_owned(), "the live address answered 500".to_owned())]);
+        let refused = r#"{"deployed":[],"skipped":[],"failed":[{"app":"shop","why":"speed_budget"}],"live":"not_published"}"#;
+        assert_eq!(cloud_answer(refused).unwrap().failed.len(), 1);
+        assert_eq!(cloud_answer("Done in 3s."), None, "no answer: the command's own success stands");
+    }
+
+    #[test]
     fn a_deploy_file_names_its_command_and_may_tune_it() {
         let go = parse(br#"{ "command": " npm run deploy:prod ", "from": "main" }"#).unwrap();
         assert_eq!((go.command.as_str(), go.from.as_deref(), go.timeout, go.quiet), ("npm run deploy:prod", Some("main"), DEFAULT_TIMEOUT, DEFAULT_QUIET));
@@ -649,17 +763,39 @@ mod tests {
     #[test]
     fn a_project_declares_its_command_or_gets_one_suggested() {
         let declared = repo("declared", &[(FILE, r#"{ "command": "make ship" }"#)]);
-        assert_eq!(find(&declared, Some("ignored")), Found::Command(GoLive { command: "make ship".into(), ..GoLive::confirmed("x") }), "the file wins over the PM's");
+        assert_eq!(find_on(&declared, Some("ignored"), false), Found::Command(GoLive { command: "make ship".into(), ..GoLive::confirmed("x") }), "the file wins over the PM's");
         let pnpm = repo("pnpm", &[("package.json", r#"{"scripts":{"deploy:prod":"sh x.sh"}}"#), ("pnpm-lock.yaml", "x")]);
-        assert_eq!(find(&pnpm, None), Found::Undeclared { suggestion: Some("pnpm run deploy:prod".into()) });
-        assert_eq!(find(&pnpm, Some("pnpm run deploy:prod")), Found::Command(GoLive::confirmed("pnpm run deploy:prod")));
+        assert_eq!(find_on(&pnpm, None, false), Found::Undeclared { suggestion: Some("pnpm run deploy:prod".into()) });
+        assert_eq!(find_on(&pnpm, Some("pnpm run deploy:prod"), false), Found::Command(GoLive::confirmed("pnpm run deploy:prod")));
         let make = repo("make", &[("Makefile", "deploy:\n\t./ship\n")]);
-        assert_eq!(find(&make, None), Found::Undeclared { suggestion: Some("make deploy".into()) });
+        assert_eq!(find_on(&make, None, false), Found::Undeclared { suggestion: Some("make deploy".into()) });
         let plain = repo("plain", &[]);
-        assert_eq!(find(&plain, None), Found::Undeclared { suggestion: None });
+        assert_eq!(find_on(&plain, None, false), Found::Undeclared { suggestion: None });
         let broken = repo("broken", &[(FILE, "{")]);
-        assert!(matches!(find(&broken, Some("x")), Found::Invalid(_)), "a broken file runs nothing, not the PM's either");
+        assert!(matches!(find_on(&broken, Some("x"), false), Found::Invalid(_)), "a broken file runs nothing, not the PM's either");
         for dir in [declared, pnpm, make, plain, broken] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_cloud_teams_project_with_no_command_of_its_own_goes_live_by_the_platforms_tool() {
+        let plain = repo("cloud-plain", &[]);
+        assert_eq!(find_on(&plain, None, true), Found::Command(GoLive::cloud()));
+        assert_eq!(GoLive::cloud().command, CLOUD_COMMAND);
+        assert_eq!(find_on(&plain, Some("make ship"), true), Found::Command(GoLive::confirmed("make ship")), "the PM's command wins");
+        let declared = repo("cloud-declared", &[(FILE, r#"{ "command": "make ship" }"#)]);
+        assert!(matches!(find_on(&declared, None, true), Found::Command(go) if go.command == "make ship"), "and the project's file");
+        // Kept on this machine only (no remote): main is all there is, so a clean main deploys.
+        git_in(&plain, &["remote", "remove", "origin"]);
+        std::fs::write(plain.join("a.txt"), "a").unwrap();
+        git_in(&plain, &["add", "-A"]);
+        git_in(&plain, &["commit", "-q", "-m", "local"]);
+        assert!(checkout(&plain, &GoLive::cloud()).is_ok());
+        std::fs::write(plain.join("CLAUDE.md"), "notes").unwrap();
+        assert!(checkout(&plain, &GoLive::cloud()).is_ok(), "an untracked file never reaches the platform's deploy");
+        assert!(matches!(checkout(&plain, &GoLive::confirmed("true")), Err(Blocked::Dirty { .. })), "a project's own command still wants it clean");
+        for dir in [plain, declared] {
             let _ = std::fs::remove_dir_all(dir);
         }
     }

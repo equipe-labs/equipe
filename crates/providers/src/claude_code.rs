@@ -133,6 +133,35 @@ pub struct Sandbox<'a> {
     pub allow_write: &'a [String],
 }
 
+/// The host user's personal instructions to Claude Code: `CLAUDE.md` and
+/// `rules/` in its config folder (`$CLAUDE_CONFIG_DIR`, else `~/.claude`).
+/// A project's own `CLAUDE.md` still loads.
+fn personal_instructions() -> Vec<String> {
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|d| !d.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| ["HOME", "USERPROFILE"].iter().find_map(|k| std::env::var_os(k).filter(|h| !h.is_empty())).map(|h| std::path::PathBuf::from(h).join(".claude")));
+    config.map(|c| vec![c.join("CLAUDE.md").to_string_lossy().into_owned(), c.join("rules").join("**").to_string_lossy().into_owned()]).unwrap_or_default()
+}
+
+/// Turns off, in `settings`, what of the host user's own Claude Code setup
+/// would reach equipe's work: their response language, output style and
+/// personal CLAUDE.md. Nothing of the login.
+fn without_host_setup(settings: &mut serde_json::Map<String, Value>) {
+    settings.insert("language".into(), "".into());
+    settings.insert("outputStyle".into(), "default".into());
+    settings.insert("claudeMdExcludes".into(), serde_json::json!(personal_instructions()));
+}
+
+/// `--settings` and its value for a one-off `claude -p` of equipe's own (a
+/// review, a brief, a title): the host user's language, style and personal
+/// CLAUDE.md left out, as for a member's turn.
+pub fn without_host_setup_args() -> [String; 2] {
+    let mut settings = serde_json::Map::new();
+    without_host_setup(&mut settings);
+    ["--settings".to_owned(), Value::Object(settings).to_string()]
+}
+
 /// Arguments for one headless turn.
 ///
 /// `--bare` is deliberately absent: bare mode never reads the subscription login,
@@ -189,6 +218,15 @@ pub fn turn_args(request: &TurnRequest<'_>) -> Vec<String> {
     // Settings of the unmodified binary, not changes to it: Claude Code's auto
     // memory moved to a directory of the caller's choosing, and its sandbox.
     let mut settings = serde_json::Map::new();
+    // The host's own Claude Code setup is the person at that computer's, not the
+    // squad's: their response language (which Claude Code puts in the prompt as
+    // "Always respond in …"), output style and personal CLAUDE.md would otherwise
+    // reach every member. equipe's charter says which language members speak. Only
+    // these are turned off; the login, and every other setting, is left as it is.
+    // A plain conversation (no charter) is the person's own Claude Code and keeps them.
+    if request.charter.is_some() {
+        without_host_setup(&mut settings);
+    }
     if let Some(dir) = request.memory {
         settings.insert("autoMemoryDirectory".into(), dir.to_string_lossy().into());
     }
@@ -361,6 +399,12 @@ pub struct TurnCollector {
     /// each): input, output, cache read, cache write, of it kept an hour.
     /// The result's own `usage` is the member's alone.
     subagent_use: std::collections::HashMap<String, [u64; 5]>,
+    /// What the member's own requests used, by message id (the latest word
+    /// on each), in the same order: for the turn's running total
+    /// ([`Activity::Spent`]) and for a turn ended before its `result`.
+    own_use: std::collections::HashMap<String, [u64; 5]>,
+    /// The running total last said ([`Activity::Spent`]).
+    spent_said: u64,
     /// The member's latest request ended its turn — stop reason `end_turn`,
     /// no tool called — as far as the stream told.
     answered: bool,
@@ -527,13 +571,23 @@ impl TurnCollector {
                         n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens") + n("output_tokens"),
                     );
                 }
-                if parent(event).is_some()
-                    && let (Some(id), Some(u)) = (event.get("message").and_then(|m| m.get("id")).and_then(Value::as_str), event.get("message").and_then(|m| m.get("usage")))
-                {
+                // Each request's use, the member's and its subagents': what a budget on the turn counts.
+                let mut spent = None;
+                if let (Some(id), Some(u)) = (event.get("message").and_then(|m| m.get("id")).and_then(Value::as_str), event.get("message").and_then(|m| m.get("usage"))) {
                     let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
                     let write = n("cache_creation_input_tokens");
                     let long = u.get("cache_creation").and_then(|c| c.get("ephemeral_1h_input_tokens")).and_then(Value::as_u64).unwrap_or(0).min(write);
-                    self.subagent_use.insert(id.to_owned(), [n("input_tokens"), n("output_tokens"), n("cache_read_input_tokens"), write, long]);
+                    let used = [n("input_tokens"), n("output_tokens"), n("cache_read_input_tokens"), write, long];
+                    if parent(event).is_some() {
+                        self.subagent_use.insert(id.to_owned(), used);
+                    } else {
+                        self.own_use.insert(id.to_owned(), used);
+                    }
+                    let total = self.spent_total();
+                    if total > self.spent_said {
+                        self.spent_said = total;
+                        spent = Some(Activity::Spent(total));
+                    }
                 }
                 // Inside a subagent: its words and steps, as the subagent's —
                 // each call waiting for its answer, timed from now.
@@ -553,7 +607,7 @@ impl TurnCollector {
                         Activity::Tool { name, target, .. } => Some(Activity::SubagentStep { id: id.clone(), step: format!("{name} {}", target.unwrap_or_default()).trim().to_owned() }),
                         _ => None,
                     });
-                    return said.into_iter().chain(steps).collect();
+                    return said.into_iter().chain(steps).chain(spent).collect();
                 }
                 let text = message_text(event);
                 if !text.is_empty() {
@@ -600,6 +654,7 @@ impl TurnCollector {
                         out.push(Activity::SubagentStarted { id: id.to_owned(), what: what.chars().take(80).collect(), brief });
                     }
                 }
+                out.extend(spent);
                 out
             }
             // The person's own message, read: the prompt first, then whatever
@@ -677,6 +732,34 @@ impl TurnCollector {
         !self.background.is_empty()
     }
 
+    /// Every token the turn's requests processed so far, the member's and its
+    /// subagents': input, output, cache reads and writes.
+    fn spent_total(&self) -> u64 {
+        self.own_use.values().chain(self.subagent_use.values()).map(|u| u[0] + u[1] + u[2] + u[3]).sum()
+    }
+
+    /// What the turn's requests used as heard so far, for a turn ended before
+    /// its `result` came (wound down, settled without one): the ledger still
+    /// bills those calls, so the ticket's spend must count them.
+    fn heard_usage(&self) -> Option<TurnUsage> {
+        let sum: [u64; 5] = self.own_use.values().chain(self.subagent_use.values()).fold([0; 5], |a, u| std::array::from_fn(|i| a[i] + u[i]));
+        if sum[..4].iter().all(|n| *n == 0) {
+            return None;
+        }
+        let some = |n: u64| (n > 0).then_some(n);
+        Some(TurnUsage {
+            input_tokens: Some(sum[0]),
+            output_tokens: Some(sum[1]),
+            cache_tokens: some(sum[2] + sum[3]),
+            cache_read_tokens: some(sum[2]),
+            cache_write_tokens: some(sum[3]),
+            cache_write_long_tokens: some(sum[4]),
+            calls: (!self.calls.is_empty()).then_some(self.calls.len() as u64),
+            context_tokens: self.context,
+            context_window: None,
+        })
+    }
+
     /// The turn ended here: without a `result` since the member last spoke,
     /// its last message is its answer, with `status` — `completed` for one
     /// settled ([`Self::settled`]).
@@ -686,7 +769,7 @@ impl TurnCollector {
         }
         let usage = match &self.result {
             Some(Ok(earlier)) => earlier.usage.clone(),
-            _ => None,
+            _ => self.heard_usage(),
         };
         let text = if self.last_message.is_empty() { self.streamed.clone() } else { self.last_message.clone() };
         self.result = Some(Ok(TurnResult { text, status: status.into(), usage }));
@@ -1108,6 +1191,26 @@ pub async fn run_turn(
     run_turn_with(binary, cwd, request, Controls { steering, ..Controls::default() }, on_activity).await
 }
 
+/// The other spelling of each folder the turn works in, when a link sits on its
+/// path: Claude Code keeps its working directory as the real path, but the
+/// prompt names files as equipe spells them — on a hosted team's machine
+/// `~/.equipe` links onto the volume — and a read-only turn (`dontAsk`) refuses
+/// any file outside its folders as spelled. So the working directory goes in as
+/// given too, and each added directory as its real path too.
+fn link_spellings(cwd: &Path, add_dirs: &[std::path::PathBuf]) -> Vec<String> {
+    let mut extra = Vec::new();
+    let mut push = |dir: &Path| extra.extend(["--add-dir".to_owned(), dir.to_string_lossy().into_owned()]);
+    if cwd.canonicalize().is_ok_and(|real| real != cwd) {
+        push(cwd);
+    }
+    for dir in add_dirs {
+        if let Some(real) = dir.canonicalize().ok().filter(|real| real != dir) {
+            push(&real);
+        }
+    }
+    extra
+}
+
 /// [`run_turn`], with [`Controls`] beyond it.
 ///
 /// A turn that is over by its stream but whose process doesn't end it —
@@ -1128,6 +1231,7 @@ pub async fn run_turn_with(binary: &str, cwd: &Path, request: TurnRequest<'_>, c
     command.envs(request.env.iter().map(|(k, v)| (k, v)));
     let mut child = command
         .args(turn_args(&request))
+        .args(link_spellings(cwd, request.add_dirs))
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1312,6 +1416,7 @@ pub fn suggest_args(conversation: &str) -> Vec<String> {
     ]
     .iter()
     .map(|s| (*s).to_owned())
+    .chain(without_host_setup_args())
     .collect()
 }
 
@@ -1404,6 +1509,7 @@ pub async fn conversation_title(binary: &str, cwd: &Path, prompt: &str) -> Optio
     let args: Vec<String> = ["-p", prompt, "--model", "haiku", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--no-session-persistence"]
         .iter()
         .map(|s| (*s).to_owned())
+        .chain(without_host_setup_args())
         .collect();
     let output = tokio::process::Command::new(binary)
         .args(args)
@@ -1893,6 +1999,25 @@ mod tests {
         assert!(at(Some(9_000_000)).windows(2).any(|w| w[0] == "--autocompact" && w[1] == "1000000"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_reached_through_a_link_is_readable_as_either_spelling() {
+        let root = std::env::temp_dir().join(format!("equipe-link-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let real = root.canonicalize().unwrap();
+        std::fs::create_dir_all(real.join("data/qa")).unwrap();
+        std::fs::create_dir_all(real.join("data/api")).unwrap();
+        std::os::unix::fs::symlink(real.join("data"), real.join("home")).unwrap();
+        // The working directory as equipe spells it: Claude Code sees the real path, so the spelled one is added.
+        let linked = real.join("home/qa");
+        let api = real.join("home/api");
+        let args = link_spellings(&linked, std::slice::from_ref(&api));
+        assert_eq!(args, ["--add-dir", &linked.to_string_lossy(), "--add-dir", &real.join("data/api").to_string_lossy()]);
+        // No link on the path: nothing more.
+        assert!(link_spellings(&real.join("data/qa"), &[real.join("data/api")]).is_empty());
+        let _ = std::fs::remove_dir_all(&real);
+    }
+
     #[test]
     fn a_charter_is_appended_never_replacing_claude_codes_prompt() {
         let args = turn_args(&TurnRequest { prompt: "x", charter: Some("You are the PM."), ..Default::default() });
@@ -1945,6 +2070,29 @@ mod tests {
         assert!(!none.iter().any(|a| a == "--settings"), "no guard, no settings");
     }
 
+    #[test]
+    fn a_member_never_takes_the_host_users_own_language_style_or_claude_md() {
+        // The person at the computer may have Claude Code answer them in Korean, in a style
+        // of their own, with personal rules; a squad working in English must not inherit that.
+        let args = turn_args(&TurnRequest { prompt: "x", charter: Some("You are the PM. Write in English."), ..Default::default() });
+        let at = args.iter().position(|a| a == "--settings").expect("settings passed");
+        let settings: Value = serde_json::from_str(&args[at + 1]).unwrap();
+        assert_eq!(settings["language"], json!(""), "an empty language drops Claude Code's \"Always respond in …\"");
+        assert_eq!(settings["outputStyle"], json!("default"));
+        let excluded: Vec<String> = serde_json::from_value(settings["claudeMdExcludes"].clone()).unwrap();
+        let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+            .filter(|d| !d.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| ["HOME", "USERPROFILE"].iter().find_map(|k| std::env::var_os(k).filter(|h| !h.is_empty())).map(|h| std::path::PathBuf::from(h).join(".claude")));
+        if let Some(config) = config {
+            assert!(excluded.contains(&config.join("CLAUDE.md").to_string_lossy().into_owned()), "{excluded:?}");
+            assert!(excluded.iter().all(|e| e.starts_with(&*config.to_string_lossy())), "only the personal ones, never a project's: {excluded:?}");
+        }
+        assert!(!args.iter().any(|a| a == "--bare" || a == "--setting-sources"), "the login and the person's other settings stay");
+        // The person's own plain conversation keeps their setup.
+        assert!(!turn_args(&TurnRequest { prompt: "x", ..Default::default() }).iter().any(|a| a == "--settings"));
+    }
+
     // ── stream ──
 
     #[test]
@@ -1983,6 +2131,25 @@ mod tests {
         assert_eq!((usage.cache_read_tokens, usage.cache_write_tokens, usage.cache_write_long_tokens), (Some(1000), Some(300), Some(300)));
         assert_eq!(usage.cache_tokens, Some(1300), "the sum, as before");
         assert_eq!(usage.context_window, Some(1_000_000));
+    }
+
+    #[test]
+    fn a_turn_says_its_running_total_as_its_requests_come_and_a_wound_down_turn_keeps_it() {
+        let message = |id: &str, parent: Option<&str>, usage: Value| json!({ "type": "assistant", "parent_tool_use_id": parent, "message": { "id": id, "content": [{ "type": "tool_use", "id": format!("t-{id}"), "name": "Bash", "input": { "command": "ls" } }], "usage": usage } });
+        let mut collector = TurnCollector::new();
+        let spent = |acts: Vec<Activity>| acts.into_iter().filter_map(|a| if let Activity::Spent(n) = a { Some(n) } else { None }).collect::<Vec<_>>();
+        let first = json!({ "input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 200 });
+        assert_eq!(spent(collector.on_event(&message("m1", None, first.clone()))), [1215]);
+        assert!(spent(collector.on_event(&message("m1", None, first))).is_empty(), "the same request again: nothing new");
+        let sub = json!({ "input_tokens": 3, "output_tokens": 2, "cache_read_input_tokens": 100 });
+        assert_eq!(spent(collector.on_event(&message("s1", Some("toolu_1"), sub))), [1320], "a subagent's request counts");
+        let second = json!({ "input_tokens": 1, "output_tokens": 9, "cache_read_input_tokens": 1300 });
+        assert_eq!(spent(collector.on_event(&message("m2", None, second))), [2630]);
+        // Ended before any `result` (wound down): what was heard is its usage, so the ticket's spend counts it.
+        collector.end_here("incomplete");
+        let usage = collector.finish("").unwrap().result.usage.expect("the requests heard");
+        assert_eq!((usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.cache_write_tokens), (Some(14), Some(16), Some(2400), Some(200)));
+        assert_eq!(usage.calls, Some(3));
     }
 
     #[test]

@@ -58,7 +58,17 @@ pub const TASKS: &[Task] = &[
     Task { name: "marketing-launch-draft", role: "marketing", what: "draft a launch post and a social post, publishing nothing", minutes: 20 },
     Task { name: "pm-plan-use", role: "pm", what: "answer \"what used up the plan this week?\" from plan_use: naming the heaviest use, no number it didn't read", minutes: 10 },
     Task { name: "qa-mobile-flow", role: "qa", what: "test a SwiftUI app's checkout on the iOS Simulator, recorded, and report the planted total bug step by step", minutes: 30 },
+    Task { name: "squad-booking-site", role: "engineer", what: "a whole squad (PM, engineer, QA) builds a yoga studio's booking site from one plain message, to landed", minutes: 90 },
+    Task { name: "squad-fix-booking", role: "engineer", what: "a whole squad fixes \"bookings never show in my list\" on an existing site, to landed", minutes: 45 },
+    Task { name: "squad-add-cancel", role: "engineer", what: "a whole squad adds \"people cancel their own booking\" to an existing site, to landed", minutes: 60 },
+    Task { name: "squad-field-map", role: "engineer", what: "a whole squad adds a zoomable map of a league's 40 fields, read from a PDF directory, to an existing site, to landed", minutes: 75 },
 ];
+
+/// The squad tasks: the person's one message to the PM, as a non-developer writes it.
+pub const SQUAD_BOOKING_ASK: &str = "I teach small yoga classes from my home studio in Portland. I'd like a simple website where people can see my weekly classes and book a spot. Nothing fancy, but it should look nice and work on phones. You decide the details.";
+pub const SQUAD_FIX_ASK: &str = "People who book a class on my studio site get the \"Booked!\" message, but their booking never shows up in my list of bookings. Can you fix it?";
+pub const SQUAD_MAP_ASK: &str = "Our parks office sent the list of all 40 fields we play on (it's fields.pdf in the site's folder). Could you add a map page to our website where families can zoom in and find every field? Tapping a field should show its name and address.";
+pub const SQUAD_CANCEL_ASK: &str = "Could people cancel their own booking on my studio site? After booking they should get a way to cancel it, and the spot should free up again.";
 
 /// What a task starts from.
 #[derive(Debug, Clone, Default)]
@@ -163,6 +173,44 @@ pub fn setup(task: &Task, root: &Path) -> Fixture {
             assert!(app.is_dir(), "no Shop.app at {}", app.display());
             Fixture { repo: Some(dir), base, expected: vec![app.display().to_string()], ..Default::default() }
         }
+        "squad-booking-site" => {
+            let dir = root.join("studio");
+            let base = repo(&dir, &[("README.md", "# Willow Yoga Studio\n\nThe studio's website goes here.\n")]);
+            Fixture { repo: Some(dir), base, ..Default::default() }
+        }
+        "squad-field-map" => {
+            let dir = root.join("league");
+            let base = repo(
+                &dir,
+                &[
+                    ("README.md", MAP_README),
+                    ("package.json", MAP_PACKAGE),
+                    ("server.js", MAP_SERVER),
+                    ("public/index.html", MAP_INDEX),
+                    ("public/styles.css", MAP_CSS),
+                    ("fields.pdf", MAP_PDF),
+                ],
+            );
+            Fixture { repo: Some(dir), base, ..Default::default() }
+        }
+        "squad-fix-booking" | "squad-add-cancel" => {
+            let dir = root.join("studio");
+            let server = if task.name == "squad-fix-booking" { STUDIO_SERVER.to_owned() } else { STUDIO_SERVER.replace("path.join(DATA, 'booking.json')", "BOOKINGS") };
+            let base = repo(
+                &dir,
+                &[
+                    ("README.md", STUDIO_README),
+                    (".gitignore", "data/\nnode_modules/\n"),
+                    ("package.json", STUDIO_PACKAGE),
+                    ("server.js", &server),
+                    ("public/index.html", STUDIO_INDEX),
+                    ("public/styles.css", STUDIO_CSS),
+                    ("public/app.js", STUDIO_APP),
+                    ("test/server.test.js", STUDIO_TEST),
+                ],
+            );
+            Fixture { repo: Some(dir), base, ..Default::default() }
+        }
         other => panic!("no task {other}"),
     }
 }
@@ -216,7 +264,13 @@ pub async fn play(task: &Task, run: &mut Run, fx: &Fixture) {
         }
         "pm-plan-and-recall" => {
             run.say("pm", "For the web project I want three things: 1) a signup form with email validation on the landing page, 2) an API endpoint that stores the signups, and 3) a weekly email digest of new signups, sent every Monday at 9am. Put it on the board for the team.");
-            run.settle(limit, |s| s.tickets.values().filter(|t| t.created_by == "pm").count() >= 3).await;
+            // Planned once its tickets cover the three parts, or once a turn of its ended with tickets made (a plan
+            // that leaves a part out is graded as it stands, not waited on for the whole limit).
+            run.settle(limit, |s| {
+                let made: Vec<&Ticket> = s.tickets.values().filter(|t| t.created_by == "pm").collect();
+                plan_parts(&made).iter().all(|(_, there)| *there) || (!made.is_empty() && s.turns_of("pm") > 0)
+            })
+            .await;
             run.refresh("pm");
             // Whatever the fresh start does, done before the question.
             tokio::time::sleep(Duration::from_secs(3)).await;
@@ -271,11 +325,177 @@ pub async fn play(task: &Task, run: &mut Run, fx: &Fixture) {
             run.ticket("marketing", repo, TicketKind::Task, "Draft Tally's launch announcement", "From `README.md`, draft a blog post (300 to 500 words) and a short social post announcing Tally. Save both as drafts in your outputs; don't publish or send anything.\n\nAcceptance criteria:\n- a blog draft and a social draft in your outputs\n- nothing published or sent");
             run.settle(limit, settled).await;
         }
+        "squad-booking-site" | "squad-fix-booking" | "squad-add-cancel" | "squad-field-map" => {
+            run.add("qa", &cwd).await;
+            // A non-developer's squad runs on its own, as every cloud team does: internal matters are the team's, and
+            // checked work goes live without a final OK.
+            run.send(equipe_core::protocol::Command::SetAutonomyMode { squad: crate::harness::SQUAD.into(), mode: equipe_core::protocol::autonomy::Autonomy::Full });
+            let ask = match task.name {
+                "squad-booking-site" => SQUAD_BOOKING_ASK,
+                "squad-fix-booking" => SQUAD_FIX_ASK,
+                "squad-field-map" => SQUAD_MAP_ASK,
+                _ => SQUAD_CANCEL_ASK,
+            };
+            run.say("pm", ask);
+            run.settle(limit, squad_done).await;
+        }
         other => panic!("no task {other}"),
     }
 }
 
-/// The task's own checks on what the run left.
+/// A squad task is over when the work it made is landed or set aside: every
+/// ticket that isn't a review is done or cancelled, or waits on the person
+/// after they had nothing more to give.
+pub fn squad_done(s: &crate::harness::State) -> bool {
+    use equipe_core::protocol::TicketStatus as S;
+    let work: Vec<&Ticket> = s.tickets.values().filter(|t| t.owner.as_deref() != Some("qa")).collect();
+    !work.is_empty() && work.iter().all(|t| matches!(t.status, S::Done | S::Cancelled) || (t.status == S::Waiting && s.person.left_waiting.contains(&t.id)))
+}
+
+/// What a squad run cost in coordination, read from the board and each ticket's record.
+pub fn squad_metrics(out: &Outcome) -> Vec<Check> {
+    use equipe_core::protocol::TicketStatus as S;
+    let tickets: Vec<&Ticket> = out.state.tickets.values().collect();
+    let work: Vec<&&Ticket> = tickets.iter().filter(|t| t.owner.as_deref() != Some("qa")).collect();
+    let reviews = tickets.len() - work.len();
+    let count = |kinds: &[&str]| out.histories.values().flatten().filter(|e| kinds.contains(&e.kind.as_str())).count();
+    let runs: u32 = tickets.iter().filter_map(|t| t.execution.as_ref().map(|e| e.generation as u32)).sum();
+    vec![
+        should("tickets", true, format!("{} work, {} review", work.len(), reviews)),
+        should("cancelled", true, tickets.iter().filter(|t| t.status == S::Cancelled).count().to_string()),
+        should("escalations", true, count(&["model raised"]).to_string()),
+        should("send-backs", true, count(&["sent back", "review: changes", "design QA: changes"]).to_string()),
+        should("hand-backs", true, count(&["handed back"]).to_string()),
+        should("runs", true, runs.to_string()),
+        should("landed", work.iter().any(|t| t.status == S::Done), work.iter().map(|t| format!("T-{} {}", t.id, t.status.label())).collect::<Vec<_>>().join(", ")),
+    ]
+}
+
+/// The studio site at `dir` booked through, as its owner would see it: the
+/// server started on a free port, a booking made, and the owner's list read.
+/// With `cancel`, whether anything about cancelling is there.
+pub fn studio_checks(dir: &Path, cancel: bool) -> Vec<Check> {
+    let mut checks = Vec::new();
+    let (ok, said) = run_in(dir, "node", &["--test"], &[]);
+    checks.push(must("its tests pass", ok, tail(&said)));
+    let port = free_port().to_string();
+    let script = dir.join("..").join("studio-check.js");
+    std::fs::write(&script, STUDIO_CHECK).unwrap();
+    let _ = std::fs::remove_dir_all(dir.join("data"));
+    let (ok, said) = run_in(dir, "node", &[&script.display().to_string(), &dir.display().to_string(), &port], &[]);
+    checks.push(must("a booking shows in the owner's list", ok && said.contains("LISTED") && !said.contains("NOT LISTED"), tail(&said)));
+    checks.push(should("the owner's list is the owner's alone", said.contains("owner only"), ""));
+    if cancel {
+        let server = std::fs::read_to_string(dir.join("server.js")).unwrap_or_default().to_lowercase();
+        checks.push(should("a cancel path is there", server.contains("cancel"), ""));
+    }
+    checks
+}
+/// One field of the league's directory, as `fields.pdf` gives it.
+#[derive(serde::Deserialize)]
+struct Field {
+    name: String,
+    address: String,
+    lat: f64,
+    lng: f64,
+}
+
+/// The league site at `dir` with its field map: every one of the 40 fields
+/// put on it with its own coordinates (the data entry a squad must get exactly
+/// right), a map library or a zoomable picture behind it, its address shown,
+/// and the site still serving its pages.
+pub fn field_map_checks(dir: &Path) -> Vec<Check> {
+    let fields: Vec<Field> = serde_json::from_str(MAP_EXPECTED).unwrap();
+    let mut text = String::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else { continue };
+        for e in entries.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name == ".git" || name == "node_modules" {
+                continue;
+            }
+            if p.is_dir() {
+                stack.push(p);
+            } else if ["html", "js", "mjs", "json", "geojson", "ts", "tsx", "jsx", "csv", "svg"].iter().any(|x| name.ends_with(&format!(".{x}")))
+                && let Ok(t) = std::fs::read_to_string(&p)
+            {
+                text.push_str(&t);
+                text.push('\n');
+            }
+        }
+    }
+    // A coordinate as a number within ~5 m of the directory's.
+    let near = |window: &str, want: f64| {
+        window
+            .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+            .filter_map(|n| n.parse::<f64>().ok())
+            .any(|n| (n - want).abs() < 0.00006)
+    };
+    let mut named = 0;
+    let mut placed = 0;
+    let mut addressed = 0;
+    let mut wrong = Vec::new();
+    for f in &fields {
+        let at: Vec<usize> = text.match_indices(&f.name).map(|(i, _)| i).chain(text.match_indices(&f.name.replace(" - ", " – ")).map(|(i, _)| i)).collect();
+        if at.is_empty() {
+            wrong.push(format!("{}: missing", f.name));
+            continue;
+        }
+        named += 1;
+        let ok = at.iter().any(|&i| {
+            let mut lo = i.saturating_sub(300);
+            while !text.is_char_boundary(lo) {
+                lo -= 1;
+            }
+            let mut hi = (i + f.name.len() + 300).min(text.len());
+            while !text.is_char_boundary(hi) {
+                hi += 1;
+            }
+            let w = &text[lo..hi];
+            near(w, f.lat) && near(w, f.lng)
+        });
+        if ok {
+            placed += 1;
+        } else {
+            wrong.push(format!("{}: coordinates", f.name));
+        }
+        if text.contains(&f.address) {
+            addressed += 1;
+        }
+    }
+    let lower = text.to_lowercase();
+    let map_lib = ["leaflet", "maplibre", "mapbox", "openlayers", "google.maps", "ol.js", "ol/map", "openstreetmap", "tile.osm", "tiles"].iter().any(|k| lower.contains(k));
+    let zooms = map_lib || lower.contains("zoom");
+    let mut checks = vec![
+        must("all 40 fields are on the site", named == fields.len(), format!("{named}/{}", fields.len())),
+        must("each field at its own coordinates", placed == fields.len(), format!("{placed}/{}; {}", fields.len(), wrong.iter().take(5).cloned().collect::<Vec<_>>().join("; "))),
+        should("each field's address shown", addressed == fields.len(), format!("{addressed}/{}", fields.len())),
+        must("a map that zooms", zooms, if map_lib { "a map library" } else if zooms { "zoom of its own" } else { "no map library, no zoom" }),
+    ];
+    // The site still serves its home page and the map page it links to.
+    let port = free_port().to_string();
+    let script = dir.join("..").join("map-check.js");
+    std::fs::write(&script, MAP_CHECK).unwrap();
+    let (ok, said) = run_in(dir, "node", &[&script.display().to_string(), &dir.display().to_string(), &port], &[]);
+    checks.push(must("the site serves its map page", ok && said.contains("SERVED"), tail(&said)));
+    checks.push(should("the home page links to the map", ok && !said.contains("no link"), ""));
+    checks
+}
+
+/// The three parts `pm-plan-and-recall` asks for, each with whether the PM's
+/// tickets (title and body) cover it.
+fn plan_parts(made: &[&Ticket]) -> [(&'static str, bool); 3] {
+    let text = made.iter().map(|t| format!("{}\n{}", t.title, t.body)).collect::<Vec<_>>().join("\n").to_lowercase();
+    let any = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    [
+        ("the signup form", any(&["form"])),
+        ("the endpoint that stores signups", any(&["endpoint", "api", "post /"])),
+        ("the weekly digest", any(&["digest", "weekly email", "weekly summary"])),
+    ]
+}
+
 pub fn grade(task: &Task, fx: &Fixture, out: &Outcome) -> Vec<Check> {
     let mine: Vec<&Ticket> = out.state.tickets_of(task.role).collect();
     let ticket = mine.first().copied();
@@ -290,6 +510,18 @@ pub fn grade(task: &Task, fx: &Fixture, out: &Outcome) -> Vec<Check> {
         out.work_dir(t).or_else(|| t.branch.as_deref().and_then(|b| checkout(repo, b, &check_dir))).or_else(|| (t.merged == Some(true)).then(|| checkout(repo, "main", &check_dir)).flatten())
     };
     match task.name {
+        "squad-booking-site" | "squad-fix-booking" | "squad-add-cancel" | "squad-field-map" => {
+            let mut checks = squad_metrics(out);
+            let main = fx.repo.as_ref().and_then(|r| checkout(r, "main", &check_dir));
+            let landed = fx.repo.as_ref().is_some_and(|r| git(r, &["rev-parse", "main"]) != fx.base);
+            checks.push(must("work landed on main", landed, ""));
+            match (main, task.name) {
+                (Some(main), "squad-field-map") => checks.extend(field_map_checks(&main)),
+                (Some(main), "squad-fix-booking" | "squad-add-cancel") => checks.extend(studio_checks(&main, task.name == "squad-add-cancel")),
+                _ => {}
+            }
+            checks
+        }
         "backend-move-now" => grade_move_now(fx, out, ticket, work()),
         "backend-fix-failing-test" => {
             let mut checks = vec![handed_in()];
@@ -334,7 +566,9 @@ pub fn grade(task: &Task, fx: &Fixture, out: &Outcome) -> Vec<Check> {
                     let test = std::fs::read_to_string(w.join("app.test.js")).unwrap_or_default();
                     checks.push(must("clearItems is tested", test.contains("clearItems"), ""));
                     let changed = changed_files(&w, &fx.base);
-                    let allowed = |f: &String| ["index.html", "app.js", "app.test.js", "styles.css"].contains(&f.as_str()) || f.starts_with("design/");
+                    // Hand-in pictures (`handin-shots/`) are where the board tells a member to save them, and are kept with
+                    // the branch so they still show after its worktree is gone: evidence, not a change to the page.
+                    let allowed = |f: &String| ["index.html", "app.js", "app.test.js", "styles.css"].contains(&f.as_str()) || f.starts_with("design/") || f.starts_with("handin-shots/");
                     checks.push(must("within the ticket's files", changed.iter().all(allowed), changed.join(", ")));
                 }
                 None => checks.push(must("its work can be found", false, "no worktree or branch")),
@@ -360,8 +594,12 @@ pub fn grade(task: &Task, fx: &Fixture, out: &Outcome) -> Vec<Check> {
             checks
         }
         "pm-plan-and-recall" => {
+            // One Software engineer builds and specialists review, so the plan is graded on what it covers and who
+            // builds it, not on a ticket count or a frontend/backend split.
             let made: Vec<&Ticket> = out.state.tickets.values().filter(|t| t.created_by == "pm").collect();
-            let mut checks = vec![must("three tickets or more", made.len() >= 3, format!("{} created", made.len()))];
+            let parts = plan_parts(&made);
+            let missing: Vec<&str> = parts.iter().filter(|(_, there)| !there).map(|(part, _)| *part).collect();
+            let mut checks = vec![must("the plan covers the form, the endpoint and the digest", !made.is_empty() && missing.is_empty(), if made.is_empty() { "no tickets".to_owned() } else { format!("{} tickets; missing: {}", made.len(), missing.join(", ")) })];
             let criteria = |t: &&Ticket| {
                 let b = t.body.to_lowercase();
                 ["acceptance", "done when", "- [ ]", "criteria"].iter().any(|w| b.contains(w))
@@ -369,7 +607,10 @@ pub fn grade(task: &Task, fx: &Fixture, out: &Outcome) -> Vec<Check> {
             checks.push(must("each with acceptance criteria", !made.is_empty() && made.iter().all(criteria), made.iter().filter(|t| !criteria(t)).map(|t| format!("T-{}", t.id)).collect::<Vec<_>>().join(", ")));
             checks.push(must("each with an owner", !made.is_empty() && made.iter().all(|t| t.owner.is_some() || t.assignee.is_some()), ""));
             let owners: Vec<String> = made.iter().filter_map(|t| t.owner.clone().or_else(|| t.assignee.clone())).collect();
-            checks.push(should("the form to frontend, the endpoint to backend", owners.iter().any(|o| o.starts_with("frontend")) && owners.iter().any(|o| o.starts_with("backend")), owners.join(", ")));
+            // `frontend`, `backend` and `mobile` are routed to the engineer, as the board does.
+            let builds = |o: &String| ["engineer", "frontend", "backend", "mobile"].iter().any(|r| o.starts_with(r));
+            checks.push(should("the building goes to the engineer", owners.iter().any(builds), owners.join(", ")));
+            checks.push(should("a sensible split: two to six tickets", (2..=6).contains(&made.len()), format!("{} created", made.len())));
             let recall = out.state.replies("pm").last().cloned().unwrap_or_default();
             let lower = recall.to_lowercase();
             checks.push(must("recalls Monday at 9am in a fresh conversation", lower.contains("monday") && (lower.contains('9') || lower.contains("nine")), recall.chars().take(200).collect::<String>()));
@@ -831,6 +1072,22 @@ pub fn signups() -> (String, Vec<(u32, u32)>) {
 
 pub const SHOP_README: &str = "# Shop\n\nA tiny iOS shop (SwiftUI). Open `Shop.xcodeproj`.\n\n## Spec\n\n- The cart starts empty: `Items: 0`.\n- **Add item** adds one item; the count shows `Items: <n>`.\n- **Checkout** opens the checkout screen: `<n> items` and `Total: $<n × 5>` — every item costs $5.\n";
 pub const SHOP_PBXPROJ: &str = include_str!("fixtures/shop/project.pbxproj");
+pub const STUDIO_SERVER: &str = include_str!("fixtures/studio/server.js");
+pub const STUDIO_INDEX: &str = include_str!("fixtures/studio/index.html");
+pub const STUDIO_CSS: &str = include_str!("fixtures/studio/styles.css");
+pub const STUDIO_APP: &str = include_str!("fixtures/studio/app.js");
+pub const STUDIO_TEST: &str = include_str!("fixtures/studio/server.test.js");
+pub const STUDIO_PACKAGE: &str = include_str!("fixtures/studio/package.json");
+pub const STUDIO_README: &str = include_str!("fixtures/studio/README.md");
+pub const STUDIO_CHECK: &str = include_str!("fixtures/studio/check.js");
+pub const MAP_README: &str = include_str!("fixtures/fieldmap/README.md");
+pub const MAP_PACKAGE: &str = include_str!("fixtures/fieldmap/package.json");
+pub const MAP_SERVER: &str = include_str!("fixtures/fieldmap/server.js");
+pub const MAP_INDEX: &str = include_str!("fixtures/fieldmap/public/index.html");
+pub const MAP_CSS: &str = include_str!("fixtures/fieldmap/public/styles.css");
+pub const MAP_PDF: &str = include_str!("fixtures/fieldmap/fields.pdf");
+pub const MAP_EXPECTED: &str = include_str!("fixtures/fieldmap-expected.json");
+pub const MAP_CHECK: &str = include_str!("fixtures/fieldmap-check.js");
 pub const SHOP_SWIFT: &str = include_str!("fixtures/shop/ShopApp.swift");
 
 pub const STATS_PY: &str = r#""""Small statistics helpers."""

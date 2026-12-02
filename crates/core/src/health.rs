@@ -79,7 +79,7 @@ pub struct Live {
     pub running: HashSet<TicketId>,
     /// Members with a turn under way, or a run of theirs.
     pub busy: HashSet<String>,
-    /// Any turn of the squad's under way, at a desk too.
+    /// Any turn of the squad's under way, at a desk too — not the PM's off tickets.
     pub any: bool,
 }
 
@@ -551,7 +551,7 @@ mod tests {
     }
 
     fn ticket(title: &str, status: TicketStatus, owner: &str) -> Ticket {
-        Ticket {
+        Ticket { extra: false, summary: None,
             id: 0,
             title: title.into(),
             body: "Do it.".into(),
@@ -579,6 +579,8 @@ mod tests {
             priority: Default::default(),
             rank: 0,
             updated_at: None,
+            started_at: None,
+            app: None,
             images: Default::default(),
         }
     }

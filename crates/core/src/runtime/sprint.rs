@@ -41,6 +41,9 @@ pub(super) struct Gathered {
 /// The sprint's spend is counted again at most this often.
 const COUNT_EVERY: u64 = 10 * 60;
 
+
+/// Requests of the person's own before the team plans work by itself.
+pub(super) const ENGAGED_REQUESTS: usize = 2;
 impl Runtime {
     fn sprint_dir(&self, squad: &str) -> PathBuf {
         crate::journal::squad_dir(&self.config.home, squad)
@@ -118,6 +121,14 @@ impl Runtime {
     }
 
     /// Each minute, for every squad: its loop looked at.
+    /// Whether the person has come back: two requests or more of their own. Before that the team starts no work
+    /// of its own (no sprint, no retro): the first version is theirs to try.
+    /// Only on a hosted team, where the person is a customer on their first-version credit: a squad on someone's own
+    /// machine plans as its owner set it up.
+    pub(super) fn person_engaged(&self, squad: &str) -> bool {
+        !crate::autonomy::sandbox_machine() || self.journals.get(squad).is_some_and(|j| j.requests().made() >= ENGAGED_REQUESTS)
+    }
+
     pub(super) async fn sprint_tick(&mut self) {
         let now = now_secs();
         let squads: Vec<String> = self.journals.keys().cloned().collect();
@@ -161,7 +172,10 @@ impl Runtime {
                         self.show_news(pm, shown);
                     }
                 }
-                None if store.proposed().is_none() && store.planning_asked.is_none_or(|at| at + rules::PLAN_AGAIN <= now) => {
+                // A first sprint waits for the person to come back with a second request: nothing self-started
+                // on a team that only tried its first version (usage review 2026-11-29: sprint plans and retros on
+                // teams with no product, on their first-version credit).
+                None if store.proposed().is_none() && store.planning_asked.is_none_or(|at| at + rules::PLAN_AGAIN <= now) && self.person_engaged(squad) => {
                     self.sprint_gather(squad, None);
                 }
                 _ => {}
@@ -169,7 +183,7 @@ impl Runtime {
             if store.auto_at.is_some_and(|at| at <= now) {
                 store.auto_at = None;
                 changed = true;
-                if self.autonomy_store(squad).policy.level(Kind::Sprint) != Level::Ask {
+                if self.autonomy_store(squad).policy.level(Kind::Sprint) != Level::Ask && self.person_engaged(squad) {
                     self.sprint_auto_start(squad, &mut store).await;
                 }
             }

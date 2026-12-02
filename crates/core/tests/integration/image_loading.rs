@@ -1,6 +1,6 @@
 //! How fast a design screen's pictures come on a squad with many of them —
 //! a measurement, not a check: run it by hand with
-//! `cargo test -p equipe-core --test image_loading -- --ignored --nocapture`.
+//! `cargo test -p equipe-core --test integration -- image_loading:: --ignored --nocapture`.
 //!
 //! The squad is made to look like a busy real one, with synthetic pictures:
 //! a long board (most tickets done, many naming pictures), a couple of dozen

@@ -1266,10 +1266,10 @@ fn header(app: &App, theme: Theme, narrow: bool, width: usize) -> (Vec<Span<'sta
 /// Each member's own mark and colour, so the squad tells apart at a glance.
 /// The built-in roles have theirs; anyone else gets one from their name.
 fn look(role: &str, name: &str) -> (&'static str, usize) {
-    match role {
+    match equipe_core::roles::canonical(role) {
         "pm" => ("◆", 0),
         "designer" => ("✦", 1),
-        "frontend" => ("●", 2),
+        "engineer" => ("●", 2),
         "backend" => ("■", 3),
         "qa" => ("◎", 4),
         "data" => ("▲", 5),
@@ -3192,7 +3192,7 @@ mod tests {
     }
 
     fn ticket(id: TicketId, status: TicketStatus, title: &str) -> Ticket {
-        Ticket {
+        Ticket { extra: false, summary: None,
             id,
             title: title.into(),
             body: String::new(),
@@ -3214,6 +3214,8 @@ mod tests {
             asks: vec![],
             label: None, remaining: Vec::new(), images: Vec::new(),
             updated_at: None,
+            started_at: None,
+            app: None,
             priority: Default::default(), rank: 0,
         }
     }
@@ -4481,7 +4483,7 @@ mod tests {
 
     #[test]
     fn every_member_has_a_mark_and_colour_of_its_own() {
-        let roles = ["pm", "designer", "frontend", "backend", "qa", "data"];
+        let roles = ["pm", "designer", "engineer", "qa", "data"];
         let looks: Vec<_> = roles.iter().map(|r| look(r, r)).collect();
         for (i, a) in looks.iter().enumerate() {
             for b in &looks[i + 1..] {

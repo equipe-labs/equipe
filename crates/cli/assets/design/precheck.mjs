@@ -63,17 +63,17 @@ const act = async (page, step) => {
   else if ('wait' in step) await page.waitForTimeout(step.wait);
 };
 
-// Every text twice its size: the root's, and each element's that a fixed
-// size kept from growing with it (WCAG 1.4.4's resize text, as a browser's
-// text-only zoom does it).
-const enlargeText = () => {
+// Every text `factor` times its size (2: twice): the root's, and each element's
+// that a fixed size kept from growing with it (WCAG 1.4.4's resize text, as a
+// browser's text-only zoom does it).
+const enlargeText = (factor) => {
   const els = [...document.querySelectorAll('body, body *')];
   const before = els.map((el) => parseFloat(getComputedStyle(el).fontSize) || 0);
   const root = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-  document.documentElement.style.setProperty('font-size', `${root * 2}px`, 'important');
+  document.documentElement.style.setProperty('font-size', `${root * factor}px`, 'important');
   els.forEach((el, i) => {
     const now = parseFloat(getComputedStyle(el).fontSize) || 0;
-    if (before[i] > 0 && now < before[i] * 1.9) el.style.setProperty('font-size', `${before[i] * 2}px`, 'important');
+    if (before[i] > 0 && now < before[i] * (factor - 0.1)) el.style.setProperty('font-size', `${before[i] * factor}px`, 'important');
   });
 };
 
@@ -102,6 +102,25 @@ const measure = () => {
     const st = getComputedStyle(el);
     return (r.width <= 2 || r.height <= 2) && (st.overflow === 'hidden' || st.clip !== 'auto' || st.clipPath !== 'none');
   };
+  // What a fix needs to know of a box: the computed styles that decide its width.
+  const why = (el) => {
+    const st = getComputedStyle(el);
+    const out = {};
+    const keep = (k, v, dull) => { if (v && !dull.includes(v)) out[k] = v; };
+    keep('white-space', st.whiteSpace, ['normal']);
+    keep('flex-shrink', st.flexShrink, ['1']);
+    keep('flex-wrap', st.flexWrap, ['nowrap']);
+    keep('min-width', st.minWidth, ['0px']);
+    keep('width', el.style.width || '', []);
+    keep('overflow', st.overflowX, ['visible']);
+    keep('display', st.display, ['block', 'inline']);
+    const p = el.parentElement;
+    if (p) {
+      const ps = getComputedStyle(p);
+      if (ps.display.includes('flex') && ps.flexWrap === 'nowrap') out['parent'] = `${name(p)} (flex, no wrap)`;
+    }
+    return out;
+  };
   const ownText = (el) => [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' ').replace(/\s+/g, ' ').trim();
   const all = [...document.body.querySelectorAll('*')].filter((el) => !['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'svg', 'path', 'g'].includes(el.tagName));
   const scrolls = (o) => o === 'auto' || o === 'scroll';
@@ -123,7 +142,7 @@ const measure = () => {
     .filter((el) => shown(el) && el.getBoundingClientRect().right > vw + 1 && !contained(el))
     .sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right)
     .slice(0, 5)
-    .map((el) => ({ selector: name(el), text: (el.innerText || '').trim().slice(0, 60), rect: box(el.getBoundingClientRect()) }));
+    .map((el) => ({ selector: name(el), text: (el.innerText || '').trim().slice(0, 60), rect: box(el.getBoundingClientRect()), over: Math.round(el.getBoundingClientRect().right - vw), styles: why(el) }));
   const offscreen = all
     .filter((el) => {
       if (!ownText(el) || !shown(el) || srOnly(el) || contained(el) || pinned(el)) return false;
@@ -156,7 +175,8 @@ const measure = () => {
     // Only the innermost box that cuts.
     if (clipped.some((k) => el.contains(k.el))) continue;
     const ellipsis = st.textOverflow === 'ellipsis' || (st.webkitLineClamp && st.webkitLineClamp !== 'none');
-    clipped.push({ el, selector: name(el), text: text.slice(0, 80), axis: x ? 'x' : 'y', ellipsis: !!ellipsis, ...kinds(el, text), rect: box(el.getBoundingClientRect()) });
+    const over = Math.round(x ? el.scrollWidth - el.clientWidth : el.scrollHeight - el.clientHeight);
+    clipped.push({ el, selector: name(el), text: text.slice(0, 80), axis: x ? 'x' : 'y', ellipsis: !!ellipsis, ...kinds(el, text), rect: box(el.getBoundingClientRect()), over, styles: why(el) });
   }
   // Text drawn over text: each text's own lines (its text nodes' boxes), and
   // each control, against the rest that aren't inside one another.
@@ -365,8 +385,8 @@ const take = async (browser, shot) => {
     // The normal picture as the map's is taken; the others only need the layout.
     if (normal && (whole || (selector && js))) await scrollThrough(page, width);
     for (const step of shot.actions || []) await act(page, step);
-    if (variant === 'text-200') {
-      await page.evaluate(enlargeText);
+    if (/^text-\d+$/.test(variant)) {
+      await page.evaluate(enlargeText, parseInt(variant.slice(5), 10) / 100);
       await page.waitForTimeout(300);
     }
     await page.evaluate(() => window.scrollTo(0, 0));

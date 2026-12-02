@@ -455,6 +455,18 @@ pub struct Ticket {
     /// an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<u64>,
+    /// When work on it first began — it first went in progress — in unix
+    /// seconds, so a screen tells how long it has been going without guessing
+    /// from its log. `None` before it starts, and from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
+    /// The product it is for on a team that runs several, by its app name
+    /// (`fern-studio`): from the person's request when they wrote it with a
+    /// project picked (`[equipe: project <app>. …]`), from the
+    /// member who made it, or from the ticket it came of — so a screen shows
+    /// one project's work. `None` when not known, and from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
     /// While in review: the design QA ticket on which a designer checks its
     /// screens first — the person is told it's ready once that passes. Left
     /// out otherwise, and absent from an older daemon.
@@ -478,6 +490,20 @@ pub struct Ticket {
     /// with none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<Box<TicketFlow>>,
+    /// What the work did for the person, in one to three plain sentences in
+    /// their language — no paths, code, measurements or the team's process —
+    /// written by its member as it hands in; the builders' record stays in
+    /// `note`. Screens show it first. Left out when none was written, and
+    /// from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// Work the product can go live and be used without — polish, a
+    /// nice-to-have, an idea the team suggested itself — as its PM marked it.
+    /// While credits run low and the person has not said to keep everything
+    /// going, extra work waits and what is needed goes first. `false` (left
+    /// out, and from an older daemon): needed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub extra: bool,
 }
 
 /// One item of a ticket's checklist: a spec, the build, a check — done on
@@ -493,6 +519,19 @@ pub struct TicketStep {
     /// Who ticked it off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<String>,
+    /// When it was ticked off (unix seconds), for "what is new" on screens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_at: Option<u64>,
+    /// One plain line for the person when this step gave them something to
+    /// see or try, with where ("The booking page is ready — try it at
+    /// /book"): shown once, as the step is ticked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Ticked when its holder handed the work in, on its word alone: no
+    /// check passed, no preview or live deploy in that run. Screens show it
+    /// as done but not confirmed, never as plainly done.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unconfirmed: bool,
 }
 
 /// A ticket that drives a person's request to production: one member drives
@@ -634,6 +673,9 @@ pub enum PauseWhy {
     SquadPaused,
     /// Its engine's sign-in stopped working here; it goes on once signed in.
     SignIn,
+    /// The team's own improvements money for the week is used up (equipe's
+    /// gateway refused it): it sleeps until the week starts over, then goes on.
+    Allowance,
 }
 
 /// Why a run stalled, as [`TicketExecution::reason`] says it.
@@ -1086,6 +1128,10 @@ pub enum Command {
     },
     /// The person lifts a stop: that work may be put on the board again.
     LiftStop { squad: SquadName, stop: requests::StopId },
+    /// The person takes back a stop they just made ("Undo"): it is lifted,
+    /// and the tickets it cancelled go back on the board, to go on from the
+    /// work their branches kept. Answered by [`Event::StopsChanged`].
+    UndoStop { squad: SquadName, stop: requests::StopId },
     /// The person changes a ticket's fields. Refused (an [`Event::Error`]) when
     /// a change doesn't make sense: a dependency loop, a member nobody is,
     /// a project the squad hasn't, work under way moved to another project.
@@ -1331,13 +1377,18 @@ pub enum Command {
     /// member takes no new work: the board hands it nothing and no run of
     /// its opens. What it works on now finishes, unless `stop`: then its runs
     /// are stopped too. Kept in the squad's journal; only ever the person's.
-    /// Answered by [`Event::RestingChanged`].
+    /// `why`: what put it on hold or lifted that, in a few plain English
+    /// words, when a platform did (its team ran out of credits; credits are
+    /// back) — the PM is told it with the change, so it never goes on from
+    /// an older reason. Answered by [`Event::RestingChanged`].
     SetResting {
         squad: SquadName,
         member: String,
         resting: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stop: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
     },
     /// The person pins a ticket to watch on the Status screen, or lets it go.
     /// Kept in the squad's journal; only ever the person's. The Status
@@ -4347,6 +4398,17 @@ pub struct WorkInfo {
     pub workspace: Option<Workspace>,
 }
 
+/// How often a ticket's work came back, counted from its record, by what
+/// sent it back: `design QA: changes`, `review: changes`, `review failed`,
+/// `sent back by <role>`, `reopened by <you|pm|role>`, `handed back`,
+/// `precheck`, `not merged`, `model raised`, `guard` (a member's number
+/// dropped: `frontend-2` counts as `frontend`). For measuring rework; no text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketReturns {
+    pub ticket: TicketId,
+    pub returns: std::collections::BTreeMap<String, u32>,
+}
+
 /// Everything a squad has going, sent to a screen when it attaches.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -4372,6 +4434,11 @@ pub struct Snapshot {
     /// What the PM decided for the person in the last day without a card.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<requests::Decided>,
+    /// How often each listed ticket's work came back, and what sent it back
+    /// ([`TicketReturns`]); left out when none did, and from a daemon that
+    /// predates it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub returns: Vec<TicketReturns>,
     /// How much members may do on their own, unless one has its own mode.
     #[serde(default)]
     pub mode: Mode,
@@ -4577,7 +4644,7 @@ mod tests {
     }
 
     fn ticket(id: TicketId) -> Ticket {
-        Ticket {
+        Ticket { extra: false, summary: None,
             id,
             title: "Landing hero".into(),
             body: "Headline, subline, one button.".into(),
@@ -4600,6 +4667,8 @@ mod tests {
             label: None, remaining: Vec::new(),
             images: Vec::new(),
             updated_at: None,
+            started_at: None,
+            app: None,
             priority: Default::default(), rank: 0,
         }
     }
@@ -5000,6 +5069,7 @@ mod tests {
             requests: Vec::new(),
             stops: Vec::new(),
             decided: Vec::new(),
+            returns: Vec::new(),
             deploys: Vec::new(),
             resting: vec!["qa".into()],
             put_away: vec![PutAway { session: 51, project: Some("web".into()), title: Some("the pricing page".into()), at: 1_760_000_000, auto: false }],
@@ -5635,12 +5705,15 @@ mod tests {
 
     #[test]
     fn resting_travels_by_name_and_is_left_out_when_nobody_rests() {
-        let rest = Command::SetResting { squad: "acme".into(), member: "designer".into(), resting: true, stop: false };
+        let rest = Command::SetResting { squad: "acme".into(), member: "designer".into(), resting: true, stop: false, why: None };
         let wire = serde_json::to_value(&rest).unwrap();
         assert_eq!(wire, json!({ "type": "set_resting", "squad": "acme", "member": "designer", "resting": true }), "letting work finish: no stop on the wire");
         assert_eq!(serde_json::from_value::<Command>(wire).unwrap(), rest);
-        let stop = Command::SetResting { squad: "acme".into(), member: "designer".into(), resting: true, stop: true };
+        let stop = Command::SetResting { squad: "acme".into(), member: "designer".into(), resting: true, stop: true, why: None };
         assert_eq!(serde_json::from_value::<Command>(serde_json::to_value(&stop).unwrap()).unwrap(), stop);
+        // A platform says why (credits out, credits back); an older daemon reads the rest as before.
+        let paid = json!({ "type": "set_resting", "squad": "acme", "member": "designer", "resting": false, "why": "credits are back" });
+        assert!(matches!(serde_json::from_value::<Command>(paid).unwrap(), Command::SetResting { why: Some(ref w), resting: false, .. } if w == "credits are back"));
         let told = Event::RestingChanged { squad: "acme".into(), resting: vec!["designer".into()] };
         let wire = serde_json::to_value(&told).unwrap();
         assert_eq!(wire, json!({ "type": "resting_changed", "squad": "acme", "resting": ["designer"] }));

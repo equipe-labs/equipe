@@ -105,6 +105,12 @@ impl Runtime {
                 continue;
             }
             let record = journal.ticket_entries(id).unwrap_or_default();
+            // Put back to todo by the PM after it went over: that is its go-on, a fresh budget from here.
+            if spend::went_on(&record) {
+                let _ = journal.ticket_event(id, crate::lead_time::EQUIPE, spend::STOP, &spend::go_on_line(tokens));
+                crate::daemon_log!("equipe: {squad}: T-{id} goes on: the PM put it back to todo at {tokens} tokens");
+                continue;
+            }
             let Some(limit) = spend::limit(&settings, &record).filter(|limit| tokens >= *limit) else { continue };
             cards.push((ticket.clone(), Card::new(ticket, &record, tokens, turns, Trip::Budget { spent: tokens, limit }, &settings)));
         }
@@ -189,7 +195,11 @@ impl Runtime {
             if !s.is_working() && !s.is_preparing() {
                 continue;
             }
-            live.any = true;
+            // The PM talking or reading the board off tickets isn't the squad at work: an idle
+            // board stays idle through it (else its wake would end the finding and start it over).
+            if !(s.is_pm() && s.work.is_none()) {
+                live.any = true;
+            }
             if let Some(w) = &s.work {
                 live.running.insert(w.ticket);
             }
@@ -233,8 +243,12 @@ impl Runtime {
             let shown = finding.said(words);
             match (&finding, self.pm_of(squad)) {
                 (Finding::Idle { .. }, Some(pm)) => {
+                    // The same note over the same board again: no turn, and no repeat of the news.
+                    if self.held_back(squad, pm, &line) {
+                        continue;
+                    }
                     self.show_news(pm, shown);
-                    self.hand_to_pm(squad, pm, line).await;
+                    self.hand_to_pm_ungated(squad, pm, line).await;
                 }
                 _ => self.brief_pm(squad, line, Some(shown)),
             }

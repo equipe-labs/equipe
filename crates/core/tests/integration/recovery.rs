@@ -257,6 +257,18 @@ fn checkout(worktree: &Path) -> (String, Vec<(String, Vec<u8>)>) {
     (git(worktree, &["rev-parse", "HEAD"]), files)
 }
 
+/// The worktree as `disk` had it: every file the same, and HEAD the same
+/// commit or one `wip:` checkpoint on top of it (a turn's end commits what
+/// its run made, so a stop never leaves it only in the worktree).
+fn kept(worktree: &Path, disk: &(String, Vec<(String, Vec<u8>)>), why: &str) {
+    let now = checkout(worktree);
+    assert_eq!(now.1, disk.1, "{why}: every file as it was");
+    if now.0 != disk.0 {
+        assert_eq!(git(worktree, &["rev-parse", "HEAD~1"]), disk.0, "{why}: HEAD is the commit before, or a checkpoint on it");
+        assert!(git(worktree, &["log", "-1", "--format=%s"]).starts_with("wip:"), "{why}: only a wip checkpoint on top");
+    }
+}
+
 /// The board's and the sidebar's reading of a ticket's run, from one
 /// snapshot: the member's state as the sidebar shows it, fed to the same
 /// computation the board uses.
@@ -318,7 +330,7 @@ async fn a_run_that_ended_without_a_hand_in_stalls_after_its_lease_and_the_perso
     assert_eq!(run_seen(&after_stall, 1), Some(RunView::Stalled), "board and sidebar agree");
     assert!(after_stall.sessions.iter().any(|s| s.session == 2 && s.work.is_none()), "the sidebar shows it free");
     assert!(!after_stall.sessions.iter().any(|s| s.run.is_some_and(|r| r.of == 2)), "its run is over");
-    assert_eq!(checkout(&worktree), disk, "nothing committed, reset or cleaned by the stall");
+    kept(&worktree, &disk, "nothing committed, reset or cleaned by the stall");
     let told = |e: &Event| matches!(e, Event::Notice { text, .. } if text.contains("T-1's run stopped without a hand-in"));
     if !seen.iter().any(told) {
         until(&mut events, told).await;
@@ -329,7 +341,7 @@ async fn a_run_that_ended_without_a_hand_in_stalls_after_its_lease_and_the_perso
     handle.send(Command::Requeue { squad: "acme".into(), ticket: 1, operation: "card:1:a".into(), how: Recovery::Resume });
     until(&mut events, |e| matches!(e, Event::WorkStarted { of: Some(2), ticket: 1, .. })).await;
     let prompt = engine.prompt_with("brought it back").await;
-    assert!(prompt.contains("Same branch and worktree, nothing reset, committed or cleaned"), "{prompt}");
+    assert!(prompt.contains("Same branch and worktree, nothing reset or cleaned"), "{prompt}");
     for _ in 0..100 {
         if engine.runs().len() > runs_before {
             break;
@@ -345,7 +357,7 @@ async fn a_run_that_ended_without_a_hand_in_stalls_after_its_lease_and_the_perso
     assert_eq!((run.state, run.generation), (ExecutionState::Active, 2), "a new generation");
     assert_ne!(run.session, first_run.session, "a new runtime session on the same member and engine");
     assert_eq!((resumed.id, resumed.branch.clone(), resumed.worktree.clone()), (1, first.branch.clone(), first.worktree.clone()));
-    assert_eq!(checkout(&worktree), disk, "the commit and every file as they were");
+    kept(&worktree, &disk, "the commit and every file as they were");
 
     // The same approval again — a double click, a retry: one recovery.
     handle.send(Command::Requeue { squad: "acme".into(), ticket: 1, operation: "card:1:a".into(), how: Recovery::Resume });
@@ -559,16 +571,16 @@ async fn an_approved_add_hands_its_roles_stalled_ticket_to_the_new_member_but_ne
     let joined = seen
         .iter()
         .find_map(|e| match e {
-            Event::SessionStarted { session, member: Some(m), .. } if m.name == "frontend-3" => Some(*session),
+            Event::SessionStarted { session, member: Some(m), .. } if m.name == "engineer" => Some(*session),
             _ => None,
         })
-        .expect("frontend-3 joined");
+        .expect("the new engineer joined");
     assert!(seen.iter().any(|e| matches!(e, Event::WorkStarted { of: Some(session), ticket: 1, .. } if *session == joined)), "it takes T-1 at once: {seen:#?}");
     let handed = ticket(&handle, 1).await;
-    assert_eq!((handed.owner.as_deref(), handed.assignee.as_deref()), (Some("frontend-3"), Some("frontend-3")));
+    assert_eq!((handed.owner.as_deref(), handed.assignee.as_deref()), (Some("engineer"), Some("engineer")));
     assert_eq!((handed.branch.clone(), handed.worktree.clone()), (stalled.branch.clone(), stalled.worktree.clone()), "the same branch and worktree");
     assert_eq!((execution(&handed).state, execution(&handed).generation), (ExecutionState::Active, 2));
-    assert_eq!(checkout(&worktree), disk);
+    kept(&worktree, &disk, "kept");
     let mut after = ids(&handle.snapshot("acme").await);
     after.retain(|id| *id != 2);
     assert_eq!(after, before, "no recovery ticket");
@@ -671,7 +683,7 @@ async fn an_approved_recovery_waiting_across_a_restart_starts_exactly_once() {
     assert!(!seen.iter().any(|e| matches!(e, Event::WorkStarted { ticket: 5, .. })), "the recovery goes first: {seen:#?}");
     let run = execution(&ticket(&handle, 1).await);
     assert_eq!((run.state, run.generation, run.operation.as_str()), (ExecutionState::Active, queued.generation, "card:1:c"), "the run it reserved, once");
-    assert_eq!(checkout(&worktree), disk);
+    kept(&worktree, &disk, "kept");
     // Replayed after the restart: nothing more.
     handle.send(Command::Requeue { squad: "acme".into(), ticket: 1, operation: "card:1:c".into(), how: Recovery::Resume });
     until(&mut screen, |e| matches!(e, Event::Notice { text, .. } if text.contains("already brought back"))).await;
@@ -683,7 +695,7 @@ async fn an_approved_recovery_waiting_across_a_restart_starts_exactly_once() {
 /// A ticket as an older equipe, or the board before now, left it: written
 /// straight into the squad's journal, its kind a task unless changed.
 fn plain(title: &str, status: TicketStatus, owner: &str, assignee: Option<&str>, depends_on: &[u32]) -> Ticket {
-    Ticket {
+    Ticket { extra: false, summary: None,
         id: 0,
         title: title.into(),
         body: "-".into(),
@@ -708,6 +720,8 @@ fn plain(title: &str, status: TicketStatus, owner: &str, assignee: Option<&str>,
         label: None, remaining: Vec::new(),
         images: Vec::new(),
         updated_at: None,
+        started_at: None,
+        app: None,
         priority: Default::default(),
         rank: 0,
     }
@@ -759,28 +773,28 @@ async fn closing_a_numbered_member_hands_what_still_names_it_to_its_role() {
 
     handle.send(Command::Close { session: 3 });
     let seen = until(&mut events, |e| matches!(e, Event::WorkStarted { of: Some(2), ticket: 1, .. })).await;
-    assert!(told(&seen, "frontend-2 left: T-1, T-2, T-3, T-4 went to frontend"), "{seen:#?}");
+    assert!(told(&seen, "frontend-2 left: T-1, T-2, T-3, T-4 went to engineer"), "{seen:#?}");
 
     // In progress in its hands: requeued for frontend, nothing lost.
     let taken = ticket(&handle, 1).await;
     let run = execution(&taken);
-    assert_eq!((taken.status, taken.owner.as_deref(), taken.assignee.as_deref()), (TicketStatus::InProgress, Some("frontend"), Some("frontend")));
+    assert_eq!((taken.status, taken.owner.as_deref(), taken.assignee.as_deref()), (TicketStatus::InProgress, Some("engineer"), Some("frontend")));
     assert_eq!((taken.branch.clone(), taken.worktree.clone()), (stalled.branch.clone(), stalled.worktree.clone()), "the same branch and worktree");
     assert!(run.operation.starts_with("member-left:frontend-2:1:"), "{run:?}");
     assert_eq!(run.generation, execution(&stalled).generation + 1);
-    assert_eq!(checkout(&worktree), disk, "its commit and every file as they were");
+    kept(&worktree, &disk, "its commit and every file as they were");
     let branch = stalled.branch.clone().expect("a branch");
     assert!(git(&repo, &["log", "--format=%s", &branch]).contains("hero so far"), "the committed work survives");
     engine.prompt_with("brought it back").await;
 
     // In review: still in review, the role's — accepted or sent back by it.
     let in_review = ticket(&handle, review).await;
-    assert_eq!((in_review.status, in_review.owner.as_deref(), in_review.assignee.as_deref()), (TicketStatus::Review, Some("frontend"), None));
+    assert_eq!((in_review.status, in_review.owner.as_deref(), in_review.assignee.as_deref()), (TicketStatus::Review, Some("engineer"), None));
     // Waiting, and to do: the name gone, the state kept.
     let w = ticket(&handle, waiting).await;
     assert_eq!((w.status, w.owner.as_deref(), w.assignee.as_deref()), (TicketStatus::Waiting, Some("frontend"), None));
     let t = ticket(&handle, todo).await;
-    assert_eq!((t.status, t.owner.as_deref(), t.assignee.as_deref()), (TicketStatus::Todo, Some("frontend"), None));
+    assert_eq!((t.status, t.owner.as_deref(), t.assignee.as_deref()), (TicketStatus::Todo, Some("engineer"), None));
     // Finished work, and someone else's, untouched.
     let d = ticket(&handle, done).await;
     assert_eq!((d.status, d.owner.as_deref(), d.assignee.as_deref()), (TicketStatus::Done, Some("frontend-2"), Some("frontend-2")));
@@ -788,7 +802,7 @@ async fn closing_a_numbered_member_hands_what_still_names_it_to_its_role() {
 
     // A send-back from review reaches a member still on the team.
     let back = tool(&handle, "pm", "comment", json!({ "id": review, "text": "The footer overlaps at 760px.", "review": "changes" })).await;
-    assert!(!back.is_error && back.text.contains(&format!("Sent T-{review} back to frontend ")), "{back:?}");
+    assert!(!back.is_error && back.text.contains(&format!("Sent T-{review} back to engineer ")), "{back:?}");
     handle.shutdown().await;
 }
 
@@ -815,13 +829,13 @@ async fn at_start_work_still_naming_a_member_that_left_goes_to_its_role_once() {
 
     let (handle, mut events) = runtime::start(config(&engine.bin, &home));
     let seen = until(&mut events, |e| matches!(e, Event::WorkStarted { of: Some(2), ticket, .. } if *ticket == held)).await;
-    assert!(told(&seen, "frontend-2 left: T-2, T-1, T-3, T-4 went to frontend"), "{seen:#?}");
+    assert!(told(&seen, "frontend-2 left: T-2, T-1, T-3, T-4 went to engineer"), "{seen:#?}");
     let h = ticket(&handle, held).await;
-    assert_eq!((h.status, h.owner.as_deref(), h.assignee.as_deref()), (TicketStatus::InProgress, Some("frontend"), Some("frontend")));
+    assert_eq!((h.status, h.owner.as_deref(), h.assignee.as_deref()), (TicketStatus::InProgress, Some("engineer"), Some("frontend")));
     let r = ticket(&handle, review).await;
-    assert_eq!((r.status, r.owner.as_deref(), r.assignee.as_deref()), (TicketStatus::Review, Some("frontend"), None));
+    assert_eq!((r.status, r.owner.as_deref(), r.assignee.as_deref()), (TicketStatus::Review, Some("engineer"), None));
     let t = ticket(&handle, todo).await;
-    assert_eq!((t.status, t.owner.as_deref(), t.assignee.as_deref()), (TicketStatus::Todo, Some("frontend"), None));
+    assert_eq!((t.status, t.owner.as_deref(), t.assignee.as_deref()), (TicketStatus::Todo, Some("engineer"), None));
     let w = ticket(&handle, waiting).await;
     assert_eq!((w.status, w.owner.as_deref(), w.assignee.as_deref()), (TicketStatus::Waiting, Some("frontend"), None));
     handle.shutdown().await;
@@ -858,8 +872,8 @@ async fn nothing_moves_when_no_member_of_the_role_is_left() {
     let before = [ticket(&handle, review).await, ticket(&handle, todo).await];
 
     handle.send(Command::Close { session: 3 });
-    let seen = until(&mut events, |e| matches!(e, Event::Notice { text, .. } if text.contains("no frontend is left"))).await;
-    assert!(told(&seen, "frontend-2 left and no frontend is left on the team: T-1, T-2 wait for one"), "{seen:#?}");
+    let seen = until(&mut events, |e| matches!(e, Event::Notice { text, .. } if text.contains("no engineer is left"))).await;
+    assert!(told(&seen, "frontend-2 left and no engineer is left on the team: T-1, T-2 wait for one"), "{seen:#?}");
     assert!(!seen.iter().any(|e| matches!(e, Event::TicketChanged { .. })), "{seen:#?}");
     assert_eq!([ticket(&handle, review).await, ticket(&handle, todo).await], before);
     handle.shutdown().await;
@@ -887,7 +901,7 @@ async fn a_member_closed_at_work_leaves_its_worktree_to_the_next_member() {
     handle.send(Command::Close { session: 3 });
     until(&mut events, |e| matches!(e, Event::WorkStarted { of: Some(2), ticket: 1, .. })).await;
     let taken = ticket(&handle, 1).await;
-    assert_eq!((taken.owner.as_deref(), taken.assignee.as_deref()), (Some("frontend"), Some("frontend")));
+    assert_eq!((taken.owner.as_deref(), taken.assignee.as_deref()), (Some("engineer"), Some("frontend")), "owned by the role now, taken by its member");
     assert_eq!((taken.branch.clone(), taken.worktree.clone()), (first.branch.clone(), first.worktree.clone()), "the same branch and worktree");
     assert_eq!(std::fs::read_to_string(worktree.join("hero.txt")).unwrap(), "half a hero\n");
     assert!(git(&repo, &["log", "--format=%s", first.branch.as_deref().unwrap()]).contains("T-1 Hero"), "what it did is committed on its branch");

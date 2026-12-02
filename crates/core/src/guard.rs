@@ -97,6 +97,16 @@ const SHELL_SCREEN_FAILURES: [&str; 7] = [
 /// Set in a member's commands' environment: `equipe browser` refuses there.
 pub const MEMBER_ENV: &str = "EQUIPE_MEMBER";
 
+/// A member's commands run in UTC: the machine's own time zone (`date`, a
+/// script's clock) is where equipe runs, not where the person is, and must
+/// never become their time zone in a suggestion.
+pub const MEMBER_TZ: (&str, &str) = ("TZ", "UTC");
+
+/// [`MEMBER_TZ`] as an environment entry.
+pub fn member_tz() -> (String, String) {
+    (MEMBER_TZ.0.to_owned(), MEMBER_TZ.1.to_owned())
+}
+
 /// Whether a command runs for a member, by [`MEMBER_ENV`] as it was found:
 /// on every engine, `equipe browser` refuses then, with [`BROWSER_REFUSED`].
 pub fn run_by_member(env: Option<std::ffi::OsString>) -> bool {

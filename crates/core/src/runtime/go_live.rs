@@ -185,6 +185,12 @@ each landing — else ask the person how it goes live. Until then its landed wor
         let now = now_secs();
         let after = after_words(&tickets);
         let again = "equipe deploys again after the next landing, or at once with `set_deploy` (`deploy_now: true`)";
+        // A cloud team's landing its own deploy didn't put live is still a landing: noted as on main, so the platform's
+        // live versions (`deploy_site`, `crate::cloud_live`) say once they carry it (better-i4c2, 2026-11-27..30: main's
+        // checkout was dirty, so equipe's deploy never ran, and work two live sites carried read as "not live" for days).
+        if crate::go_live::cloud() && !matches!(outcome, Outcome::Went { .. } | Outcome::Gone) {
+            self.note_landing_on_main(squad, &project);
+        }
         match outcome {
             Outcome::Went { command, sha, took, from, merges } => {
                 let short = rules::short(&sha).to_owned();
@@ -195,6 +201,12 @@ each landing — else ask the person how it goes live. Until then its landed wor
                 let url = watch.site.clone();
                 watch.live = Some(sha.clone());
                 let live = Live { sha, at: now, url, environment: None, source: DeploySource::Command };
+                // What went live ticks its go-live items: the tickets of this run and of the merges it brought.
+                let mut went: Vec<TicketId> = tickets.clone();
+                went.extend(merges.iter().flat_map(|m| m.tickets.iter().copied()));
+                went.sort_unstable();
+                went.dedup();
+                self.went_live(squad, &went);
                 self.note_looks(squad, vec![(project, watch, Looked::Live { from, live, merges })]);
                 let line = if back {
                     format!("{name} is live again at {short}: `{command}` succeeded, run {after}.")
@@ -246,6 +258,30 @@ Find out why and get it fixed (a ticket, if it is the project's code); then {aga
                 lane.stuck = Some("deploy_invalid".into());
                 self.tell_invalid(squad, &name, &err);
             }
+            Outcome::NotLive { command, sha, skipped, refused } => {
+                let short = rules::short(&sha).to_owned();
+                let said = |list: &[(String, String)]| list.iter().map(|(app, why)| format!("{app} ({why})")).collect::<Vec<_>>().join(", ");
+                crate::daemon_log!("equipe: {squad}: `{command}` on {short} put nothing live: skipped {}; refused {}", said(&skipped), said(&refused));
+                let lane = self.lanes(squad).entry(key).or_default();
+                lane.finished(Err("nothing went live"), now);
+                let first: Vec<&str> = skipped.iter().filter(|(_, why)| why == rules::NEVER_LIVE).map(|(app, _)| app.as_str()).collect();
+                let line = if first.is_empty() {
+                    format!(
+                        "{name} is NOT live: equipe ran `{command}` on {short} {after}, and it put nothing live — skipped {}; refused {}. Tell \
+the person plainly it is not published yet and what is being fixed, never that it is live or going live.",
+                        if skipped.is_empty() { "none".to_owned() } else { said(&skipped) },
+                        if refused.is_empty() { "none".to_owned() } else { said(&refused) }
+                    )
+                } else {
+                    format!(
+                        "{name} is NOT live yet: `{command}` on {short} skipped {} — never live, so there is no live version to update. \
+A new product's first version goes out public at once: have its member deploy it now from main with the platform's deploy \
+(`deploy_site`, `go_live: true`) and give the person its address once that deploy says it is live.",
+                        first.join(", ")
+                    )
+                };
+                self.brief_pm(squad, line, None);
+            }
             Outcome::Gone => {
                 crate::daemon_log!("equipe: {squad}: {name} has no go-live command any more: nothing deployed");
                 if let Some(lane) = self.lanes(squad).get_mut(&key) {
@@ -262,6 +298,39 @@ Find out why and get it fixed (a ticket, if it is the project's code); then {aga
         self.go_live_schedule(squad, &path);
     }
 
+    /// `project`'s main, as it stands, noted as a landing on main (not live) —
+    /// the merges since what is known live that no record holds yet — so a
+    /// live version of the platform's that contains it carries its tickets.
+    /// Off the loop (git); nothing is told for it.
+    fn note_landing_on_main(&mut self, squad: &str, project: &Path) {
+        let key = key_of(project);
+        let Some(journal) = self.journals.get(squad) else { return };
+        let watch = journal.deploy_watch().remove(&key).unwrap_or_default();
+        let deployed = self.lanes(squad).get(&key).and_then(|l| l.deployed.clone());
+        let Some(from) = watch.live.clone().or(deployed) else { return };
+        let noted: HashSet<TicketId> = self
+            .journals
+            .get(squad)
+            .map(|j| j.deploys().into_iter().filter(|d| d.path.as_path() == project).flat_map(|d| d.tickets).collect())
+            .unwrap_or_default();
+        let (internal, squad, project) = (self.internal.clone(), squad.to_owned(), project.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let Ok(repo) = worktree::repo_root(&project) else { return };
+            let Some((_, head)) = crate::deploys::head(&repo) else { return };
+            if head == from {
+                return;
+            }
+            let merges: Vec<crate::deploys::Merge> =
+                crate::deploys::merges(&repo, &from, &head).into_iter().filter(|m| !m.tickets.is_empty() && m.tickets.iter().any(|t| !noted.contains(t))).collect();
+            if merges.is_empty() {
+                return;
+            }
+            let live = Live { sha: head, at: now_secs(), url: watch.site.clone(), environment: None, source: DeploySource::Main };
+            let looks = vec![(project, watch, Looked::Live { from, live, merges })];
+            let _ = internal.send(Internal::DeploysLooked { squad, looks, declared: Vec::new() });
+        });
+    }
+
     /// Whether work on main is live, as the squad's deploys say
     /// (`crate::requests::Shipped`): the tickets a deploy equipe saw succeed
     /// carried, and the projects that go live only by a deploy — a command
@@ -269,7 +338,7 @@ Find out why and get it fixed (a ticket, if it is the project's code); then {aga
     /// confirmed — with why theirs can't now.
     pub(super) fn shipped(&self, squad: &str) -> crate::requests::Shipped {
         let Some(journal) = self.journals.get(squad) else { return crate::requests::Shipped::default() };
-        let live = journal.deploys().iter().filter(|d| d.source.is_live()).flat_map(|d| d.tickets.iter().copied()).collect();
+        let mut live: std::collections::HashSet<TicketId> = journal.deploys().iter().filter(|d| d.source.is_live()).flat_map(|d| d.tickets.iter().copied()).collect();
         let lanes = self.go_live.get(squad).cloned().unwrap_or_else(|| journal.go_live());
         let mut by_deploy: std::collections::HashMap<String, Option<String>> =
             lanes.into_iter().filter(|(_, l)| l.by_deploy()).map(|(k, l)| (k, l.stuck)).collect();
@@ -278,7 +347,75 @@ Find out why and get it fixed (a ticket, if it is the project's code); then {aga
                 by_deploy.entry(key).or_insert(None);
             }
         }
+        // A cloud team: the platform's live commits say what is live (`crate::cloud_live`).
+        if let Some(carried) = self.cloud_carried(squad) {
+            live.extend(carried.live);
+            for key in carried.by_deploy {
+                by_deploy.entry(key).or_insert(None);
+            }
+        }
         crate::requests::Shipped { live, by_deploy }
+    }
+
+    /// For a cloud team (a platform key on this machine) whose apps' live
+    /// commits are known: what they carry of its landings on main. `None`
+    /// on a desktop squad, or before the platform answered once.
+    pub(super) fn cloud_carried(&self, squad: &str) -> Option<crate::cloud_live::Carried> {
+        let commits = crate::sprint::platform::Platform::discover().and_then(|p| crate::sprint::platform::live_commits_cached(&p))?;
+        if commits.is_empty() {
+            return None;
+        }
+        let journal = self.journals.get(squad)?;
+        Some(crate::cloud_live::carried(&journal.deploys(), &commits))
+    }
+
+    /// Each minute, for a cloud team (`crate::cloud_live`): work the
+    /// platform's live version now carries moves its requests (live, the
+    /// person told as usual); work on main it still lacks past
+    /// [`crate::cloud_live::NOT_LIVE_AFTER`] is brought to the PM, once.
+    pub(super) async fn watch_cloud_live(&mut self, squad: &str) {
+        let Some(carried) = self.cloud_carried(squad) else { return };
+        let before = self.cloud_live_seen.insert(squad.to_owned(), carried.live.clone());
+        let newly: Vec<TicketId> = match &before {
+            Some(b) => carried.live.difference(b).copied().collect(),
+            None => carried.live.iter().copied().collect(),
+        };
+        if !newly.is_empty() {
+            self.requests_of_moved(squad, &newly);
+        }
+        let Some(journal) = self.journals.get(squad) else { return };
+        let mut told = journal.not_live_told();
+        let still: std::collections::HashSet<TicketId> = carried.waiting.iter().map(|(t, _)| *t).collect();
+        let was = told.len();
+        told.retain(|t| still.contains(t));
+        let now = now_secs();
+        let due = crate::cloud_live::due(&carried.waiting, &told, now);
+        if due.is_empty() {
+            if told.len() != was {
+                let _ = journal.set_not_live_told(&told);
+            }
+            return;
+        }
+        let tickets = self.tickets(squad);
+        let due: Vec<(TicketId, String, u64)> = due.into_iter().filter_map(|(t, at)| tickets.iter().find(|x| x.id == t).map(|x| (t, x.title.clone(), at))).collect();
+        told.extend(due.iter().map(|(t, _, _)| *t));
+        if let Some(Err(err)) = self.journals.get(squad).map(|j| j.set_not_live_told(&told)) {
+            crate::daemon_log!("equipe: {squad}: which work the PM was told isn't live wasn't kept: {err}");
+            return;
+        }
+        if due.is_empty() {
+            return;
+        }
+        let Some(pm) = self.pm_of(squad) else { return };
+        // Main goes live by itself after each landing here: its deploy tells the PM how it went (`go_live_ran`).
+        // A nudge to deploy by hand made the PM file tickets only to deploy, and came again after deploys.
+        if crate::go_live::cloud() {
+            crate::daemon_log!("equipe: {squad}: {} landed ticket(s) not on the live site yet; main deploys by itself, no nudge", due.len());
+            return;
+        }
+        let ask = self.autonomy_store(squad).policy.level(Kind::Deploy) == Level::Ask;
+        crate::daemon_log!("equipe: {squad}: {} landed ticket(s) are on main but not on the live site; the PM is told", due.len());
+        self.hand_to_pm(squad, pm, crate::cloud_live::nudge_message(&due, ask, now)).await;
     }
 
     /// The requests `tickets` serve moved: told where they stand now.

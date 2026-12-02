@@ -63,6 +63,16 @@ impl Runtime {
         let cwd = session.work.as_ref().map_or_else(|| session.cwd.clone(), |w| w.cwd.clone());
         roots.extend(session.work.as_ref().and_then(|w| w.sandbox.as_ref()).map(|s| s.path.clone()));
         roots.extend(session.sandbox.as_ref().map(|s| s.path.clone()));
+        // A screenshot the member's browser took lands in equipe's folder for
+        // that browser, not the worktree: it is the member's own all the same
+        // (and kept past it, `visuals::keep`, as any temp folder's).
+        roots.push(browser::squad_output(squad));
+        // The squad's own work places a screen already shows pictures from (`visuals::unseen`): its lanes' temporary
+        // folders (`<home>/tmp/<squad>/t65/shots`) and the worktrees (an earlier ticket's `handin-shots/`). Refusing
+        // these was the most common hand-in failure on hosted teams (2026-11-28..30); the picture is still checked
+        // to be a picture, there. A project's own checkout stays outside: work is shown from where it was made.
+        roots.push(self.config.home.join("tmp").join(squad));
+        roots.push(self.config.home.join("worktrees"));
         (cwd, roots)
     }
 
@@ -73,6 +83,31 @@ impl Runtime {
         // A choice the person can't perceive in the product is the member's to make.
         if let Some((n, why)) = questions.iter().enumerate().find_map(|(n, q)| crate::worth_asking::judge(q).map(|w| (n, w))) {
             return Err(why.said(n + 1));
+        }
+        // A card asks what to do, never with what the team's work would cost (the owner, 2026-11-28).
+        for q in &questions {
+            let text = std::iter::once(q.question.as_str()).chain(q.options.iter().flat_map(|o| [o.label.as_str(), o.description.as_str()])).collect::<Vec<_>>().join("\n");
+            if let Some(said) = super::reply_guard::quotes_cost(&text) {
+                return Err(format!(
+                    "Not asked: the card gives the person a cost estimate for the team's work (“{said}”). Describe each option by what it does, \
+with no amount in money or credits, and ask again. Only a real purchase from another company, like a domain, says its real price."
+                ));
+            }
+        }
+        // Which email or account Google uses is never asked where the platform builds it: the Connect card's sign-in is it.
+        if self.mcp_servers_of(squad).iter().any(|s| s.name == crate::build_ahead::PLATFORM_SERVER) {
+            // Its own work is Google's (the ticket runs google_setup or calendar): any email or account question is about it.
+            let ticket = self.sessions.get(&id).and_then(|s| s.work.as_ref().map(|w| w.ticket));
+            let google_work = ticket
+                .is_some_and(|t| self.tickets(squad).iter().any(|x| x.id == t && crate::build_ahead::google_work(&format!("{}\n{}", x.title, x.body))));
+            if let Some(why) = questions.iter().find_map(|q| crate::build_ahead::google_account_question(&q.question, google_work)) {
+                return Err(why);
+            }
+        }
+        // A non-developer is never asked how the team should work: a retro's changes (each with its `lesson`) are the PM's.
+        if self.autonomy_mode(squad) == equipe_protocol::autonomy::Autonomy::Full && crate::retro::lessons_of(args, questions.len()).lessons.iter().any(|l| !l.trim().is_empty()) {
+            return Err("Not put to the person: they are not a developer, and how the team works is the team's to decide. Make the change yourself with your own tools and keep its lesson in the squad's memory (`remember`, fact \"lessons\"). Ask them only what only they know about their business."
+                .into());
         }
         // A non-developer's squad is never asked for a developer's step, nor to invent the product's admin password.
         if self.autonomy_mode(squad) == equipe_protocol::autonomy::Autonomy::Full {
@@ -104,7 +139,7 @@ their placeholders.",
                 self.save_waiting(pm);
             }
             if let (Some(ticket), Some(journal)) = (ticket, self.journal(squad)) {
-                let _ = journal.ticket_event(ticket, member, "needs a fact", &wanted.join("\n"));
+                let _ = journal.ticket_event(ticket, member, crate::build_ahead::NEEDS_A_FACT, &wanted.join("\n"));
             }
             return Ok(crate::worth_asking::FACT_TO_PM.to_owned());
         }
@@ -366,6 +401,11 @@ min it is taken and comes to you as the answer; if they pick otherwise, change c
             // Growth cards: tickets for the accepted ones, the rest remembered; the PM told what came of each.
             None => Box::pin(self.growth_settled(squad, &set, Some(&answers))).await.unwrap_or(message),
         };
+        // The PM's card answered where the squad runs on its own: who works on placeholders for facts, to hand the answers on now.
+        let message = match self.placeholders_waiting(squad, &set) {
+            Some(line) => format!("{message}\n\n{line}"),
+            None => message,
+        };
         // Its ticket waited for this answer: it goes back to its member with the answers.
         if self.resume_asked(squad, &set, &message).await {
             return;
@@ -374,6 +414,31 @@ min it is taken and comes to you as the answer; if they pick otherwise, change c
             self.note_screen(to);
             Box::pin(self.submit(to, message)).await;
         }
+    }
+
+    /// For an answered card the PM asked, in a squad that runs on its own:
+    /// the open tickets whose members work on placeholders for facts only the
+    /// person knows (`build_ahead`), as the line the PM reads under the
+    /// answers; each is marked handed on, so it is listed once.
+    fn placeholders_waiting(&mut self, squad: &str, set: &QuestionSet) -> Option<String> {
+        let by_pm = self.sessions.get(&set.session).map_or_else(|| self.pm_of(squad).and_then(|pm| self.sessions.get(&pm)).and_then(|s| s.member.as_ref()).is_some_and(|m| m.name == set.member), Session::is_pm);
+        if !by_pm || self.autonomy_mode(squad) != equipe_protocol::autonomy::Autonomy::Full {
+            return None;
+        }
+        let open: Vec<Ticket> = self.tickets(squad).iter().filter(|t| !matches!(t.status, TicketStatus::Done | TicketStatus::Cancelled)).cloned().collect();
+        let journal = self.journal(squad)?;
+        let mut waiting = Vec::new();
+        for t in open {
+            let record = journal.ticket_entries(t.id).unwrap_or_default();
+            let facts = crate::build_ahead::facts_open(record.iter().map(|e| (e.kind.as_str(), e.text.as_str())));
+            if !facts.is_empty() {
+                waiting.push(crate::build_ahead::OnPlaceholders { ticket: t.id, title: t.title.clone(), owner: t.owner.clone(), facts });
+            }
+        }
+        for w in &waiting {
+            let _ = journal.ticket_event(w.ticket, "equipe", crate::build_ahead::FACTS_ANSWERED, "the person answered the PM's card; the PM hands it on");
+        }
+        crate::build_ahead::placeholders_line(&waiting)
     }
 
     /// Add `entry` to the person's design taste in the squad's memory, as

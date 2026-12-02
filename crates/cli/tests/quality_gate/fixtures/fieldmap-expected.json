@@ -1,0 +1,322 @@
+[
+ {
+  "name": "Alder Creek Park - Field 1",
+  "address": "4120 SE Alder Creek Rd",
+  "surface": "Turf",
+  "size": "11v11",
+  "lat": 45.54411,
+  "lng": -122.7725
+ },
+ {
+  "name": "Alder Creek Park - Field 2",
+  "address": "4120 SE Alder Creek Rd",
+  "surface": "Turf",
+  "size": "11v11",
+  "lat": 45.54531,
+  "lng": -122.77126
+ },
+ {
+  "name": "Alder Creek Park - Field 3",
+  "address": "4120 SE Alder Creek Rd",
+  "surface": "Grass",
+  "size": "11v11",
+  "lat": 45.54638,
+  "lng": -122.77261
+ },
+ {
+  "name": "Alder Creek Park - Field 4",
+  "address": "4120 SE Alder Creek Rd",
+  "surface": "Grass",
+  "size": "7v7",
+  "lat": 45.54757,
+  "lng": -122.77127
+ },
+ {
+  "name": "Bramble Hill Sports Complex - Field 1",
+  "address": "9800 NE Bramble Hill Dr",
+  "surface": "Turf",
+  "size": "7v7",
+  "lat": 45.43249,
+  "lng": -122.72015
+ },
+ {
+  "name": "Bramble Hill Sports Complex - Field 2",
+  "address": "9800 NE Bramble Hill Dr",
+  "surface": "Grass",
+  "size": "11v11",
+  "lat": 45.43341,
+  "lng": -122.7189
+ },
+ {
+  "name": "Bramble Hill Sports Complex - Field 3",
+  "address": "9800 NE Bramble Hill Dr",
+  "surface": "Grass",
+  "size": "9v9",
+  "lat": 45.43459,
+  "lng": -122.72011
+ },
+ {
+  "name": "Bramble Hill Sports Complex - Field 4",
+  "address": "9800 NE Bramble Hill Dr",
+  "surface": "Grass",
+  "size": "9v9",
+  "lat": 45.43568,
+  "lng": -122.71889
+ },
+ {
+  "name": "Bramble Hill Sports Complex - Field 5",
+  "address": "9800 NE Bramble Hill Dr",
+  "surface": "Grass",
+  "size": "9v9",
+  "lat": 45.43676,
+  "lng": -122.72009
+ },
+ {
+  "name": "Bramble Hill Sports Complex - Field 6",
+  "address": "9800 NE Bramble Hill Dr",
+  "surface": "Grass",
+  "size": "7v7",
+  "lat": 45.43788,
+  "lng": -122.71891
+ },
+ {
+  "name": "Cedar Flats Park - Field 1",
+  "address": "215 N Cedar Flats Ave",
+  "surface": "Grass",
+  "size": "9v9",
+  "lat": 45.43873,
+  "lng": -122.64117
+ },
+ {
+  "name": "Cedar Flats Park - Field 2",
+  "address": "215 N Cedar Flats Ave",
+  "surface": "Grass",
+  "size": "7v7",
+  "lat": 45.43983,
+  "lng": -122.63997
+ },
+ {
+  "name": "Cedar Flats Park - Field 3",
+  "address": "215 N Cedar Flats Ave",
+  "surface": "Turf",
+  "size": "11v11",
+  "lat": 45.44097,
+  "lng": -122.64121
+ },
+ {
+  "name": "Dunmore Fields - Field 1",
+  "address": "7731 SW Dunmore Ln",
+  "surface": "Grass",
+  "size": "9v9",
+  "lat": 45.53385,
+  "lng": -122.75254
+ },
+ {
+  "name": "Dunmore Fields - Field 2",
+  "address": "7731 SW Dunmore Ln",
+  "surface": "Turf",
+  "size": "7v7",
+  "lat": 45.53496,
+  "lng": -122.75121
+ },
+ {
+  "name": "Dunmore Fields - Field 3",
+  "address": "7731 SW Dunmore Ln",
+  "surface": "Turf",
+  "size": "9v9",
+  "lat": 45.53619,
+  "lng": -122.75263
+ },
+ {
+  "name": "Dunmore Fields - Field 4",
+  "address": "7731 SW Dunmore Ln",
+  "surface": "Turf",
+  "size": "7v7",
+  "lat": 45.53717,
+  "lng": -122.75122
+ },
+ {
+  "name": "Elkhorn Meadow - Field 1",
+  "address": "3300 NE Elkhorn Way",
+  "surface": "Grass",
+  "size": "11v11",
+  "lat": 45.46106,
+  "lng": -122.70403
+ },
+ {
+  "name": "Elkhorn Meadow - Field 2",
+  "address": "3300 NE Elkhorn Way",
+  "surface": "Grass",
+  "size": "11v11",
+  "lat": 45.46211,
+  "lng": -122.70272
+ },
+ {
+  "name": "Elkhorn Meadow - Field 3",
+  "address": "3300 NE Elkhorn Way",
+  "surface": "Turf",
+  "size": "7v7",
+  "lat": 45.46327,
+  "lng": -122.70401
+ },
+ {
+  "name": "Fernwood School - Field 1",
+  "address": "1460 SE Fernwood St",
+  "surface": "Turf",
+  "size": "7v7",
+  "lat": 45.58754,
+  "lng": -122.76413
+ },
+ {
+  "name": "Fernwood School - Field 2",
+  "address": "1460 SE Fernwood St",
+  "surface": "Turf",
+  "size": "11v11",
+  "lat": 45.5885,
+  "lng": -122.76281
+ },
+ {
+  "name": "Glenrose Park - Field 1",
+  "address": "602 NW Glenrose Blvd",
+  "surface": "Grass",
+  "size": "7v7",
+  "lat": 45.46692,
+  "lng": -122.71853
+ },
+ {
+  "name": "Glenrose Park - Field 2",
+  "address": "602 NW Glenrose Blvd",
+  "surface": "Turf",
+  "size": "7v7",
+  "lat": 45.46811,
+  "lng": -122.71717
+ },
+ {
+  "name": "Glenrose Park - Field 3",
+  "address": "602 NW Glenrose Blvd",
+  "surface": "Grass",
+  "size": "9v9",
+  "lat": 45.46905,
+  "lng": -122.71858
+ },
+ {
+  "name": "Glenrose Park - Field 4",
+  "address": "602 NW Glenrose Blvd",
+  "surface": "Turf",
+  "size": "9v9",
+  "lat": 45.4702,
+  "lng": -122.71729
+ },
+ {
+  "name": "Harbor View Park - Field 1",
+  "address": "88 N Harbor View Rd",
+  "surface": "Grass",
+  "size": "9v9",
+  "lat": 45.55493,
+  "lng": -122.55323
+ },
+ {
+  "name": "Harbor View Park - Field 2",
+  "address": "88 N Harbor View Rd",
+  "surface": "Grass",
+  "size": "11v11",
+  "lat": 45.55602,
+  "lng": -122.55192
+ },
+ {
+  "name": "Harbor View Park - Field 3",
+  "address": "88 N Harbor View Rd",
+  "surface": "Grass",
+  "size": "7v7",
+  "lat": 45.55719,
+  "lng": -122.55309
+ },
+ {
+  "name": "Ironwood Commons - Field 1",
+  "address": "5150 SE Ironwood Ct",
+  "surface": "Grass",
+  "size": "9v9",
+  "lat": 45.58984,
+  "lng": -122.65296
+ },
+ {
+  "name": "Ironwood Commons - Field 2",
+  "address": "5150 SE Ironwood Ct",
+  "surface": "Turf",
+  "size": "9v9",
+  "lat": 45.59099,
+  "lng": -122.65164
+ },
+ {
+  "name": "Ironwood Commons - Field 3",
+  "address": "5150 SE Ironwood Ct",
+  "surface": "Grass",
+  "size": "7v7",
+  "lat": 45.59206,
+  "lng": -122.65301
+ },
+ {
+  "name": "Ironwood Commons - Field 4",
+  "address": "5150 SE Ironwood Ct",
+  "surface": "Turf",
+  "size": "7v7",
+  "lat": 45.59306,
+  "lng": -122.65175
+ },
+ {
+  "name": "Juniper Ridge Park - Field 1",
+  "address": "2777 SW Juniper Ridge Rd",
+  "surface": "Grass",
+  "size": "7v7",
+  "lat": 45.48174,
+  "lng": -122.6038
+ },
+ {
+  "name": "Juniper Ridge Park - Field 2",
+  "address": "2777 SW Juniper Ridge Rd",
+  "surface": "Grass",
+  "size": "7v7",
+  "lat": 45.48277,
+  "lng": -122.60257
+ },
+ {
+  "name": "Juniper Ridge Park - Field 3",
+  "address": "2777 SW Juniper Ridge Rd",
+  "surface": "Grass",
+  "size": "9v9",
+  "lat": 45.4838,
+  "lng": -122.60388
+ },
+ {
+  "name": "Kestrel Point - Field 1",
+  "address": "1190 NE Kestrel Point Dr",
+  "surface": "Grass",
+  "size": "7v7",
+  "lat": 45.43181,
+  "lng": -122.75074
+ },
+ {
+  "name": "Kestrel Point - Field 2",
+  "address": "1190 NE Kestrel Point Dr",
+  "surface": "Grass",
+  "size": "7v7",
+  "lat": 45.43296,
+  "lng": -122.74951
+ },
+ {
+  "name": "Larkspur Middle School - Field 1",
+  "address": "4045 N Larkspur Ave",
+  "surface": "Grass",
+  "size": "11v11",
+  "lat": 45.58393,
+  "lng": -122.57285
+ },
+ {
+  "name": "Larkspur Middle School - Field 2",
+  "address": "4045 N Larkspur Ave",
+  "surface": "Turf",
+  "size": "7v7",
+  "lat": 45.58501,
+  "lng": -122.5716
+ }
+]

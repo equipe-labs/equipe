@@ -1078,6 +1078,40 @@ async fn a_members_skills_load_as_a_plugin_and_its_charter_keeps_only_their_inde
 }
 
 #[tokio::test]
+async fn the_machines_credentials_are_told_in_the_briefing_once_and_the_charter_stays_the_same() {
+    // The machine's credentials are probed in the background and often not known yet at a wake's first turn, and
+    // Claude Code keeps the system prompt a conversation began with: in the charter, a conversation begun before the
+    // probe answered never heard of them. They are a block in front of the message instead, the charter unchanged.
+    let (claude, recorded) = recording_claude(&answering("ok"));
+    let cwd = scratch("cwd");
+    let home = squad_home(&[&cwd]);
+    std::fs::create_dir_all(home.join("person/.aws")).unwrap();
+    std::fs::write(home.join("person/.aws/config"), "[profile example-read]\ncredential_process = /usr/local/bin/fake-helper --role read\n").unwrap();
+    let (handle, mut events) = runtime::start(with_tools(&claude, &home));
+    add(&handle, &mut events, 1, member(&cwd, "pm")).await;
+    handle.send(Command::Submit { session: 1, text: "plan the site".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::TurnEnded { .. })).await;
+    let first = calls(&recorded).remove(0);
+    let charter = arg(&first, "--append-system-prompt").unwrap().to_owned();
+    assert!(!charter.contains("Credentials already on this machine"), "{charter}");
+    let prompt = arg(&first, "-p").unwrap();
+    assert!(prompt.contains("[equipe: Credentials already on this machine (names only, checked by equipe): AWS: example-read (read, non-interactive)"), "{prompt}");
+    assert!(!prompt.contains("fake-helper"), "a profile's command is never repeated: {prompt}");
+
+    // The same conversation goes on: the same charter, and the credentials as told.
+    handle.send(Command::Submit { session: 1, text: "and the app?".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::TurnEnded { .. })).await;
+    let again = calls(&recorded).pop().unwrap();
+    assert_eq!(arg(&again, "--resume"), Some("sess-1"));
+    assert_eq!(arg(&again, "--append-system-prompt"), Some(charter.as_str()), "the same system prompt, turn after turn");
+    assert!(!arg(&again, "-p").unwrap().contains("Credentials already"), "{again:?}");
+    // The rules in force: told whole in the conversation's first turn, after the charter it keeps, then not again.
+    assert!(prompt.contains("[equipe: Rules in force now (rules v") && prompt.contains("[equipe operator]"), "{prompt}");
+    assert!(!arg(&again, "-p").unwrap().contains("Rules in force now"), "{again:?}");
+    handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn members_are_named_by_role_and_told_who_else_is_on_the_team() {
     let (claude, recorded) = recording_claude(&answering("ok"));
     let cwd = scratch("cwd");
@@ -1422,7 +1456,7 @@ async fn work_not_on_main_says_why_can_be_kept_on_its_branch_and_settles_when_no
         let journal = Journal::for_squad(&home, "acme").unwrap();
         for id in [1, 2, 3] {
             let made = journal
-                .create_ticket(&Ticket {
+                .create_ticket(&Ticket { extra: false, summary: None,
                     id: 0,
                     title: format!("Piece {id}"),
                     body: "-".into(),
@@ -1444,6 +1478,8 @@ async fn work_not_on_main_says_why_can_be_kept_on_its_branch_and_settles_when_no
                     asks: vec![],
                     label: None, remaining: Vec::new(), images: Vec::new(),
                     updated_at: None,
+                    started_at: None,
+                    app: None,
                     priority: Default::default(), rank: 0,
                 })
                 .unwrap();
@@ -1511,7 +1547,7 @@ async fn dependencies_that_conflict_hold_the_ticket_and_say_why() {
         let journal = Journal::for_squad(&home, "acme").unwrap();
         for id in [1, 2] {
             let made = journal
-                .create_ticket(&Ticket {
+                .create_ticket(&Ticket { extra: false, summary: None,
                     id: 0,
                     title: format!("Piece {id}"),
                     body: "-".into(),
@@ -1533,6 +1569,8 @@ async fn dependencies_that_conflict_hold_the_ticket_and_say_why() {
                     asks: vec![],
                     label: None, remaining: Vec::new(), images: Vec::new(),
                     updated_at: None,
+                    started_at: None,
+                    app: None,
                     priority: Default::default(), rank: 0,
                 })
                 .unwrap();
@@ -1692,6 +1730,60 @@ async fn a_member_who_leaves_puts_its_ticket_back_for_someone_else() {
 /// `ticket` has gone to `waiting`.
 fn is_waiting(e: &Event, id: u32) -> bool {
     matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == id && ticket.status == TicketStatus::Waiting)
+}
+
+/// Build ahead (`build_ahead`): on a hosted team's squad, whose members have equipe's platform tools, connecting an outside
+/// business account never puts a ticket down — one Connect card and the rest built now — while a real gate still can.
+#[tokio::test]
+async fn on_a_hosted_team_connecting_an_outside_account_never_puts_the_ticket_down() {
+    let repo = repo();
+    let (claude, _recorded) = recording_claude(&working_turn("WIP.md"));
+    let (handle, mut events) = runtime::start(config(&claude, &squad_home(&[&repo]), false));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+    tool(&handle, "pm", "create_ticket", serde_json::json!({ "title": "Let players pay when they book", "body": "-", "owner": "frontend" })).await;
+    until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
+    let stripe = serde_json::json!({ "ask": "Connect your Stripe", "effort_minutes": 1, "needs": ["Connect your Stripe in Growth > Payments so customers can pay"] });
+    // The hosted team's platform tools (they carry ask_to_connect).
+    let platform = equipe_core::squad_mcp::stdio_server("equipe-platform", &["node".to_owned(), "/nonexistent/platform-mcp/server.mjs".to_owned()], None).unwrap();
+    handle.send(Command::AddMcpServer { squad: "acme".into(), server: platform, sign_in: false });
+    let refused = tool_on(&handle, "frontend", 1, "block_on_person", stripe).await;
+    assert!(refused.is_error && refused.text.contains("ask_to_connect") && refused.text.contains("enable_payments") && refused.text.contains("opens soon"), "{refused:?}");
+    let still = handle.snapshot("acme").await.tickets.into_iter().find(|t| t.id == 1).unwrap();
+    assert_eq!(still.status, TicketStatus::InProgress, "the ticket stays with its member, being built");
+    // A token only the person can issue still gates the work.
+    let token = tool_on(&handle, "frontend", 1, "block_on_person", serde_json::json!({ "ask": "Issue a GitHub token", "effort_minutes": 2, "needs": ["Issue a GitHub token with repo scope"] })).await;
+    assert!(!token.is_error, "{token:?}");
+    handle.shutdown().await;
+}
+
+/// Build ahead: the person's answers to the PM's fact card come back to the PM with the members working on placeholders,
+/// once, so each swaps them at once.
+#[tokio::test]
+async fn answers_to_the_pms_fact_card_name_the_members_on_placeholders_once() {
+    use equipe_core::protocol::autonomy::Autonomy;
+    let repo = repo();
+    let (claude, recorded) = recording_claude(&working_turn("WIP.md"));
+    let (handle, mut events) = runtime::start(config(&claude, &squad_home(&[&repo]), false));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+    tool(&handle, "pm", "create_ticket", serde_json::json!({ "title": "Show the packages with prices", "body": "-", "owner": "frontend" })).await;
+    until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
+    handle.send(Command::SetAutonomyMode { squad: "acme".into(), mode: Autonomy::Full });
+    until(&mut events, |e| matches!(e, Event::AutonomyChanged { state, .. } if state.mode == Autonomy::Full)).await;
+    let fact = tool_on(&handle, "frontend", 1, "ask_decision", serde_json::json!({ "questions": [{ "question": "What are the real package prices?" }] })).await;
+    assert!(!fact.is_error && fact.text.contains("placeholder"), "{fact:?}");
+    // The PM asks the person once; the person answers.
+    let asked = tool(&handle, "pm", "ask_decision", serde_json::json!({ "questions": [{ "question": "What do your packages cost?" }] })).await;
+    assert!(asked.text.starts_with("Asked"), "{}", asked.text);
+    let seen = until(&mut events, |e| matches!(e, Event::QuestionsAsked { .. })).await;
+    let set = seen.iter().find_map(|e| if let Event::QuestionsAsked { questions, .. } = e { Some(questions.clone()) } else { None }).unwrap();
+    let answer = equipe_core::protocol::decide::Answer { other: Some("Single review $49, monthly $149".into()), ..Default::default() };
+    handle.send(Command::AnswerQuestions { squad: "acme".into(), id: set.id, answers: vec![answer], about: None });
+    let call = latest_call(&recorded, |p| p.contains("placeholders for facts")).await;
+    let prompt = arg(&call, "-p").unwrap();
+    assert!(prompt.contains("T-1 · Show the packages with prices (frontend)") && prompt.contains("What are the real package prices?") && prompt.contains("`comment`"), "{prompt}");
+    handle.shutdown().await;
 }
 
 #[tokio::test]
@@ -1943,6 +2035,34 @@ async fn memos_and_the_pms_briefing_survive_a_restart() {
     handle.send(Command::Submit { session: 1, text: "status?".into(), about: None });
     let turn = until(&mut events, |e| matches!(e, Event::TurnEnded { session: 1, .. })).await;
     assert_eq!(text_of(&turn), "briefed");
+}
+
+#[tokio::test]
+async fn a_reply_showing_a_picture_that_is_gone_is_told_to_show_it_again_once() {
+    // The PM shows a logo whose file isn't there; told so, it shows it again — the same gone file, so it is
+    // not told twice in a row.
+    let claude = fake_claude(
+        true,
+        &format!(
+            "case \"$*\" in *\"can't see\"*) T='Again: ![Logo](/nonexistent/equipe-test/logo.png)';; *) T='Here it is: ![Logo](/nonexistent/equipe-test/logo.png)';; esac\n{}",
+            answering("$T")
+        ),
+    );
+    let cwd = scratch("cwd");
+    let home = squad_home(&[&cwd]);
+    let (handle, mut events) = runtime::start(config(&claude, &home, true));
+    add(&handle, &mut events, 1, member(&cwd, "pm")).await;
+    handle.send(Command::Submit { session: 1, text: "Can I see the logo?".into(), about: None });
+    let first = until(&mut events, |e| matches!(e, Event::TurnEnded { session: 1, .. })).await;
+    assert!(text_of(&first).starts_with("Here it is"), "{first:#?}");
+    // Told at once, in a turn of its own the person never sees as their message.
+    let second = until(&mut events, |e| matches!(e, Event::TurnEnded { session: 1, .. })).await;
+    assert!(text_of(&second).starts_with("Again"), "{}", text_of(&second));
+    assert!(!second.iter().any(|e| matches!(e, Event::UserMessage { .. })), "{second:?}");
+    // The same gone picture again: no third turn.
+    let third = tokio::time::timeout(Duration::from_millis(1500), until(&mut events, |e| matches!(e, Event::TurnEnded { session: 1, .. }))).await;
+    assert!(third.is_err(), "told only once for the same pictures");
+    handle.shutdown().await;
 }
 
 #[tokio::test]
@@ -3273,6 +3393,7 @@ async fn at_its_desk_the_projects_are_only_read_and_other_squads_folders_not_at_
     // `equipe browser` is refused by the engine's own rules too, by name and by path.
     let refused: Vec<&str> = call.iter().skip_while(|a| *a != "--disallowedTools").skip(1).take_while(|a| !a.starts_with("--")).map(String::as_str).collect();
     assert!(refused.contains(&"Bash(equipe browser:*)") && refused.contains(&"Bash(/opt/equipe browser:*)"), "{refused:?}");
+    assert!(!refused.contains(&"mcp__equipe-platform__google_setup"), "the building member runs Google's setup: {refused:?}");
     // Its commands know they are a member's, and its charter needn't say what the guard refuses.
     assert_eq!(std::fs::read_to_string(seen.join("member")).unwrap(), "frontend");
     assert_eq!(std::fs::read_to_string(seen.join("engine")).unwrap(), "claude", "and the engine they run on, outside its sandbox too");
@@ -3300,6 +3421,13 @@ async fn at_its_desk_the_projects_are_only_read_and_other_squads_folders_not_at_
     assert_eq!(peek["behavior"], "deny");
     assert!(peek["message"].as_str().unwrap().contains("private"), "{peek}");
     assert!(handle.snapshot("acme").await.approvals.is_empty(), "nothing was put to the person");
+
+    // The PM never runs Google's setup itself: the canary's PM did, for an app not built yet (2026-11-28).
+    handle.send(Command::Submit { session: 1, text: "Add Google sign-in".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::TurnEnded { session: 1, .. })).await;
+    let pm = calls(&recorded).pop().unwrap();
+    let refused: Vec<&str> = pm.iter().skip_while(|a| *a != "--disallowedTools").skip(1).take_while(|a| !a.starts_with("--")).map(String::as_str).collect();
+    assert!(refused.contains(&"mcp__equipe-platform__google_setup"), "{refused:?}");
 }
 
 #[tokio::test]
@@ -4381,7 +4509,7 @@ async fn a_members_model_changes_between_turns_and_its_conversation_carries_on()
     let cwd = scratch("model");
     let (claude, recorded) = recording_claude(&answering("ok"));
     let (handle, mut events) = runtime::start(with_tools(&claude, &squad_home(&[&cwd])));
-    add(&handle, &mut events, 1, member(&cwd, "frontend")).await;
+    add(&handle, &mut events, 1, member(&cwd, "data")).await;
     handle.send(Command::Submit { session: 1, text: "one".into(), about: None });
     until(&mut events, |e| matches!(e, Event::TurnEnded { .. })).await;
     handle.send(Command::SetModel { session: 1, model: "opus".into() });
@@ -4399,7 +4527,7 @@ async fn an_alias_stays_what_is_asked_for_while_the_screens_hear_what_it_ran_as(
     let cwd = scratch("alias");
     let (claude, recorded) = recording_claude(&answering("ok"));
     let (handle, mut events) = runtime::start(with_tools(&claude, &squad_home(&[&cwd])));
-    add(&handle, &mut events, 1, member(&cwd, "frontend")).await;
+    add(&handle, &mut events, 1, member(&cwd, "data")).await;
     handle.send(Command::Submit { session: 1, text: "one".into(), about: None });
     let seen = until(&mut events, |e| matches!(e, Event::TurnEnded { .. })).await;
     // The engine named what `sonnet` is on this machine; the member is still set to `sonnet`.
@@ -4421,7 +4549,8 @@ async fn a_new_member_starts_with_the_model_and_effort_the_person_set_for_its_ro
     let default = RoleModel { role: "frontend".into(), engine: Engine::Claude, model: Some("claude-opus-5-5".into()), effort: Some("max".into()) };
     handle.send(Command::SetRoleModel { squad: "acme".into(), default: default.clone() });
     until(&mut events, |e| matches!(e, Event::RoleModelsChanged { defaults, .. } if defaults.len() == 1)).await;
-    assert_eq!(handle.snapshot("acme").await.role_models, [default]);
+    // A frontend's default is the software engineer's.
+    assert_eq!(handle.snapshot("acme").await.role_models, [RoleModel { role: "engineer".into(), ..default }]);
     add(&handle, &mut events, 1, member(&cwd, "frontend")).await;
     handle.send(Command::Submit { session: 1, text: "one".into(), about: None });
     until(&mut events, |e| matches!(e, Event::TurnEnded { .. })).await;
@@ -4451,8 +4580,8 @@ async fn a_role_set_to_a_providers_model_starts_its_new_members_on_it_on_codexs_
     let seen = until(&mut events, started(1)).await;
     let Some(Event::SessionStarted { engine: Engine::Codex, model: Some(on), .. }) = seen.last() else { panic!("{seen:#?}") };
     assert_eq!(on, &model);
-    // Another role keeps Claude Code.
-    handle.send(Command::Start { session: 2, spec: member(&cwd, "backend") });
+    // Another role keeps Claude Code (a backend would be the same engineer).
+    handle.send(Command::Start { session: 2, spec: member(&cwd, "designer") });
     let seen = until(&mut events, started(2)).await;
     assert!(matches!(seen.last(), Some(Event::SessionStarted { engine: Engine::Claude, .. })), "{seen:#?}");
 }
@@ -5414,6 +5543,28 @@ fn notice_to(events: &[Event], session: u64) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn a_ticket_for_an_old_engineer_role_goes_to_the_software_engineer() {
+    // A squad made after the one-builder change has an `engineer`; platform signals, older PMs and screens still say
+    // `frontend` or `backend` (children-targeti-b80x, 2026-11-30: "No one called frontend on the squad").
+    let cwd = scratch("cwd");
+    let claude = fake_claude(true, "exec sleep 30");
+    let (handle, mut events) = runtime::start(config(&claude, &squad_home(&[&cwd]), false));
+    add(&handle, &mut events, 1, member(&cwd, "pm")).await;
+    add(&handle, &mut events, 2, member(&cwd, "engineer")).await;
+    let refused = |e: &Event| matches!(e, Event::Error { session: None, .. });
+    handle.send(Command::CreateTicket { squad: "acme".into(), draft: draft("Fix the form", Some("frontend")) });
+    // Made, and taken up by the engineer (in a run of its own).
+    let seen = until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::InProgress) || refused(e)).await;
+    assert!(!seen.iter().any(refused), "{seen:#?}");
+    handle.send(Command::CreateTicket { squad: "acme".into(), draft: draft("Speed up the API", Some("backend")) });
+    let seen = until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 2) || refused(e)).await;
+    assert!(!seen.iter().any(refused), "{seen:#?}");
+    // A role nobody holds is still refused.
+    handle.send(Command::CreateTicket { squad: "acme".into(), draft: draft("Logo", Some("designer")) });
+    assert_eq!(error_text(&until(&mut events, |e| matches!(e, Event::Error { .. })).await), "No one called designer on the squad.");
+}
+
+#[tokio::test]
 async fn the_person_writes_a_ticket_its_owner_takes_it_and_the_pm_hears_with_its_next_message() {
     let cwd = scratch("cwd");
     let (claude, recorded) = recording_claude(&answering("ok"));
@@ -6119,9 +6270,7 @@ async fn screens_in_design_qa(recorded: &Path, handle: &Handle, events: &mut Unb
     let Some(Event::WorkStarted { workspace: Some(ws), .. }) = started.last() else { panic!("{started:#?}") };
     exists(&ws.path.join("shot.png")).await;
 
-    // With a designer on the squad, an engineer says whether users see the change — and shows it.
-    let unsaid = tool(handle, "frontend", "submit_for_review", serde_json::json!({ "summary": "Settings built." })).await;
-    assert!(unsaid.is_error && unsaid.text.contains("changes_screens"), "{unsaid:?}");
+    // With a designer on the squad, an engineer says users see the change — and shows it.
     let unseen = tool(handle, "frontend", "submit_for_review", serde_json::json!({ "summary": "Settings built.", "changes_screens": true })).await;
     assert!(unseen.is_error && unseen.text.contains("screenshot"), "{unseen:?}");
     let unchecked = tool(handle, "frontend", "submit_for_review", serde_json::json!({ "summary": "Settings built.", "changes_screens": true, "images": ["shot.png"] })).await;
@@ -6492,6 +6641,94 @@ async fn in_risk_batch_a_definite_failure_is_refused_to_its_engineer_and_a_waive
 }
 
 #[tokio::test]
+async fn a_hand_in_whose_main_action_does_not_work_yet_gets_no_design_qa_and_the_pm_hears_function_first() {
+    use equipe_core::design_qa::{GateMode, Mode};
+    let site = repo();
+    let (claude, recorded) = recording_claude(&screenshot_turn());
+    let home = squad_home(&[&site]);
+    let bin = precheck_stand_in_for(&home, Mode::RiskBatch, GateMode::Shadow, precheck_report(true, serde_json::json!([])));
+    let (handle, mut events) = runtime::start(Config { equipe_binary: Some(bin), ..config(&claude, &home, false) });
+    add(&handle, &mut events, 1, member(&site, "pm")).await;
+    add(&handle, &mut events, 2, member(&site, "frontend")).await;
+    add(&handle, &mut events, 3, member(&site, "designer")).await;
+    tool(&handle, "pm", "create_ticket", serde_json::json!({ "title": "Booking site", "body": "Teams book a keeper; the form saves.", "owner": "frontend" })).await;
+    let started = until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
+    let Some(Event::WorkStarted { workspace: Some(ws), .. }) = started.last() else { panic!("{started:#?}") };
+    exists(&ws.path.join("shot.png")).await;
+    let handed = tool(&handle, "frontend", "submit_for_review", serde_json::json!({
+        "summary": "Site built and live.",
+        "changes_screens": true,
+        "images": ["shot.png"],
+        "screen_checks": ["languages", "widths", "light_dark", "large_text"],
+        "left": "The booking form doesn't save on the live site yet.",
+    })).await;
+    assert!(!handed.is_error && handed.text.contains("no design") && handed.text.contains("the PM decides"), "{handed:?}");
+    // In review, held by nothing: no precheck, no design QA ticket, no designer turn.
+    let seen = until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::Review)).await;
+    let t1 = ticket_changed(&seen).into_iter().rev().find(|t| t.id == 1).unwrap();
+    assert_eq!(t1.design_qa, None, "{t1:#?}");
+    assert!(t1.note.as_deref().is_some_and(|n| n.contains("Left to do: The booking form doesn't save")), "{:?}", t1.note);
+    // The PM is told to get the function fixed first, never polish.
+    let call = latest_call(&recorded, |p| p.contains("Function before polish")).await;
+    let prompt = arg(&call, "-p").unwrap();
+    assert!(prompt.contains("T-1") && prompt.contains("doesn't save on the live site yet"), "{prompt}");
+    let journal = Journal::for_squad(&home, "acme").unwrap();
+    assert!(journal.design_qa_run(1).is_none() && journal.ticket(2).unwrap().is_none(), "no design QA of a change whose main action is broken");
+    handle.shutdown().await;
+}
+
+/// A first version's precheck report: a screen the UI map had no picture of (no base to compare with) and many
+/// UI files off the map — what made every hand-in of one customer's first version call a designer again.
+fn first_version_report() -> serde_json::Value {
+    let unmapped: Vec<String> = (0..76).map(|i| format!("src/components/C{i}.tsx")).collect();
+    serde_json::json!({
+        "schema": 1,
+        "touched": ["site/home"],
+        "conditions": ["390.light.normal"],
+        "shots": [{ "key": "site/home/default", "condition": "390.light.normal", "picture": "/tmp/home.png" }],
+        "unmapped": unmapped,
+        "findings": [],
+    })
+}
+
+#[tokio::test]
+async fn a_first_version_a_designer_sent_back_is_rechecked_by_its_precheck_not_another_designer_round() {
+    use equipe_core::design_qa::{GateMode, Mode};
+    let (handle, mut events, _recorded, home) = hand_in_in_mode(Mode::RiskBatch, GateMode::Shadow, first_version_report(), "Build the booking site.", |_| {}).await;
+    // Round 1: new screens, a designer looks now.
+    until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 2, .. })).await;
+    let run = Journal::for_squad(&home, "acme").unwrap().design_qa_run(2).unwrap();
+    assert_eq!((run.route.as_deref(), run.risk.as_deref()), (Some("per_ticket"), Some("new_screens,unmapped_large")));
+    let sent = tool(&handle, "designer", "design_qa", serde_json::json!({ "verdict": "changes", "findings": "One real defect.", "checked": ["390"], "blockers": ["The two choice cards in the booking form show no text."] })).await;
+    assert!(!sent.is_error, "{sent:?}");
+    let again = until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
+    let Some(Event::WorkStarted { workspace: Some(ws), .. }) = again.last() else { panic!("{again:#?}") };
+    // Round 2: fixed (a new commit) and handed in again. The same new screens were seen on round 1: no second designer turn.
+    std::fs::write(ws.path.join("choice-cards.txt"), "labels drawn").unwrap();
+    for args in [&["add", "-A"][..], &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "fix the choice cards"][..]] {
+        assert!(std::process::Command::new("git").arg("-C").arg(&ws.path).args(args).status().unwrap().success());
+    }
+    let handed = tool_on(&handle, "frontend", 1, "submit_for_review", serde_json::json!({
+        "summary": "The choice cards show their text.",
+        "changes_screens": true,
+        "images": ["shot.png"],
+        "screen_checks": ["languages", "widths", "light_dark", "large_text"],
+    })).await;
+    assert!(!handed.is_error, "{handed:?}");
+    let seen = until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::Review && ticket.design_qa.is_none())).await;
+    assert!(!seen.iter().any(|e| matches!(e, Event::WorkStarted { ticket: 3, .. })), "no second designer round");
+    let journal = Journal::for_squad(&home, "acme").unwrap();
+    assert!(journal.ticket(3).unwrap().is_none(), "no second design QA ticket");
+    let run = journal.design_qa_run(1).unwrap();
+    assert_eq!((run.round, run.route.as_deref()), (2, Some("batch")), "{run:?}");
+    assert!(run.risk.as_deref().is_some_and(|r| r.contains("recheck") && r.contains("new_screens")), "{run:?}");
+    assert_eq!(journal.design_qa_waiting_for_batch().len(), 1, "what is left of its design is the daily review's");
+    let said = journal.ticket_entries(1).unwrap();
+    assert!(said.iter().any(|e| e.kind == "precheck" && e.text.contains("a designer already sent this change back")), "{said:#?}");
+    handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn in_risk_batch_a_low_risk_change_skips_the_designer_and_the_daily_review_files_fixes_and_audits_a_sample() {
     use equipe_core::design_qa::{GateMode, Mode};
     let (handle, mut events, recorded, home) = hand_in_in_mode(Mode::RiskBatch, GateMode::Shadow, precheck_report(true, serde_json::json!([])), "Add the settings screen.", |j| {
@@ -6580,7 +6817,7 @@ async fn a_design_qa_whose_precheck_a_restart_cut_short_waits_for_it_and_never_s
     {
         // As a restart leaves it: T-1 waits on design QA T-2, whose precheck the journal says runs.
         let journal = Journal::for_squad(&home, "acme").unwrap();
-        let ticket = |title: &str, status, kind, owner: &str| Ticket {
+        let ticket = |title: &str, status, kind, owner: &str| Ticket { extra: false, summary: None,
             id: 0,
             title: title.into(),
             body: "-".into(),
@@ -6605,6 +6842,8 @@ async fn a_design_qa_whose_precheck_a_restart_cut_short_waits_for_it_and_never_s
             label: None, remaining: Vec::new(),
             images: Vec::new(),
             updated_at: None,
+            started_at: None,
+            app: None,
             priority: Default::default(),
             rank: 0,
         };
@@ -6636,7 +6875,7 @@ async fn a_design_qa_whose_precheck_a_restart_cut_short_waits_for_it_and_never_s
 /// design QA ticket T-2 made under risk-based routing for `risk`.
 fn held_by_an_open_design_qa(home: &Path, site: &Path, risk: &str) {
     let journal = Journal::for_squad(home, "acme").unwrap();
-    let ticket = |title: &str, status, kind, owner: &str| Ticket {
+    let ticket = |title: &str, status, kind, owner: &str| Ticket { extra: false, summary: None,
         id: 0,
         title: title.into(),
         body: "-".into(),
@@ -6661,6 +6900,8 @@ fn held_by_an_open_design_qa(home: &Path, site: &Path, risk: &str) {
         label: None, remaining: Vec::new(),
         images: Vec::new(),
         updated_at: None,
+        started_at: None,
+        app: None,
         priority: Default::default(),
         rank: 0,
     };
@@ -6760,8 +7001,6 @@ async fn without_a_designer_changed_screens_go_straight_to_the_person() {
     let Some(Event::WorkStarted { workspace: Some(ws), .. }) = started.last() else { panic!("{started:#?}") };
     exists(&ws.path.join("shot.png")).await;
     // Nobody to run design QA, but the engineer still proves the complete self-check.
-    let unsaid = tool(&handle, "frontend", "submit_for_review", serde_json::json!({ "summary": "Settings built." })).await;
-    assert!(unsaid.is_error && unsaid.text.contains("changes_screens"), "{unsaid:?}");
     let handed = tool(&handle, "frontend", "submit_for_review", serde_json::json!({
         "summary": "Settings built.",
         "changes_screens": true,
@@ -6798,7 +7037,7 @@ async fn a_project_taken_off_the_squad_leaves_its_list_and_its_folder_stays() {
 fn ticket_in(home: &Path, squad: &str, project: &Path, worktree: &Path) {
     let journal = Journal::for_squad(home, squad).unwrap();
     let id = journal
-        .create_ticket(&Ticket {
+        .create_ticket(&Ticket { extra: false, summary: None,
             id: 0,
             title: "Piece".into(),
             body: "-".into(),
@@ -6823,6 +7062,8 @@ fn ticket_in(home: &Path, squad: &str, project: &Path, worktree: &Path) {
             label: None, remaining: Vec::new(),
             images: Vec::new(),
             updated_at: None,
+            started_at: None,
+            app: None,
             priority: Default::default(),
             rank: 0,
         })
@@ -7690,10 +7931,11 @@ async fn members_run_on_the_standard_window_unless_the_squad_or_the_ticket_asks_
     let (handle, mut events) = runtime::start(Config { persist: true, ..with_tools(&claude, &home) });
     add(&handle, &mut events, 1, member(&repo, "pm")).await;
 
-    // The standard window: Claude Code is told to leave its 1M variants out, so its own compaction comes early.
+    // The standard window: Claude Code is told to leave its 1M variants out, and the desk compacts with room to spare
+    // for one big step (a PM at 195k failed with "Prompt is too long", 2026-11-28).
     say_to(&handle, &mut events, 1, "first").await;
     assert_eq!(window_notes(&notes), ["[1]"]);
-    assert!(!calls(&recorded).pop().unwrap().iter().any(|a| a == "--autocompact"), "nothing to say about a window it doesn't have");
+    assert_eq!(arg(&calls(&recorded).pop().unwrap(), "--autocompact"), Some("160000"));
 
     // The squad allows the large window: not left out, and Claude Code's own compaction asked for at the desk's budget.
     let journal = Journal::for_squad(&home, "acme").unwrap();
@@ -7835,6 +8077,27 @@ async fn a_conversation_whose_first_turn_failed_is_named_after_the_persons_first
 
 
 #[tokio::test]
+async fn the_pm_marks_extra_work_and_can_mark_it_needed_again_while_it_runs() {
+    let repo = repo();
+    let claude = fake_claude(true, &answering("ok"));
+    let (handle, mut events) = runtime::start(config(&claude, &squad_home(&[&repo]), false));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    handle.send(Command::Submit { session: 1, text: "Let's build the website for the launch next week".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::TurnEnded { session: 1, .. })).await;
+    let made = tool(&handle, "pm", "create_ticket", serde_json::json!({ "title": "Add a confetti burst on sign-up", "body": "-", "owner": "frontend", "extra": true })).await;
+    assert!(!made.is_error, "{made:?}");
+    let needed = tool(&handle, "pm", "create_ticket", serde_json::json!({ "title": "Sign-up works on phones", "body": "-", "owner": "frontend" })).await;
+    assert!(!needed.is_error, "{needed:?}");
+    let board = handle.snapshot("acme").await.tickets;
+    let extra_of = |id| board.iter().find(|t| t.id == id).map(|t| t.extra);
+    assert_eq!((extra_of(1), extra_of(2)), (Some(true), Some(false)), "extra only when the PM says");
+    let marked = tool(&handle, "pm", "update_ticket", serde_json::json!({ "id": 1, "extra": false })).await;
+    assert!(!marked.is_error && marked.text.contains("needed"), "{marked:?}");
+    assert!(!handle.snapshot("acme").await.tickets.into_iter().find(|t| t.id == 1).unwrap().extra);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_title_is_a_short_outcome_in_the_squads_language_and_a_rename_keeps_the_old_one() {
     let repo = repo();
     let claude = fake_claude(true, &answering("ok"));
@@ -7923,7 +8186,7 @@ async fn the_pm_retitles_open_tickets_that_break_the_rule_and_equipe_applies_onl
 
 /// A ticket as the board had it before the title rule: written straight into the journal.
 fn old_ticket(title: &str) -> Ticket {
-    Ticket {
+    Ticket { extra: false, summary: None,
         id: 0,
         title: title.into(),
         body: "-".into(),
@@ -7949,6 +8212,8 @@ fn old_ticket(title: &str) -> Ticket {
         remaining: Vec::new(),
         images: Vec::new(),
         updated_at: None,
+        started_at: None,
+        app: None,
         priority: Default::default(),
         rank: 0,
     }
@@ -8008,7 +8273,7 @@ async fn a_designers_findings_keep_their_lineage_go_together_and_stop_at_the_bac
 }
 
 #[tokio::test]
-async fn a_polish_follow_up_is_shown_where_its_findings_are_and_gets_no_designer_turn_of_its_own() {
+async fn a_polish_follow_up_is_shown_where_its_findings_are_and_a_designer_looks_when_nothing_could_render_it() {
     use equipe_core::design_qa::follow_up::{FollowUp, Kind, Severity};
     let site = repo();
     let (claude, _recorded) = recording_claude(&screenshot_turn());
@@ -8027,15 +8292,14 @@ async fn a_polish_follow_up_is_shown_where_its_findings_are_and_gets_no_designer
     // Its screenshots of where the finding is are enough: no full range asked.
     let handed = tool(&handle, "frontend", "submit_for_review", serde_json::json!({ "summary": "Gap fixed.", "changes_screens": true, "images": ["shot.png"], "screen_checks": ["widths"] })).await;
     assert!(!handed.is_error, "{handed:?}");
-    // No designer turn: its design QA goes straight into the daily review, and it is the person's to review.
+    // No precheck could run here (no equipe binary): a gate that saw nothing never passes it, so even a
+    // polish follow-up waits for a designer's look instead of going into the daily review unseen.
     let seen = until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::Review)).await;
     let held = ticket_changed(&seen).into_iter().rev().find(|t| t.id == 1).unwrap();
-    assert_eq!(held.design_qa, None, "not held for a designer");
-    assert!(journal.ticket(2).unwrap().is_none(), "no design QA ticket made for it");
-    let run = journal.design_qa_run(1).unwrap();
-    assert_eq!((run.checked, run.route.as_deref(), run.verdict.as_deref()), (1, Some("batch"), Some("batched")));
-    assert_eq!(journal.design_qa_waiting_for_batch().len(), 1, "into the daily review");
-    assert!(within(&mut events, 1_500).await.iter().all(|e| !matches!(e, Event::WorkStarted { ticket: 2, .. })), "the designer never takes it");
+    assert_eq!(held.design_qa, Some(2), "held for a designer");
+    let run = journal.design_qa_run(2).unwrap();
+    assert_eq!((run.checked, run.route.as_deref(), run.risk.as_deref()), (1, Some("per_ticket"), Some("unverified")));
+    assert!(journal.design_qa_waiting_for_batch().is_empty(), "never into the daily review unseen");
     handle.shutdown().await;
 }
 
@@ -8217,4 +8481,29 @@ async fn on_full_autonomy_a_members_business_fact_goes_to_the_pm_instead_of_bloc
     let pm = tool(&handle, "pm", "ask_decision", fact).await;
     assert!(pm.text.starts_with("Asked"), "{}", pm.text);
     handle.shutdown().await;
+}
+
+/// A reviewer verifies and never publishes: QA and the security reviewer may fetch the product's own pages
+/// without asking, and never deploy, roll back, push, commit or touch the squad's secrets — whatever the mode.
+#[tokio::test]
+async fn a_reviewer_fetches_the_products_pages_and_never_deploys_pushes_or_reads_secrets() {
+    let cwd = scratch("reviewer");
+    let (claude, recorded) = recording_claude(&answering("ok"));
+    let (handle, mut events) = runtime::start(with_tools(&claude, &squad_home(&[&cwd])));
+    add(&handle, &mut events, 1, member(&cwd, "qa")).await;
+    add(&handle, &mut events, 2, member(&cwd, "designer")).await;
+    for session in [1, 2] {
+        handle.send(Command::Submit { session, text: "look".into(), about: None });
+        until(&mut events, |e| matches!(e, Event::TurnEnded { session: s, .. } if *s == session)).await;
+    }
+    let all = calls(&recorded);
+    let joined = |i: usize| all[i].join(" ");
+    let qa = (0..all.len()).find(|i| joined(*i).contains("QA evaluator")).expect("the QA turn");
+    let other = (0..all.len()).find(|i| *i != qa).unwrap();
+    for rule in ["mcp__equipe-platform__deploy_site", "mcp__equipe-platform__rollback_site", "Bash(git push:*)", "Bash(git commit:*)", "mcp__equipe__secret_write"] {
+        assert!(joined(qa).contains(rule), "{rule} is refused to QA");
+        assert!(!joined(other).contains(rule) || rule.starts_with("Bash(git push"), "{rule} is only a reviewer's refusal");
+    }
+    assert!(joined(qa).contains("WebFetch(domain:equipe.page)"), "QA fetches the product's own pages");
+    assert!(!joined(other).contains("WebFetch(domain:equipe.page)"));
 }

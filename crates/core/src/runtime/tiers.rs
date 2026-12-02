@@ -46,9 +46,10 @@ impl Runtime {
         Some(rules::choose(ticket.model.as_ref(), rule.as_ref(), &member, choice))
     }
 
-    /// `ticket` was sent back by `by` for `why`: kept, and — while the squad
-    /// lets equipe choose models — each of the first two correctness
-    /// send-backs raises its next lane one tier, the third puts it to the PM.
+    /// `ticket` was sent back by `by` for `why`: kept, and its member carries
+    /// on fixing in the same conversation, on the same model. Only the same
+    /// failure from the same checker twice in a row raises its next lane, once
+    /// ([`rules::after_send_back`]); the third correctness send-back puts it to the PM.
     pub(super) fn after_send_back(&mut self, squad: &str, ticket: TicketId, by: &str, why: SendBackReason) {
         let Some(journal) = self.journal(squad) else { return };
         if let Err(err) = journal.record_send_back(ticket, by, why) {
@@ -58,17 +59,26 @@ impl Runtime {
             return;
         }
         let times = journal.send_backs(ticket, SendBackReason::Correctness).unwrap_or(0);
-        match rules::after_send_back(why, times) {
+        let history = journal.ticket_history(ticket).unwrap_or_default();
+        let repeated = repeated_failure(&history);
+        let escalations = self.find_ticket(squad, ticket).and_then(|t| t.model).map_or(0, |m| m.escalations);
+        match rules::after_send_back(why, times, repeated, escalations) {
             Next::Nothing => {}
-            Next::StepUp => self.escalate(squad, ticket, &format!("sent back for correctness {times} times")),
+            Next::Continue => {
+                if let Some(journal) = self.journal(squad) {
+                    let _ = journal.ticket_event(ticket, "equipe", "model", "Sent back: its member carries on in the same conversation, on the same model.");
+                }
+                crate::daemon_log!("equipe: {squad}: T-{ticket} sent back ({times}): carries on in the same conversation");
+            }
+            Next::StepUp => self.escalate(squad, ticket, "sent back twice for the same failure"),
             Next::PmDecides => {
                 let Some(t) = self.find_ticket(squad, ticket) else { return };
                 if let Some(journal) = self.journal(squad) {
                     let _ = journal.ticket_event(ticket, "equipe", "model", &format!("Sent back for correctness {times} times: a stronger model isn't the answer now; the PM decides."));
                 }
                 let line = format!(
-                    "equipe: T-{ticket} ({}) has come back wrong {times} times, once already on a stronger model. Don't send it round again as it is: \
-decide — split it into smaller tickets, rewrite what it asks and how it is checked, or ask the person what they meant.",
+                    "equipe: T-{ticket} ({}) has come back wrong {times} times. Don't send it round again as it is: decide — rewrite \
+what it asks and how it is checked with its member, or ask the person what they meant.",
                     t.title
                 );
                 let shown = say!(self, "news.model_pm_decides", id = ticket, title = t.title, times = times);
@@ -78,58 +88,36 @@ decide — split it into smaller tickets, rewrite what it asks and how it is che
         }
     }
 
-    /// `ticket`'s next lane starts one tier up, in a fresh conversation with
-    /// a handoff note — its branch, worktree and record kept. `why`, in a few
-    /// English words, goes on its record and in the log; the person reads it
-    /// in the PM's conversation. A ticket the person pinned stays as it is.
+    /// `ticket`'s next lane starts one tier up — once, never past
+    /// [`rules::AUTO_CEILING`] — and on Claude in the same conversation
+    /// (elsewhere fresh, with a handoff note); its branch, worktree and record
+    /// kept. `why`, in a few English words, goes on its record and in the log.
+    /// Nobody is told: which model runs is equipe's business, and the PM has
+    /// nothing to do about it. A ticket the person pinned, one raised already
+    /// or one at the ceiling carries on as it is.
     pub(super) fn escalate(&mut self, squad: &str, ticket: TicketId, why: &str) {
         let Some(t) = self.find_ticket(squad, ticket) else { return };
         let now = t.model.clone().unwrap_or_default();
         let Some(up) = rules::step_up(&now) else {
+            let kept = if now.pinned { "kept at the tier you pinned" } else { "kept on its model: it was raised once already, or is as high as equipe goes by itself" };
             if let Some(journal) = self.journal(squad) {
-                let _ = journal.ticket_event(ticket, "equipe", "model", &format!("{why}; kept at the tier you pinned."));
+                let _ = journal.ticket_event(ticket, "equipe", "model", &format!("{why}; {kept}."));
             }
-            crate::daemon_log!("equipe: {squad}: T-{ticket} {why}, pinned by the person: not raised");
+            crate::daemon_log!("equipe: {squad}: T-{ticket} {why}: not raised ({kept})");
             return;
         };
-        let note = self.handoff_note(squad, &t, up.tier, up.tier == now.tier);
+        let note = self.handoff_note(squad, &t, up.tier, false);
         let Some(journal) = self.journal(squad) else { return };
         if let Err(err) = journal.set_ticket_model(ticket, Some(&up)) {
             return crate::daemon_log!("equipe: {squad}: T-{ticket} not raised: {err}");
         }
         let _ = journal.record_model_choice(ticket, "escalated", None, &up);
         let tier = up.tier.map_or("its member's own model", ModelTier::code);
-        // At the top already (or on a model equipe can't place): a fresh start is all that's left.
-        let top = up.tier == now.tier;
-        let what = if top { format!("{why}: already at {tier}, so its next lane starts fresh, with a handoff note.") } else { format!("{why}: its next lane starts on {tier}, in a fresh conversation with a handoff note.") };
+        let what = format!("{why}: its next lane runs on {tier}, carrying on where its engine keeps the conversation.");
         let _ = journal.ticket_event(ticket, "equipe", "model raised", &what);
         let _ = journal.ticket_event(ticket, "equipe", "handoff", &note);
-        crate::daemon_log!("equipe: {squad}: T-{ticket} {} ({why})", if top { format!("starts fresh at {tier}") } else { format!("raised to {tier}") });
-        let shown = if top {
-            say!(self, "news.model_fresh", id = ticket, title = t.title)
-        } else {
-            say!(self, "news.model_raised", id = ticket, title = t.title, tier = self.tier_word(up.tier))
-        };
-        let line = if top {
-            format!("equipe: T-{ticket} ({}) was {why}; it is on the strongest model and effort already, so its next lane starts fresh with a handoff note. If it comes back wrong again, decide what to do with it.", t.title)
-        } else {
-            format!("equipe: T-{ticket} ({}) was {why}, so its next lane starts one step stronger ({tier}), fresh, with a handoff note. Nothing to do about it.", t.title)
-        };
-        self.brief_pm(squad, line, Some(shown));
+        crate::daemon_log!("equipe: {squad}: T-{ticket} raised to {tier} ({why})");
         self.publish(Event::TicketChanged { squad: squad.to_owned(), ticket: Ticket { model: Some(up), ..t } });
-    }
-
-    /// A tier as the person reads it, in their language.
-    fn tier_word(&self, tier: Option<ModelTier>) -> String {
-        let key = match tier {
-            Some(ModelTier::Light) => "tier.light",
-            Some(ModelTier::Standard) => "tier.standard",
-            Some(ModelTier::Strong) => "tier.strong",
-            Some(ModelTier::Deep) => "tier.deep",
-            Some(ModelTier::Max) => "tier.max",
-            None => "tier.own",
-        };
-        crate::i18n::core(self.config.lang).get(key).to_owned()
     }
 
     /// What a ticket's fresh lane on a stronger tier starts from, instead of
@@ -268,5 +256,39 @@ decide — split it into smaller tickets, rewrite what it asks and how it is che
         if seen.1 == rules::LOOP_REPEATS && self.journal(&squad).is_some_and(|j| j.model_choice() != ModelChoice::Off) {
             self.escalate(&squad, ticket, &format!("caught in a loop ({tool} on the same target {} times in a row)", rules::LOOP_REPEATS));
         }
+    }
+}
+
+/// The record's kinds that are work sent back as wrong.
+const SEND_BACK_KINDS: [&str; 3] = [crate::accept::SENT_BACK, "review: changes", "design QA: changes"];
+
+/// Whether `history`'s latest send-back is the same failure as the one
+/// before it, from the same checker ([`rules::same_failure`]).
+fn repeated_failure(history: &[(String, String, String)]) -> bool {
+    let mut back = history.iter().rev().filter(|(_, kind, _)| SEND_BACK_KINDS.contains(&kind.as_str()));
+    match (back.next(), back.next()) {
+        (Some((by, kind, now)), Some((by_before, kind_before, before))) => by == by_before && kind == kind_before && rules::same_failure(now, before),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::repeated_failure;
+
+    fn row(by: &str, kind: &str, text: &str) -> (String, String, String) {
+        (by.to_owned(), kind.to_owned(), text.to_owned())
+    }
+
+    #[test]
+    fn only_the_same_checker_sending_back_the_same_failure_is_a_repeat() {
+        let past = "The booking form accepts a date in the past: /api/book returns 200 for 2020-01-01.";
+        let again = "Still: /api/book accepts a booking date in the past, 2020-01-01 returns 200.";
+        let other = "The Hold to talk button is pushed off the screen at large text.";
+        assert!(!repeated_failure(&[row("qa", "review: changes", past)]), "a first send-back is no repeat");
+        assert!(repeated_failure(&[row("qa", "review: changes", past), row("engineer", "handed in", "Fixed."), row("qa", "review: changes", again)]));
+        assert!(!repeated_failure(&[row("qa", "review: changes", past), row("qa", "review: changes", other)]), "a different failure");
+        assert!(!repeated_failure(&[row("security", "review: changes", past), row("qa", "review: changes", again)]), "another checker");
+        assert!(!repeated_failure(&[row("pm", "sent back", past), row("qa", "review: changes", again)]), "another kind");
     }
 }

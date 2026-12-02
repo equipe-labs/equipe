@@ -1278,7 +1278,7 @@ pub fn member_color(name: &str) -> &'static str {
     let hue = match role {
         "pm" => 0,
         "designer" => 1,
-        "frontend" => 2,
+        "frontend" | "engineer" => 2,
         "backend" => 3,
         "qa" => 4,
         "data" => 5,
@@ -1384,6 +1384,18 @@ pub async fn call(client: &reqwest::Client, port: u16, tool: &str, arguments: Va
         .find_map(|line| line.strip_prefix("data:").and_then(|d| serde_json::from_str(d.trim()).ok()))
         .or_else(|| serde_json::from_str(&raw).ok())?;
     message["result"]["content"].as_array().cloned()
+}
+
+/// Where the browsers of `squad`'s members save what they write — their
+/// screenshots among it: `<temp>/equipe-browser/<squad>`, one folder per
+/// browser under it ([`output_dir`]).
+pub fn squad_output(squad: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join("equipe-browser").join(squad)
+}
+
+/// Where browser `key` of `squad` saves what it writes.
+pub fn output_dir(squad: &str, key: &str) -> std::path::PathBuf {
+    squad_output(squad).join(key)
 }
 
 /// What a member's browser shows now: a PNG of the page, and its address.

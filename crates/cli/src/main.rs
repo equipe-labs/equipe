@@ -20,6 +20,7 @@ mod design_lint;
 mod design_qa;
 mod design_session;
 mod design_taste;
+mod layout_check;
 mod design_system;
 mod desktop;
 mod disk;

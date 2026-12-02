@@ -72,10 +72,12 @@ const WAITS_SHOWN: usize = 3;
 
 /// What the person said, as a request's name: its first line that says
 /// something — joined by the next ones while it is too short to say much
-/// alone — cut short.
+/// alone — cut short. A hidden note equipe adds under their words (a line
+/// starting `[equipe:`, like `[equipe: project …]`) and all after it are not
+/// theirs, so never part of the title.
 pub fn title_of(words: &str) -> String {
     let mut line = String::new();
-    for l in words.lines().map(str::trim).filter(|l| !l.is_empty()) {
+    for l in words.lines().map(str::trim).take_while(|l| !l.starts_with("[equipe:")).filter(|l| !l.is_empty()) {
         if !line.is_empty() {
             line.push(' ');
         }
@@ -87,10 +89,38 @@ pub fn title_of(words: &str) -> String {
     cut(&line, TITLE_CHARS)
 }
 
+/// The tickets `text` names (`T-17`), in order, each once.
+pub fn mentioned(text: &str) -> Vec<TicketId> {
+    let mut out = Vec::new();
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i + 2 < b.len() {
+        let boundary = i == 0 || !b[i - 1].is_ascii_alphanumeric();
+        if boundary && b[i] == b'T' && b[i + 1] == b'-' && b[i + 2].is_ascii_digit() {
+            let digits: String = text[i + 2..].chars().take_while(char::is_ascii_digit).collect();
+            if let Ok(n) = digits.parse::<TicketId>()
+                && !out.contains(&n)
+            {
+                out.push(n);
+            }
+            i += 2 + digits.len();
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 /// The person's words in one line, cut short: what tells two requests
 /// asked minutes apart from each other.
+///
+/// A hidden note equipe added under their words (`[equipe: project …]`) and
+/// all after it are not theirs, so never quoted: quoted in equipe's own note
+/// to the PM, a project note filed that whole note, and the PM's answer, in
+/// that project's chat (Team Aman, 2026-11-28).
 pub fn words_line(words: &str) -> String {
-    cut(&words.split_whitespace().collect::<Vec<_>>().join(" "), WORDS_CHARS)
+    let theirs = words.find("[equipe:").map_or(words, |at| &words[..at]);
+    cut(&theirs.split_whitespace().collect::<Vec<_>>().join(" "), WORDS_CHARS)
 }
 
 /// `text`, at most `max` characters, `…` where it was cut.
@@ -279,7 +309,9 @@ fn phase(tickets: &[&Ticket], asking: &[TicketId], shipped: &Shipped) -> (Phase,
 }
 
 fn how_far(tickets: &[&Ticket], asking: &[TicketId]) -> (Phase, Option<String>, Option<u64>) {
-    let kept: Vec<&&Ticket> = tickets.iter().filter(|t| t.status != TicketStatus::Cancelled).collect();
+    // An idea kept for later (a designer's polish put in the backlog, "start it when you want it") is no work under
+    // way for the request: it neither keeps a finished request "up next" nor counts as what it brought.
+    let kept: Vec<&&Ticket> = tickets.iter().filter(|t| t.status != TicketStatus::Cancelled && t.status != TicketStatus::Idea).collect();
     if kept.is_empty() {
         return (Phase::Cancelled, None, tickets.iter().filter_map(|t| t.updated_at).max());
     }
@@ -621,6 +653,19 @@ pub fn asked_after<'a>(text: &str, requests: &'a [Request]) -> Vec<&'a Request> 
 /// A message longer than this is always heard as asking for something.
 const SMALL_TALK_CHARS: usize = 16;
 
+/// Whether a member's reply hands the request back to the person: it ends
+/// asking them something (a question mark in its last lines). Such a
+/// request waits on their answer — no ticket can serve it yet, and the
+/// "uncovered" nudge would only make the member say it all again.
+pub fn asks_person(reply: &str) -> bool {
+    let text = reply.trim();
+    let tail: String = text.chars().rev().take(ASKS_TAIL_CHARS).collect::<Vec<_>>().into_iter().rev().collect();
+    tail.contains(['?', '？', '¿'])
+}
+
+/// How much of a reply's end [`asks_person`] reads.
+const ASKS_TAIL_CHARS: usize = 400;
+
 /// Whether `text` is an acknowledgement or chit-chat that asks for nothing
 /// — "ok", "thanks!", an emoji — so it opens no request: no question mark,
 /// short, and either no letter or digit at all, or only words of
@@ -751,6 +796,40 @@ pub fn overlap_warning(text: &str, dep: &Ticket) -> Option<String> {
     })
 }
 
+/// Words that say a ticket has server or data work: sign-in, an API, a
+/// database, a calendar or payment integration.
+const SERVER_WORK: [&str; 18] = [
+    "sign-in", "sign in", "login", "log in", "oauth", "auth", "api", "endpoint", "server", "database", "webhook", "calendar", "payment",
+    "stripe", "email", "sync", "integration", "backend",
+];
+/// Words that say a ticket is about how screens look: a design, a restore, a redesign.
+const SCREEN_WORK: [&str; 10] = ["design", "look", "restore", "redesign", "screen", "screens", "style", "visual", "layout", "theme"];
+
+fn says_any(text: &str, words: &[&str]) -> bool {
+    let lower = text.to_lowercase();
+    words.iter().any(|w| lower.match_indices(w).any(|(at, _)| at == 0 || !lower[..at].chars().next_back().is_some_and(char::is_alphanumeric)))
+}
+
+/// When a ticket with server or data work is made to wait on a ticket about
+/// how screens look, the wait holds only the part that puts it on screen:
+/// the server part can start now (Team Aman, 2026-11-28: Google sign-in and
+/// Calendar waited 126 minutes behind a design restore, for "the buttons go
+/// into the restored screens"). What the PM is told; `None` when it doesn't apply.
+pub fn split_suggestion(ticket: Option<TicketId>, text: &str, why: Option<&str>, dep: &Ticket) -> Option<String> {
+    let dep_text = format!("{} {}", dep.title, dep.body);
+    let screens = says_any(&dep.title, &SCREEN_WORK) || why.is_some_and(|w| says_any(w, &["screen", "screens", "button", "buttons", "ui", "look", "design", "page"]));
+    if !says_any(text, &SERVER_WORK) || says_any(&dep_text, &SERVER_WORK) && !says_any(&dep.title, &SCREEN_WORK) || !screens {
+        return None;
+    }
+    let this = ticket.map_or_else(|| "this ticket".to_owned(), |t| format!("T-{t}"));
+    Some(format!(
+        " Note: {this} has server or data work (sign-in, an API, data) that doesn't need T-{} — only putting it on the screens does. \
+Start that part now as a ticket of its own, with its interface (endpoints, data shapes) written first, and leave only attaching it to \
+the screens waiting on T-{}: the two run at once.",
+        dep.id, dep.id
+    ))
+}
+
 // ── where requests are kept ──
 
 /// A request as kept, before its status is worked out.
@@ -773,6 +852,8 @@ pub struct Row {
     pub said: bool,
     /// When the PM was told no ticket covers it.
     pub surfaced_at: Option<u64>,
+    /// The plan's name as the PM last gave it ([`Request::plan_title`]).
+    pub plan_title: Option<String>,
     pub tickets: Vec<RequestTicket>,
 }
 
@@ -796,6 +877,7 @@ impl Row {
             tickets: self.tickets.clone(),
             status,
             closed_at: self.closed_at,
+            plan_title: self.plan_title.clone(),
         }
     }
 }
@@ -824,7 +906,7 @@ pub fn create_table(conn: &Connection) -> rusqlite::Result<()> {
          CREATE INDEX IF NOT EXISTS request_tickets_request ON request_tickets(request);",
     )?;
     // Kept since a journal made before them: added, once.
-    for column in ["closed_why TEXT", "said INTEGER NOT NULL DEFAULT 0", "surfaced_at INTEGER"] {
+    for column in ["closed_why TEXT", "said INTEGER NOT NULL DEFAULT 0", "surfaced_at INTEGER", "plan_title TEXT"] {
         let _ = conn.execute(&format!("ALTER TABLE requests ADD COLUMN {column}"), []);
     }
     Ok(())
@@ -835,9 +917,10 @@ pub struct Store<'a>(pub(crate) &'a Connection);
 
 impl Store<'_> {
     /// Keep a new request; its number. `said`: from the person's words in a
-    /// conversation.
+    /// conversation. The words are kept whole, however long: a 15-phase brief
+    /// cut at 4,000 characters lost its Phases 4 to 15 (my-team-qjba,
+    /// 2026-11-27). Lines shown from it are cut where they are shown.
     pub fn create(&self, title: &str, words: &str, session: Option<SessionId>, member: Option<&str>, asked_at: u64, said: bool) -> rusqlite::Result<RequestId> {
-        let words: String = words.chars().take(4000).collect();
         self.0.execute(
             "INSERT INTO requests (title, words, session, member, asked_at, said) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![title, words, session.map(|s| s as i64), member, asked_at as i64, said],
@@ -954,7 +1037,7 @@ impl Store<'_> {
     }
 
     fn rows(&self, filter: &str, args: impl rusqlite::Params) -> Vec<Row> {
-        let Ok(mut stmt) = self.0.prepare(&format!("SELECT id, title, words, session, member, asked_at, told, due_at, closed_at, closed_why, said, surfaced_at FROM requests {filter}")) else {
+        let Ok(mut stmt) = self.0.prepare(&format!("SELECT id, title, words, session, member, asked_at, told, due_at, closed_at, closed_why, said, surfaced_at, plan_title FROM requests {filter}")) else {
             return Vec::new();
         };
         let rows: Vec<Row> = stmt
@@ -972,6 +1055,7 @@ impl Store<'_> {
                     closed_why: r.get(9)?,
                     said: r.get(10)?,
                     surfaced_at: r.get::<_, Option<i64>>(11)?.map(|s| s.max(0) as u64),
+                    plan_title: r.get(12)?,
                     tickets: Vec::new(),
                 })
             })
@@ -980,8 +1064,19 @@ impl Store<'_> {
         rows.into_iter().map(|row| Row { tickets: self.links(row.id), ..row }).collect()
     }
 
+    /// Name request `request`'s plan anew (`None`: no name of its own).
+    pub fn set_plan_title(&self, request: RequestId, title: Option<&str>) -> rusqlite::Result<()> {
+        self.0.execute("UPDATE requests SET plan_title = ?2 WHERE id = ?1", rusqlite::params![request as i64, title])?;
+        Ok(())
+    }
+
     pub fn get(&self, request: RequestId) -> Option<Row> {
         self.rows("WHERE id = ?1", [request as i64]).into_iter().next()
+    }
+
+    /// How many requests the person has made, all told (`said`: their own words, not equipe's).
+    pub fn made(&self) -> usize {
+        self.rows("WHERE 1 = ?1", [1i64]).len()
     }
 
     /// Those still open, and those closed since `since`, the latest first.
@@ -1031,13 +1126,66 @@ impl Store<'_> {
     }
 }
 
+/// The product a request is about on a hosted team that runs several: the
+/// app name in the note its screen adds when the person writes with a
+/// project picked (`[equipe: project fern-studio. …]`). `None` without one.
+pub fn app_of(words: &str) -> Option<String> {
+    const MARK: &str = "[equipe: project ";
+    let at = words.find(MARK)? + MARK.len();
+    let name: String = words[at..].chars().take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').collect();
+    words[at + name.len()..].starts_with('.').then_some(())?;
+    app_name(&name)
+}
+
+/// `name` when it is an app name: lowercase letters, digits and dashes, 1–63
+/// long, neither starting nor ending with a dash.
+pub fn app_name(name: &str) -> Option<String> {
+    let ok = (1..=63).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !name.starts_with('-')
+        && !name.ends_with('-');
+    ok.then(|| name.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_revised_plan_carries_its_new_name_to_the_card() {
+        // Team Aman, 2026-11-28: the plan went from 6 to 8 steps and the card kept the old plan's name.
+        let conn = Connection::open_in_memory().unwrap();
+        create_table(&conn).unwrap();
+        let store = Store(&conn);
+        let id = store.create("Make the scheduler from the prototype", "words", Some(1), Some("pm"), 100, true).unwrap();
+        assert_eq!(store.get(id).unwrap().view(Status::default()).plan_title, None);
+        store.set_plan_title(id, Some("Settle: a working scheduler, in 8 steps")).unwrap();
+        assert_eq!(store.get(id).unwrap().view(Status::default()).plan_title.as_deref(), Some("Settle: a working scheduler, in 8 steps"));
+        store.set_plan_title(id, None).unwrap();
+        assert_eq!(store.get(id).unwrap().plan_title, None);
+    }
+
+    #[test]
+    fn a_reply_ending_with_a_question_hands_the_request_back_to_the_person() {
+        assert!(asks_person("LinkedIn only shows that profile to signed-in visitors. Could you paste a few lines about yourself?"));
+        assert!(asks_person("어떤 일을 하시는지 몇 줄 알려주시겠어요？"));
+        assert!(!asks_person("RentWise is underway. I'll send the address when it's live."));
+        let long = format!("Did you mean the blue one? {}", "Building it now. ".repeat(60));
+        assert!(!asks_person(&long), "a question early in a long update isn't the reply's ask");
+    }
+    #[test]
+    fn a_request_written_with_a_project_picked_names_its_app() {
+        let words = "Make the logo bigger\n\n[equipe: project fern-studio. The person wrote this while looking at the project \"Fern\" (app name fern-studio).]";
+        assert_eq!(app_of(words).as_deref(), Some("fern-studio"));
+        assert_eq!(app_of("Make the logo bigger"), None);
+        assert_eq!(app_of("[equipe: project -bad. x]"), None);
+        assert_eq!(app_of("[equipe: project Fern. x]"), None, "not an app name");
+        assert_eq!(app_of("[equipe: project fern"), None, "cut short");
+    }
     use crate::i18n::{Lang, core};
 
     fn ticket(id: TicketId, title: &str, status: TicketStatus) -> Ticket {
-        Ticket {
+        Ticket { extra: false, summary: None,
             id,
             title: title.into(),
             body: String::new(),
@@ -1061,6 +1209,8 @@ mod tests {
             priority: Default::default(),
             rank: 0,
             updated_at: Some(1_000),
+            started_at: None,
+            app: None,
             design_qa: None,
             landing: false,
             plan: None,
@@ -1164,6 +1314,26 @@ mod tests {
         assert_eq!(s.parts.len(), 1);
         assert_eq!(s.parts[0].phase, Phase::Live, "{s:?}");
         assert!(s.done, "a running check doesn't hold the request open");
+    }
+
+    #[test]
+    fn the_tickets_a_text_names() {
+        assert_eq!(mentioned("디자이너 QA에서 나온 다듬을 점 (outputs/T-17 참고), T-15와 T-17"), [17, 15]);
+        assert!(mentioned("AT-3 and IT-4x").is_empty());
+        assert_eq!(mentioned("T-9"), [9]);
+    }
+
+    #[test]
+    fn a_design_idea_kept_for_later_never_keeps_a_finished_request_up_next() {
+        // o1path, 2026-11-26: the logo landed (T-16), its designer kept the polish in the backlog (T-19, an idea) and
+        // equipe's check (T-20) passed — the request still said "up next".
+        let links = vec![link(16, None, Link::Asked), link(19, Some(16), Link::FollowUp), link(20, Some(16), Link::Check)];
+        let mut logo = ticket(16, "New logo", TicketStatus::Done);
+        logo.merged = Some(true);
+        let backlog = ticket(19, "Design backlog of T-16", TicketStatus::Idea);
+        let check = ticket(20, "Design QA: T-16", TicketStatus::Done);
+        let s = status(&links, &[logo, backlog, check], &[]);
+        assert!(s.parts.iter().all(|p| p.phase != Phase::Queued), "{s:?}");
     }
 
     #[test]
@@ -1291,7 +1461,7 @@ mod tests {
     #[test]
     fn a_member_is_told_each_open_request_with_its_tickets_and_line() {
         let (links, tickets) = morning();
-        let row = Row {
+        let row = Row { plan_title: None,
             id: 7,
             title: "새 입력창이랑 왼쪽 메뉴".into(),
             words: String::new(),
@@ -1320,7 +1490,7 @@ mod tests {
     #[test]
     fn a_question_about_a_request_finds_it_in_any_script() {
         let (links, tickets) = morning();
-        let base = Row {
+        let base = Row { plan_title: None,
             id: 3,
             title: "새 입력창 만들어 줘".into(),
             words: String::new(),
@@ -1367,7 +1537,7 @@ mod tests {
     }
 
     fn row(id: RequestId, asked_at: u64, tickets: Vec<RequestTicket>) -> Row {
-        Row {
+        Row { plan_title: None,
             id,
             title: format!("Request {id}"),
             words: format!("Request {id}, please"),
@@ -1470,6 +1640,21 @@ mod tests {
     }
 
     #[test]
+    fn a_long_request_is_kept_whole() {
+        // my-team-qjba, 2026-11-27: a 15-phase brief kept cut at 4,000 characters lost Phases 4 to 15.
+        let conn = Connection::open_in_memory().unwrap();
+        create_table(&conn).unwrap();
+        let store = Store(&conn);
+        let words: String = (1..=15).map(|i| format!("## Phase {i}\n{}\n\n", "Détail de la phase, critères d'acceptation. ".repeat(23))).collect::<String>() + "END-OF-BRIEF";
+        assert!(words.chars().count() > 15_000, "{}", words.chars().count());
+        let id = store.create("RentWise upgrade", &words, Some(1), Some("pm"), 100, true).unwrap();
+        let row = store.get(id).unwrap();
+        assert_eq!(row.words, words, "every character, Phase 15 and the end included");
+        // Shown as a line, it is still a line.
+        assert!(words_line(&row.words).chars().count() <= WORDS_CHARS);
+    }
+
+    #[test]
     fn what_came_of_a_ticket_follows_it_and_a_reopened_request_closes_again() {
         let conn = Connection::open_in_memory().unwrap();
         create_table(&conn).unwrap();
@@ -1549,6 +1734,16 @@ mod tests {
     }
 
     #[test]
+    fn a_title_never_carries_equipes_hidden_notes() {
+        // o1path: "로고를 좀 개선하고 싶어." came with "[equipe: project o1path. The person wrote this while looking at …]".
+        let words = "로고를 좀 개선하고 싶어.\n\n[equipe: project o1path. The person wrote this while looking at the project]";
+        assert_eq!(title_of(words), "로고를 좀 개선하고 싶어.");
+        // Nothing after the note counts either, even a line of the person's.
+        assert_eq!(title_of("Hi\n[equipe: project cafe.]\nMake the menu bigger"), "Hi");
+        assert_eq!(title_of("[equipe: project cafe.]"), "");
+    }
+
+    #[test]
     fn requests_are_kept_with_their_tickets_and_what_was_told() {
         let conn = Connection::open_in_memory().unwrap();
         create_table(&conn).unwrap();
@@ -1576,4 +1771,16 @@ mod tests {
         store.link(id, 9, Some(5), Link::FollowUp, 602).unwrap();
         assert_eq!(store.serving(), [5, 6, 7], "what the person asked for goes first; checks and follow-ups don't");
     }
+
+    #[test]
+    fn server_work_held_behind_a_screens_look_is_told_to_start_its_server_part_now() {
+        let restore = Ticket { body: "Rebuild the screens in the person's design.".into(), ..ticket(65, "Bring back the look of your own asap design", TicketStatus::Todo) };
+        let said = split_suggestion(Some(63), "Google sign-in and Google Calendar for asap. Sign in with Google and fill times from Google Calendar.", Some("The calendar buttons go into the restored screens"), &restore).unwrap();
+        assert!(said.contains("T-63") && said.contains("T-65") && said.contains("Start that part now"), "{said}");
+        // Screen work waiting on screen work, or server work on server work: nothing to split.
+        assert!(split_suggestion(Some(2), "Polish the pricing page", None, &restore).is_none());
+        let api = Ticket { body: "Endpoints and the database table.".into(), ..ticket(9, "Add the bookings API", TicketStatus::Todo) };
+        assert!(split_suggestion(Some(3), "Send booking emails from the API", Some("needs the table"), &api).is_none());
+    }
+
 }

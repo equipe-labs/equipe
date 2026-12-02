@@ -213,6 +213,47 @@ pub const WHOLE_SQUAD_FRAMING: &str = "[equipe: the person is looking at the who
 what waits on the person, what goes next across projects. Work for one project goes to it as tickets for its owners, with that \
 project — and you say where it went.]";
 
+/// How equipe's own note to the PM opens when it is about several projects:
+/// the screens put it, and the PM's answer, in the team chat
+/// (`[equipe: team chat` is the mark they file by). Without it the first
+/// project note or piece of work in it chose a project's chat, and a
+/// round-up of three products showed in one product's chat (Team Aman,
+/// 2026-11-28).
+pub const TEAM_CHAT_NOTE: &str = "[equipe: team chat. This note is about several projects, so your answer shows in the team chat, not in \
+one project's: answer for the whole team and say which project each part is about.]";
+
+/// How equipe's note names the project of a line of its own: `(project shop)`.
+pub fn project_tag(app: &str) -> String {
+    format!("(project {app})")
+}
+
+/// The projects `text` names: those of the pieces of work it names
+/// (`ticket_project` says whose each is) and those it tags with
+/// [`project_tag`] or a screen's `[equipe: project <app>.` note.
+pub fn projects_named(text: &str, ticket_project: impl Fn(equipe_protocol::TicketId) -> Option<String>) -> std::collections::BTreeSet<String> {
+    let mut out: std::collections::BTreeSet<String> = crate::requests::mentioned(text).into_iter().filter_map(ticket_project).collect();
+    for mark in ["(project ", "[equipe: project "] {
+        let mut rest = text;
+        while let Some(at) = rest.find(mark) {
+            rest = &rest[at + mark.len()..];
+            let name: String = rest.chars().take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').collect();
+            if let Some(app) = crate::requests::app_name(&name) {
+                out.insert(app);
+            }
+        }
+    }
+    out
+}
+
+/// `text`, equipe's own note to the PM of a squad with `projects` projects,
+/// with [`TEAM_CHAT_NOTE`] in front when it is about two of them or more.
+pub fn for_its_chat(text: String, projects: usize, ticket_project: impl Fn(equipe_protocol::TicketId) -> Option<String>) -> String {
+    if projects < 2 || text.contains("[equipe: team chat") || projects_named(&text, ticket_project).len() < 2 {
+        return text;
+    }
+    format!("{TEAM_CHAT_NOTE}\n\n{text}")
+}
+
 /// The most tickets of a kind a project's line in the PM's overview names.
 pub const OVERVIEW_NAMED: usize = 5;
 /// The longest a ticket's title is quoted there.
@@ -254,6 +295,40 @@ pub fn project_tickets(here: &[&Ticket]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Team Aman, 2026-11-28: equipe's note to the PM quoted one request with
+    /// the screen's hidden `[equipe: project when2meet-evolved-spec. …]` note
+    /// and another about Golden Fingers, over work in three projects. The
+    /// screens filed it by that note, and the PM's round-up of asap, Golden
+    /// Fingers and Free Football showed in asap's chat.
+    #[test]
+    fn a_note_about_several_projects_goes_to_the_team_chat_and_one_about_one_stays_in_its_chat() {
+        let words = "change the url to asap.page\n\n[equipe: project when2meet-evolved-spec. The person wrote this while looking at the project \"asap\" (app name when2meet-evolved-spec).]";
+        let quoted = crate::requests::words_line(words);
+        assert_eq!(quoted, "change the url to asap.page", "the screen's note is never quoted");
+        let apps = |id: equipe_protocol::TicketId| match id {
+            77 => Some("product".to_owned()),
+            83 | 84 => Some("stupendous-halva-241cce-netlify-app".to_owned()),
+            76 => Some("when2meet-evolved-spec".to_owned()),
+            _ => None,
+        };
+        let note = format!(
+            "- backend picked up T-83 (Main is red).\n- frontend picked up T-84.\n\n[Uncovered requests] No ticket serves these:\n- R-40 — asked of pm at 18:05 {}: “{quoted}”\n- R-41 — asked of pm at 18:06: “Repurpose all of this and call it Golden Fingers Academy”",
+            project_tag("when2meet-evolved-spec")
+        );
+        let sent = for_its_chat(note.clone(), 3, apps);
+        assert!(sent.starts_with("[equipe: team chat"), "{sent}");
+        assert!(!sent.contains("[equipe: project "), "no project note left to file it by: {sent}");
+        assert_eq!(for_its_chat(sent.clone(), 3, apps), sent, "marked once");
+
+        // One project's news stays in that project's chat.
+        let one = "- frontend picked up T-84.\n- backend picked up T-83.".to_owned();
+        assert_eq!(for_its_chat(one.clone(), 3, apps), one);
+        let tagged = format!("- R-40 — asked of pm at 18:05 {}: “x”\n- frontend is on T-76.", project_tag("when2meet-evolved-spec"));
+        assert_eq!(for_its_chat(tagged.clone(), 3, apps), tagged);
+        // A team with one project has one chat.
+        assert_eq!(for_its_chat(note.clone(), 1, apps), note);
+    }
 
     fn waiting(n: usize) -> Part {
         let mut body = format!("Waiting on the person ({n} in all), the most blocking first:");

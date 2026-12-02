@@ -351,6 +351,19 @@ pub struct LastTurn {
     pub cached_short: bool,
 }
 
+/// How an engine conversation's prompt cache was last kept, as
+/// [`Journal::conversation_cache`] tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConversationCache {
+    /// Its last turn asked for a 5-minute cache (not an hour's).
+    pub short: bool,
+    /// When that turn ended — or began, while `open`.
+    pub at: u64,
+    /// That turn began and never ended here: a daemon swapped or stopped
+    /// mid-turn, so its model calls may have gone on long after `at`.
+    pub open: bool,
+}
+
 /// What a member's turn used: its engine and model, the engine's session it
 /// ran in, and its tokens by kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -575,6 +588,21 @@ fn access_str(access: Access) -> &'static str {
     }
 }
 
+/// What a ticket's record says when its work came back (counted by
+/// [`Journal::ticket_returns`]).
+pub const RETURN_KINDS: [&str; 10] = ["design QA: changes", "review: changes", "review failed", "sent back", "reopened", "handed back", "precheck", "not merged", "model raised", "guard"];
+
+/// The key a return is counted under: a send-back or reopening says by whom,
+/// a member by its role (`frontend-2` is `frontend`).
+pub fn return_key(kind: &str, by: &str) -> String {
+    if matches!(kind, "sent back" | "reopened") {
+        let role = by.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('-');
+        format!("{kind} by {}", if role.is_empty() { by } else { role })
+    } else {
+        kind.to_owned()
+    }
+}
+
 impl Journal {
     /// Open (or create) the journal of `squad` under `home`.
     pub fn for_squad(home: &Path, squad: &str) -> Result<Self> {
@@ -695,6 +723,12 @@ impl Journal {
                answered INTEGER NOT NULL,
                outcome TEXT NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS cache_ttl (
+               session TEXT PRIMARY KEY,
+               ttl TEXT NOT NULL,
+               at INTEGER NOT NULL,
+               open INTEGER NOT NULL DEFAULT 0
+             );
              CREATE TABLE IF NOT EXISTS conversations (
                id INTEGER PRIMARY KEY,
                project TEXT,
@@ -725,11 +759,35 @@ impl Journal {
                ticket INTEGER NOT NULL,
                generation INTEGER NOT NULL,
                at INTEGER NOT NULL
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS independent_reviews (
+               review INTEGER PRIMARY KEY,
+               ticket INTEGER NOT NULL,
+               reviewer TEXT NOT NULL,
+               round INTEGER NOT NULL,
+               verdict TEXT,
+               findings TEXT,
+               by TEXT,
+               created_at INTEGER NOT NULL,
+               finished_at INTEGER
+             );
+             CREATE INDEX IF NOT EXISTS independent_reviews_ticket ON independent_reviews(ticket);
+             CREATE TABLE IF NOT EXISTS qa_checks (
+               ticket INTEGER NOT NULL,
+               at INTEGER NOT NULL,
+               ok INTEGER NOT NULL,
+               detail TEXT NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS qa_checks_ticket ON qa_checks(ticket, at);",
         )?;
         for column in ["role TEXT", "name TEXT", "joined INTEGER", "mode TEXT"] {
             let _ = conn.execute(&format!("ALTER TABLE sessions ADD COLUMN {column}"), []);
         }
+        // The frontend and backend engineers became one software engineer
+        // (`roles::ENGINEER`): each member keeps its name — and so the
+        // person's name and picture for it — its history and its work.
+        let _ = conn.execute("UPDATE sessions SET role = 'engineer' WHERE role IN ('frontend', 'backend')", []);
+        let _ = conn.execute("UPDATE turn_times SET role = 'engineer' WHERE role IN ('frontend', 'backend')", []);
         // Why an active run is paused, while it is (JSON, `RunPause`); what a
         // run stalled waiting on the person waited for.
         for column in ["head TEXT", "dirty INTEGER", "pause TEXT", "waited_for TEXT"] {
@@ -775,6 +833,12 @@ impl Journal {
         let _ = conn.execute("ALTER TABLE tickets ADD COLUMN label TEXT", []);
         // How it carries a request: its driver, checklist, baton (JSON, `protocol::TicketFlow`).
         let _ = conn.execute("ALTER TABLE tickets ADD COLUMN flow TEXT", []);
+        // When work on it first began (`Ticket::started_at`), and the product it is for (`Ticket::app`).
+        let _ = conn.execute("ALTER TABLE tickets ADD COLUMN started_at INTEGER", []);
+        let _ = conn.execute("ALTER TABLE tickets ADD COLUMN app TEXT", []);
+        let _ = conn.execute("ALTER TABLE tickets ADD COLUMN summary TEXT", []);
+        // Work the product can go live without (`Ticket::extra`); 0: needed, and every ticket from before.
+        let _ = conn.execute("ALTER TABLE tickets ADD COLUMN extra INTEGER NOT NULL DEFAULT 0", []);
         // The effort a member's turn ran at; `NULL`: the engine's own, or a turn from before.
         let _ = conn.execute("ALTER TABLE turns ADD COLUMN effort TEXT", []);
         // How turns on tickets ended when they didn't end as they should: no
@@ -783,6 +847,8 @@ impl Journal {
             "CREATE TABLE IF NOT EXISTS turn_endings (at INTEGER NOT NULL, kind TEXT NOT NULL, ticket INTEGER, member TEXT)",
             [],
         );
+        // Status notes to the PM the wake gate held back (`crate::wake_gate`): no turn ran for them.
+        let _ = conn.execute("CREATE TABLE IF NOT EXISTS wake_skips (at INTEGER NOT NULL, kind TEXT NOT NULL)", []);
         // Conversations that went on in a fresh engine session at a context
         // budget (`crate::runtime`'s `hygiene`): counted for the usage report.
         let _ = conn.execute(
@@ -1062,6 +1128,20 @@ impl Journal {
         self.meta("resting").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
     }
 
+    /// The tickets nobody asked for that wait for the person's yes (`crate::scope_gate`).
+    pub fn unrequested(&self) -> Vec<TicketId> {
+        self.meta("unrequested").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+    }
+
+    /// Mark `ticket` as waiting for the person's yes, or no longer.
+    pub fn set_unrequested(&self, ticket: TicketId, on: bool) -> Result<()> {
+        let mut ids: Vec<TicketId> = self.unrequested().into_iter().filter(|t| *t != ticket).collect();
+        if on {
+            ids.push(ticket);
+        }
+        self.set_meta("unrequested", &serde_json::json!(ids).to_string())
+    }
+
     /// Whether `member` rests.
     pub fn is_resting(&self, member: &str) -> bool {
         self.resting().iter().any(|m| m == member)
@@ -1110,6 +1190,43 @@ impl Journal {
 
     pub fn set_stale_waits_asked_at(&self, at: u64) -> Result<()> {
         self.set_meta("stale_waits_asked_at", &at.to_string())
+    }
+
+    /// What the person and the PM were last told waits on the person
+    /// (`runtime::status::WaitingTold`, as JSON): kept so a daemon restart
+    /// (an update, a forced restart) doesn't tell them all of it again.
+    pub fn waiting_told(&self) -> Option<String> {
+        self.meta("waiting_told")
+    }
+
+    pub fn set_waiting_told(&self, json: &str) -> Result<()> {
+        self.set_meta("waiting_told", json)
+    }
+
+    /// The tickets the PM was told are on main but not live
+    /// (`crate::cloud_live`), so a restart doesn't tell it again.
+    pub fn not_live_told(&self) -> std::collections::HashSet<TicketId> {
+        self.meta("not_live_told").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+    }
+
+    pub fn set_not_live_told(&self, told: &std::collections::HashSet<TicketId>) -> Result<()> {
+        let mut ids: Vec<&TicketId> = told.iter().collect();
+        ids.sort();
+        self.set_meta("not_live_told", &serde_json::to_string(&ids).unwrap_or_default())
+    }
+
+    /// When the squad began: as set ([`Journal::set_born`]), else its first conversation (unix seconds);
+    /// `None` for a squad with none yet.
+    pub fn born(&self) -> Option<u64> {
+        if let Some(at) = self.meta("born").and_then(|v| v.parse::<u64>().ok()) {
+            return Some(at);
+        }
+        self.conn.query_row("SELECT MIN(created_at) FROM sessions", [], |r| r.get::<_, Option<i64>>(0)).ok().flatten().map(|at| at.max(0) as u64)
+    }
+
+    /// When the squad began, where its first conversation doesn't say it (a squad moved to a new machine, a test's week).
+    pub fn set_born(&self, at: u64) -> Result<()> {
+        self.set_meta("born", &at.to_string())
     }
 
     fn meta(&self, key: &str) -> Option<String> {
@@ -1305,12 +1422,14 @@ impl Journal {
     /// What new members of a role start with on an engine, where the person
     /// set it; every other role takes equipe's recommendation.
     pub fn role_models(&self) -> Vec<equipe_protocol::RoleModel> {
-        self.meta("role_models").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+        let kept: Vec<equipe_protocol::RoleModel> = self.meta("role_models").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        merged_role_models(kept)
     }
 
     /// Keep `default` for its role and engine: one with neither a model nor
     /// an effort goes back to the recommendation.
-    pub fn set_role_model(&self, default: equipe_protocol::RoleModel) -> Result<Vec<equipe_protocol::RoleModel>> {
+    pub fn set_role_model(&self, mut default: equipe_protocol::RoleModel) -> Result<Vec<equipe_protocol::RoleModel>> {
+        default.role = crate::roles::canonical(&default.role).to_owned();
         let mut all = self.role_models();
         all.retain(|d| (d.role.as_str(), d.engine) != (default.role.as_str(), default.engine));
         if default.model.is_some() || default.effort.is_some() {
@@ -1643,6 +1762,20 @@ impl Journal {
         )?;
         self.conn.execute("DELETE FROM turn_endings WHERE at < ?1", [now() - KEPT_FOR_RETROS])?;
         Ok(())
+    }
+
+    /// Count a status note to the PM held back by the wake gate (`crate::wake_gate`): no turn ran for it.
+    pub fn count_wake_skip(&self, kind: &str) -> Result<()> {
+        self.conn.execute("INSERT INTO wake_skips (at, kind) VALUES (?1, ?2)", params![now(), kind])?;
+        self.conn.execute("DELETE FROM wake_skips WHERE at < ?1", [now() - KEPT_FOR_RETROS])?;
+        Ok(())
+    }
+
+    /// How many status notes the wake gate held back since `since`, by kind, most first.
+    pub fn wake_skips_since(&self, since: u64) -> Result<Vec<(String, u64)>> {
+        let mut stmt = self.conn.prepare("SELECT kind, COUNT(*) FROM wake_skips WHERE at >= ?1 GROUP BY kind ORDER BY COUNT(*) DESC, kind")?;
+        let rows = stmt.query_map([since as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64)))?;
+        rows.collect()
     }
 
     /// How many turns ended each way since `since`, by kind, most first.
@@ -2001,8 +2134,9 @@ impl Journal {
         let at = now();
         self.conn.execute(
             "INSERT INTO tickets (id, title, body, status, owner, assignee, project, depends_on, branch, created_by,
-                                  note, created_at, updated_at, kind, priority, rank, plan, label)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14, ?15, ?16, ?17)",
+                                  note, created_at, updated_at, kind, priority, rank, plan, label, app, extra, started_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
+                     CASE WHEN ?4 = 'in_progress' THEN ?12 END)",
             params![
                 id,
                 t.title,
@@ -2021,6 +2155,8 @@ impl Journal {
                 t.rank,
                 t.plan,
                 t.label.map(|l| l.key()),
+                t.app,
+                t.extra,
             ],
         )?;
         Ok(id as TicketId)
@@ -2031,7 +2167,9 @@ impl Journal {
         self.conn.execute(
             "UPDATE tickets SET title = ?1, body = ?2, status = ?3, owner = ?4, assignee = ?5, project = ?6,
                                 depends_on = ?7, branch = ?8, note = ?9, updated_at = ?10, merged = ?12, kind = ?13,
-                                off_main = ?14, priority = ?15, rank = ?16, remaining = ?17, images = ?18, design_qa = ?19, plan = ?20, label = ?21
+                                off_main = ?14, priority = ?15, rank = ?16, remaining = ?17, images = ?18, design_qa = ?19, plan = ?20, label = ?21,
+                                app = COALESCE(?22, app), summary = ?23, extra = ?24,
+                                started_at = CASE WHEN started_at IS NULL AND ?3 = 'in_progress' THEN ?10 ELSE started_at END
              WHERE id = ?11",
             params![
                 t.title,
@@ -2055,9 +2193,18 @@ impl Journal {
                 t.design_qa,
                 t.plan,
                 t.label.map(|l| l.key()),
+                t.app,
+                t.summary,
+                t.extra,
             ],
         )?;
         Ok(())
+    }
+
+    /// The product ticket `id` is for ([`Ticket::app`]), when it has none yet.
+    /// Whether it was set.
+    pub fn set_ticket_app(&self, id: TicketId, app: &str) -> Result<bool> {
+        Ok(self.conn.execute("UPDATE tickets SET app = ?1 WHERE id = ?2 AND app IS NULL", params![app, id])? > 0)
     }
 
     /// Set the model and effort a ticket's lanes run on ([`Ticket::model`]).
@@ -2336,11 +2483,26 @@ impl Journal {
 
     /// The last design QA of `checked` before `qa`: its verdict and who gave it.
     pub fn design_qa_before(&self, checked: TicketId, qa: TicketId) -> Option<(Option<String>, Option<String>)> {
+        // By round, not by id: a round held on the change itself has the change's own id, lower than the
+        // design QA tickets of its earlier rounds, so "an earlier id" found none and a re-check never read as one.
         self.conn
-            .query_row("SELECT verdict, verdict_by FROM design_qa_runs WHERE checked = ?1 AND qa < ?2 ORDER BY qa DESC LIMIT 1", params![checked, qa], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(
+                "SELECT verdict, verdict_by FROM design_qa_runs WHERE checked = ?1 AND qa <> ?2
+                   AND round < COALESCE((SELECT round FROM design_qa_runs WHERE qa = ?2), 1 << 30)
+                 ORDER BY round DESC, created_at DESC LIMIT 1",
+                params![checked, qa],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()
             .ok()
             .flatten()
+    }
+
+    /// How many times a designer (not the precheck, `by`) sent `checked` back.
+    pub fn design_qa_designer_send_backs(&self, checked: TicketId, by: &str) -> u32 {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM design_qa_runs WHERE checked = ?1 AND verdict = 'changes' AND COALESCE(verdict_by, '') <> ?2", params![checked, by], |r| r.get(0))
+            .unwrap_or(0)
     }
 
     /// Whether the squad has had any design QA under the precheck.
@@ -2630,6 +2792,68 @@ impl Journal {
 
     /// Keep how `qa` ended: `pass`, `changes` or `cancelled`, and by whom.
     /// The first verdict stays.
+    /// Review ticket `review` checks `ticket` as `reviewer`, in `round` (`crate::review_gate`).
+    pub fn start_independent_review(&self, review: TicketId, ticket: TicketId, reviewer: &str, round: u32) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO independent_reviews (review, ticket, reviewer, round, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![review, ticket, reviewer, round, now()],
+        )?;
+        Ok(())
+    }
+
+    /// `ticket`'s independent reviews, oldest first.
+    pub fn independent_reviews(&self, ticket: TicketId) -> Vec<IndependentReview> {
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT review, ticket, reviewer, round, verdict, findings, by, created_at, finished_at FROM independent_reviews WHERE ticket = ?1 ORDER BY round, review",
+        ) else {
+            return Vec::new();
+        };
+        stmt.query_map([ticket], independent_review_row).map(|rows| rows.flatten().collect()).unwrap_or_default()
+    }
+
+    /// The independent review review ticket `review` is, if it is one.
+    pub fn independent_review(&self, review: TicketId) -> Option<IndependentReview> {
+        self.conn
+            .query_row(
+                "SELECT review, ticket, reviewer, round, verdict, findings, by, created_at, finished_at FROM independent_reviews WHERE review = ?1",
+                [review],
+                independent_review_row,
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// Its reviewer's word on review `review` (`pass`, `changes`, or `cancelled`), once.
+    pub fn set_independent_verdict(&self, review: TicketId, verdict: &str, findings: &str, by: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE independent_reviews SET verdict = ?2, findings = ?3, by = ?4, finished_at = ?5 WHERE review = ?1 AND verdict IS NULL",
+            params![review, verdict, findings, by, now()],
+        )?;
+        Ok(())
+    }
+
+    /// How a squad's independent reviews went since `since`: `(reviewer, verdict, round)` each.
+    pub fn independent_reviews_since(&self, since: u64) -> Vec<(String, Option<String>, u32)> {
+        let Ok(mut stmt) = self.conn.prepare("SELECT reviewer, verdict, round FROM independent_reviews WHERE created_at >= ?1") else { return Vec::new() };
+        stmt.query_map([since as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|rows| rows.flatten().collect()).unwrap_or_default()
+    }
+
+    /// The platform's `qa_check` answered on `ticket`'s app: kept, the last one decides.
+    pub fn record_qa_check(&self, ticket: TicketId, ok: bool, detail: &str) -> Result<()> {
+        self.conn.execute("INSERT INTO qa_checks (ticket, at, ok, detail) VALUES (?1, ?2, ?3, ?4)", params![ticket, now(), ok, detail])?;
+        Ok(())
+    }
+
+    /// The last `qa_check` on `ticket`: whether it passed, and what failed.
+    pub fn last_qa_check(&self, ticket: TicketId) -> Option<(bool, String)> {
+        self.conn
+            .query_row("SELECT ok, detail FROM qa_checks WHERE ticket = ?1 ORDER BY at DESC, rowid DESC LIMIT 1", [ticket], |r| Ok((r.get::<_, bool>(0)?, r.get(1)?)))
+            .optional()
+            .ok()
+            .flatten()
+    }
+
     pub fn set_design_qa_verdict(&self, qa: TicketId, verdict: &str, by: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE design_qa_runs SET verdict = ?2, verdict_by = ?3, finished_at = ?4 WHERE qa = ?1 AND verdict IS NULL",
@@ -2784,11 +3008,11 @@ impl Journal {
             "SELECT t.id, t.title, t.body, t.status, t.owner, t.assignee, t.project, t.depends_on, t.branch, t.created_by, t.note, t.worktree, t.merged, t.kind, t.off_main, t.updated_at,
                     t.priority, t.rank, t.remaining, t.images, t.design_qa, t.plan, t.model,
                     e.state, e.session, e.operation, e.generation, e.heartbeat_at, e.lease_expires_at, e.reason, e.head, e.dirty, e.pause, t.label,
-                    e.waited_for, t.flow
+                    e.waited_for, t.flow, t.started_at, t.app, t.summary, t.extra
              FROM tickets t LEFT JOIN ticket_executions e ON e.ticket = t.id {filter} ORDER BY t.id"
         ))?;
         let rows = stmt.query_map(args, |r| {
-            let mut t = Ticket {
+            let mut t = Ticket { extra: r.get(39)?, summary: r.get(38)?,
                 id: r.get(0)?,
                 title: r.get(1)?,
                 body: r.get(2)?,
@@ -2818,6 +3042,8 @@ impl Journal {
                 // Unreadable (a newer daemon's, or damaged): its member's own model, as before.
                 model: r.get::<_, Option<String>>(22)?.and_then(|m| serde_json::from_str(&m).ok()),
                 flow: r.get::<_, Option<String>>(35)?.and_then(|f| serde_json::from_str(&f).ok()),
+                started_at: r.get::<_, Option<i64>>(36)?.map(|at| at.max(0) as u64),
+                app: r.get(37)?,
             };
             // A waiting ticket's asks are kept in its note; they travel as a list.
             t.asks = t.asks();
@@ -3024,9 +3250,13 @@ impl Journal {
         Ok(out)
     }
 
-    /// When the squad's last turn ended, any member's, on a ticket or not.
+    /// When the squad's last turn of work ended: any member's, on a ticket or
+    /// not — but not the PM's own turns off tickets. Those read the board and
+    /// talk; counted as work, a PM woken over an idle board would reset the
+    /// idle clock itself and be woken again over the same board, forever.
     pub fn last_turn_ended(&self) -> Result<Option<u64>> {
-        let at: Option<i64> = self.conn.query_row("SELECT MAX(ended) FROM turns", [], |r| r.get(0))?;
+        let at: Option<i64> =
+            self.conn.query_row("SELECT MAX(ended) FROM turns WHERE NOT (role = ?1 AND ticket IS NULL)", [crate::roles::PM], |r| r.get(0))?;
         Ok(at.map(|a| a.max(0) as u64))
     }
 
@@ -3041,6 +3271,37 @@ impl Journal {
             })
             .optional()?;
         Ok(row.map(|(ended, write, long)| LastTurn { ended: ended.max(0) as u64, cached_short: write.unwrap_or(0) > 0 && long.unwrap_or(0) == 0 }))
+    }
+
+    /// The cache lifetime a turn of engine conversation `session` asked for, as
+    /// it begins: kept open until [`Journal::cache_turn_ended`].
+    pub fn cache_turn_began(&self, session: &str, short: bool, at: u64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO cache_ttl (session, ttl, at, open) VALUES (?1, ?2, ?3, 1)
+             ON CONFLICT (session) DO UPDATE SET ttl = excluded.ttl, at = excluded.at, open = 1",
+            params![session, if short { "5m" } else { "1h" }, at as i64],
+        )?;
+        Ok(())
+    }
+
+    /// A turn of engine conversation `session` ended at `at`, its cache kept
+    /// for 5 minutes (`short`) or an hour.
+    pub fn cache_turn_ended(&self, session: &str, short: bool, at: u64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO cache_ttl (session, ttl, at, open) VALUES (?1, ?2, ?3, 0)
+             ON CONFLICT (session) DO UPDATE SET ttl = excluded.ttl, at = excluded.at, open = 0",
+            params![session, if short { "5m" } else { "1h" }, at as i64],
+        )?;
+        Ok(())
+    }
+
+    /// How engine conversation `session`'s prompt cache was last kept.
+    pub fn conversation_cache(&self, session: &str) -> Result<Option<ConversationCache>> {
+        self.conn
+            .query_row("SELECT ttl, at, open FROM cache_ttl WHERE session = ?1", [session], |r| {
+                Ok(ConversationCache { short: r.get::<_, String>(0)? == "5m", at: r.get::<_, i64>(1)?.max(0) as u64, open: r.get::<_, i64>(2)? != 0 })
+            })
+            .optional()
     }
 
     /// Each turn that ended at or after `since`: when it ended, its tokens and its ticket.
@@ -3121,6 +3382,29 @@ impl Journal {
             })
         })?;
         rows.collect()
+    }
+
+    /// How often each of `ids` came back, by what sent it back
+    /// ([`crate::protocol::TicketReturns`]): its record's [`RETURN_KINDS`]
+    /// lines counted, a send-back or reopening by who did it.
+    pub fn ticket_returns(&self, ids: &[TicketId]) -> Result<Vec<crate::protocol::TicketReturns>> {
+        let mut out: Vec<crate::protocol::TicketReturns> = Vec::new();
+        if ids.is_empty() {
+            return Ok(out);
+        }
+        let list = ids.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+        let kinds = RETURN_KINDS.iter().map(|k| format!("'{}'", k.replace('\'', "''"))).collect::<Vec<_>>().join(",");
+        let mut stmt = self.conn.prepare(&format!("SELECT ticket, kind, by, COUNT(*) FROM ticket_events WHERE ticket IN ({list}) AND kind IN ({kinds}) GROUP BY ticket, kind, by ORDER BY ticket"))?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, TicketId>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?.max(0) as u32)))?;
+        for row in rows {
+            let (ticket, kind, by, n) = row?;
+            let key = return_key(&kind, &by);
+            match out.last_mut() {
+                Some(t) if t.ticket == ticket => *t.returns.entry(key).or_default() += n,
+                _ => out.push(crate::protocol::TicketReturns { ticket, returns: [(key, n)].into_iter().collect() }),
+            }
+        }
+        Ok(out)
     }
 
     /// Every ticket's record since `since`, oldest first, each with its ticket.
@@ -3476,6 +3760,12 @@ impl Journal {
         self.entries(id, Some(limit))
     }
 
+    /// The last `limit` lines of a session's conversation, oldest first,
+    /// each with when it was kept.
+    pub fn recent_at(&self, id: SessionId, limit: u64) -> Result<(Vec<Entry>, Vec<Option<u64>>)> {
+        self.timed_entries(id, Some(limit))
+    }
+
     /// Every kept line of a session's conversation, oldest first.
     pub fn conversation(&self, id: SessionId) -> Result<Vec<Entry>> {
         self.entries(id, None)
@@ -3600,6 +3890,60 @@ impl Journal {
     }
 }
 
+/// One independent review of a builder's change (`crate::review_gate`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndependentReview {
+    /// The review's own ticket.
+    pub review: TicketId,
+    /// The change it checks.
+    pub ticket: TicketId,
+    pub reviewer: String,
+    pub round: u32,
+    /// `pass`, `changes` or `cancelled`; `None` while it runs.
+    pub verdict: Option<String>,
+    pub findings: Option<String>,
+    pub by: Option<String>,
+    pub created_at: u64,
+    pub finished_at: Option<u64>,
+}
+
+fn independent_review_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<IndependentReview> {
+    Ok(IndependentReview {
+        review: r.get(0)?,
+        ticket: r.get(1)?,
+        reviewer: r.get(2)?,
+        round: r.get(3)?,
+        verdict: r.get(4)?,
+        findings: r.get(5)?,
+        by: r.get(6)?,
+        created_at: r.get::<_, i64>(7)?.max(0) as u64,
+        finished_at: r.get::<_, Option<i64>>(8)?.map(|t| t.max(0) as u64),
+    })
+}
+
+/// Role defaults as they read now: a frontend's or backend's is the
+/// software engineer's (`roles::canonical`). Where several say something
+/// for the engineer on one engine, its own wins, then the backend's, then
+/// the frontend's.
+fn merged_role_models(kept: Vec<equipe_protocol::RoleModel>) -> Vec<equipe_protocol::RoleModel> {
+    let rank = |role: &str| match role {
+        crate::roles::ENGINEER => 0,
+        "backend" => 1,
+        _ => 2,
+    };
+    let mut ordered = kept;
+    ordered.sort_by_key(|d| rank(&d.role));
+    let mut out: Vec<equipe_protocol::RoleModel> = Vec::new();
+    for mut d in ordered {
+        d.role = crate::roles::canonical(&d.role).to_owned();
+        if !out.iter().any(|o| o.role == d.role && o.engine == d.engine) {
+            out.push(d);
+        }
+    }
+    out.sort_by(|a, b| (a.role.as_str(), a.engine as u8).cmp(&(b.role.as_str(), b.engine as u8)));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3612,6 +3956,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_tickets_returns_are_counted_by_what_sent_it_back_and_a_member_by_its_role() {
+        let j = Journal::for_squad(&temp_home(), "acme").unwrap();
+        for (by, kind) in [("designer", "design QA: changes"), ("designer-2", "design QA: changes"), ("pm", "sent back"), ("you", "reopened"), ("frontend-2", "sent back"), ("frontend", "handed in"), ("equipe", "guard")] {
+            j.ticket_event(7, by, kind, "why").unwrap();
+        }
+        j.ticket_event(8, "qa", "review: changes", "").unwrap();
+        j.ticket_event(9, "pm", "sent back", "").unwrap();
+        let got = j.ticket_returns(&[7, 8]).unwrap();
+        assert_eq!(got.len(), 2, "only the tickets asked for");
+        let seven: Vec<(&str, u32)> = got[0].returns.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        assert_eq!(seven, [("design QA: changes", 2), ("guard", 1), ("reopened by you", 1), ("sent back by frontend", 1), ("sent back by pm", 1)]);
+        assert_eq!(got[1].returns.get("review: changes"), Some(&1));
+        assert!(j.ticket_returns(&[]).unwrap().is_empty());
     }
 
     #[test]
@@ -3657,6 +4017,28 @@ mod tests {
         j.rekey_design_qa_run(5, 9).unwrap();
         assert!(j.design_qa_run(5).is_none());
         assert_eq!(j.design_qa_run(9).map(|r| (r.checked, r.round, r.batch)), Some((5, 2, Some(20))));
+    }
+
+    #[test]
+    fn a_round_held_on_its_change_reads_the_designers_send_back_before_it_as_a_re_check() {
+        // Round 1 held on T-1, promoted to design QA T-3, sent back by the designer; round 2 held on T-1 again:
+        // the change's own id is lower than T-3's, and the re-check must still be read (by round, not by id).
+        let j = Journal::for_squad(&temp_home(), "acme").unwrap();
+        j.start_held_design_qa_run(1, 1, "shadow", "running").unwrap();
+        j.rekey_design_qa_run(1, 3).unwrap();
+        j.set_design_qa_verdict(3, "changes", "designer").unwrap();
+        j.start_held_design_qa_run(1, 2, "shadow", "running").unwrap();
+        assert_eq!(j.design_qa_before(1, 1), Some((Some("changes".into()), Some("designer".into()))));
+        assert_eq!(j.design_qa_designer_send_backs(1, "equipe"), 1);
+        // A self-check refusal isn't a designer's send-back.
+        j.rekey_design_qa_run(1, 4).unwrap();
+        j.set_design_qa_verdict(4, "changes", "equipe").unwrap();
+        assert_eq!(j.design_qa_designer_send_backs(1, "equipe"), 1);
+        j.start_held_design_qa_run(1, 3, "shadow", "running").unwrap();
+        assert_eq!(j.design_qa_before(1, 1), Some((Some("changes".into()), Some("equipe".into()))), "the round just before");
+        // A design QA ticket of its own (not held) reads its earlier rounds the same way.
+        j.start_design_qa_run(7, 1, 4, "shadow", "running").unwrap();
+        assert_eq!(j.design_qa_before(1, 7).map(|(v, _)| v), Some(None), "round 3, still running");
     }
 
     #[test]
@@ -3939,6 +4321,48 @@ mod tests {
     }
 
     #[test]
+    fn frontend_and_backend_members_become_software_engineers_under_their_own_names() {
+        let home = temp_home();
+        let path = home.join("squad.db");
+        {
+            let j = Journal::open(&path).unwrap();
+            j.conn
+                .execute_batch(
+                    "INSERT INTO sessions (id, engine, access, cwd, created_at, updated_at, role, name, joined) VALUES
+                       (1, 'claude', 'edit_files', '/r', 1, 1, 'frontend', 'frontend', 1),
+                       (2, 'claude', 'edit_files', '/r', 1, 1, 'backend', 'backend', 2),
+                       (3, 'claude', 'read_only', '/r', 1, 1, 'qa', 'qa', 3);
+                     INSERT INTO turn_times (role, seconds, at) VALUES ('backend', 60, 1);",
+                )
+                .unwrap();
+        }
+        let j = Journal::open(&path).unwrap();
+        let members: Vec<(Option<String>, Option<String>)> = j.open_sessions().unwrap().into_iter().map(|s| (s.member.as_ref().map(|m| m.name.clone()), s.member.map(|m| m.role))).collect();
+        assert_eq!(
+            members,
+            [(Some("frontend".into()), Some("engineer".into())), (Some("backend".into()), Some("engineer".into())), (Some("qa".into()), Some("qa".into()))],
+            "names (and so the person's names and pictures for them) kept, roles merged"
+        );
+        assert_eq!(j.turn_times("engineer").unwrap().len(), 1, "how long its work took stays its history");
+    }
+
+    #[test]
+    fn independent_reviews_and_qa_checks_are_kept_per_change() {
+        let j = Journal::for_squad(&temp_home(), "acme").unwrap();
+        j.start_independent_review(11, 10, "security", 1).unwrap();
+        j.start_independent_review(12, 10, "qa", 1).unwrap();
+        assert_eq!(j.independent_reviews(10).iter().map(|r| (r.review, r.verdict.clone())).collect::<Vec<_>>(), [(11, None), (12, None)]);
+        j.set_independent_verdict(11, "changes", "POST /api/meetings takes past dates", "security").unwrap();
+        j.set_independent_verdict(11, "pass", "", "security").unwrap();
+        assert_eq!(j.independent_review(11).unwrap().verdict.as_deref(), Some("changes"), "the first word stays");
+        assert_eq!(j.independent_review(12).unwrap().ticket, 10);
+        assert!(j.last_qa_check(10).is_none());
+        j.record_qa_check(10, false, "legal_pages: no /privacy").unwrap();
+        j.record_qa_check(10, true, "").unwrap();
+        assert_eq!(j.last_qa_check(10), Some((true, String::new())), "the last one decides");
+    }
+
+    #[test]
     fn recent_returns_the_latest_lines_in_order() {
         let j = Journal::for_squad(&temp_home(), "acme").unwrap();
         j.record_session(&record(1)).unwrap();
@@ -4030,7 +4454,7 @@ mod tests {
     }
 
     fn ticket(title: &str) -> Ticket {
-        Ticket {
+        Ticket { extra: false, summary: None,
             id: 0,
             title: title.into(),
             body: "do it".into(),
@@ -4051,6 +4475,8 @@ mod tests {
             asks: vec![],
             label: None, remaining: Vec::new(), images: Vec::new(),
             updated_at: None,
+            started_at: None,
+            app: None,
             priority: Default::default(), rank: 0,
             kind: TicketKind::Code,
         }
@@ -4207,6 +4633,21 @@ mod tests {
     }
 
     #[test]
+    fn a_conversations_cache_is_its_own_and_an_unended_turn_stays_open() {
+        let home = temp_home();
+        let j = Journal::for_squad(&home, "acme").unwrap();
+        assert_eq!(j.conversation_cache("s-1").unwrap(), None);
+        j.cache_turn_began("s-1", true, 100).unwrap();
+        assert_eq!(j.conversation_cache("s-1").unwrap(), Some(ConversationCache { short: true, at: 100, open: true }));
+        j.cache_turn_ended("s-1", true, 160).unwrap();
+        j.cache_turn_began("s-2", false, 170).unwrap();
+        assert_eq!(j.conversation_cache("s-1").unwrap(), Some(ConversationCache { short: true, at: 160, open: false }));
+        assert_eq!(j.conversation_cache("s-2").unwrap(), Some(ConversationCache { short: false, at: 170, open: true }));
+        j.cache_turn_began("s-1", false, 400).unwrap();
+        assert_eq!(j.conversation_cache("s-1").unwrap(), Some(ConversationCache { short: false, at: 400, open: true }));
+    }
+
+    #[test]
     fn a_members_last_turn_is_its_own() {
         let home = temp_home();
         let j = Journal::for_squad(&home, "acme").unwrap();
@@ -4224,6 +4665,37 @@ mod tests {
     }
 
     #[test]
+    fn the_pms_own_turns_off_tickets_are_not_the_squad_at_work() {
+        let home = temp_home();
+        let j = Journal::for_squad(&home, "acme").unwrap();
+        let at = now() as u64;
+        let turn = |member: &str, ticket: Option<TicketId>, ended: u64| crate::retro::Turn {
+            member: member.into(),
+            role: member.into(),
+            ticket,
+            began: ended - 30,
+            ended,
+            outcome: "completed".into(),
+            tokens: 10,
+        };
+        assert_eq!(j.last_turn_ended().unwrap(), None);
+        j.record_turn(&turn("frontend", Some(3), at - 3_600)).unwrap();
+        // Woken over the idle board, the PM reads it and talks: still idle since the frontend's turn.
+        j.record_turn(&turn("pm", None, at - 60)).unwrap();
+        assert_eq!(j.last_turn_ended().unwrap(), Some(at - 3_600));
+        // The PM on a ticket of its own is work.
+        j.record_turn(&turn("pm", Some(4), at - 30)).unwrap();
+        assert_eq!(j.last_turn_ended().unwrap(), Some(at - 30));
+        // Another member's desk turn counts, as before.
+        j.record_turn(&turn("designer", None, at - 10)).unwrap();
+        assert_eq!(j.last_turn_ended().unwrap(), Some(at - 10));
+        // The wake gate's count.
+        j.count_wake_skip("self-watch").unwrap();
+        j.count_wake_skip("self-watch").unwrap();
+        assert_eq!(j.wake_skips_since(at - 5).unwrap(), vec![("self-watch".to_owned(), 2)]);
+    }
+
+    #[test]
     fn a_hand_ins_pictures_are_kept() {
         let home = temp_home();
         let j = Journal::for_squad(&home, "acme").unwrap();
@@ -4236,6 +4708,33 @@ mod tests {
         t.images.clear();
         j.save_ticket(&t).unwrap();
         assert!(j.ticket(1).unwrap().unwrap().images.is_empty());
+    }
+
+    #[test]
+    fn a_ticket_keeps_when_its_work_began_and_the_product_it_is_for() {
+        let home = temp_home();
+        let j = Journal::for_squad(&home, "acme").unwrap();
+        j.create_ticket(&Ticket { app: Some("fern-studio".into()), ..ticket("Logo") }).unwrap();
+        let mut t = j.ticket(1).unwrap().unwrap();
+        assert_eq!((t.app.as_deref(), t.started_at), (Some("fern-studio"), None), "not started yet");
+        t.status = TicketStatus::InProgress;
+        j.save_ticket(&t).unwrap();
+        let started = j.ticket(1).unwrap().unwrap().started_at.expect("started when it went in progress");
+        j.conn.execute("UPDATE tickets SET started_at = started_at - 600 WHERE id = 1", []).unwrap();
+        // Handed in, sent back, picked up again: it began when it first began.
+        for status in [TicketStatus::Review, TicketStatus::InProgress] {
+            t.status = status;
+            j.save_ticket(&t).unwrap();
+        }
+        let t = j.ticket(1).unwrap().unwrap();
+        assert_eq!(t.started_at, Some(started - 600));
+        // A product set once stays: a later save without one never clears it, and a later guess never changes it.
+        j.save_ticket(&Ticket { app: None, ..t }).unwrap();
+        assert!(!j.set_ticket_app(1, "other").unwrap());
+        assert_eq!(j.ticket(1).unwrap().unwrap().app.as_deref(), Some("fern-studio"));
+        j.create_ticket(&ticket("Copy")).unwrap();
+        assert!(j.set_ticket_app(2, "fern-studio").unwrap());
+        assert_eq!(j.ticket(2).unwrap().unwrap().app.as_deref(), Some("fern-studio"));
     }
 
     #[test]
@@ -4353,6 +4852,30 @@ mod tests {
         t.design_qa = None;
         j.save_ticket(&t).unwrap();
         assert_eq!(j.ticket(1).unwrap().unwrap().design_qa, None);
+    }
+
+    #[test]
+    fn extra_work_is_kept_and_tickets_from_before_are_needed() {
+        let home = temp_home();
+        let path = squad_dir(&home, "acme").join("squad.db");
+        {
+            let j = Journal::for_squad(&home, "acme").unwrap();
+            j.create_ticket(&Ticket { extra: true, ..ticket("Confetti") }).unwrap();
+            let mut t = j.ticket(1).unwrap().unwrap();
+            assert!(t.extra, "made extra, read back extra");
+            t.extra = false;
+            j.save_ticket(&t).unwrap();
+            assert!(!j.ticket(1).unwrap().unwrap().extra, "the PM's change is kept");
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE tickets DROP COLUMN extra;
+                 INSERT INTO tickets (id, title, body, status, created_by, created_at, updated_at, kind)
+                   VALUES (2, 'Old', '-', 'todo', 'pm', 1, 1, 'task');",
+            )
+            .unwrap();
+        }
+        let j = Journal::for_squad(&home, "acme").unwrap();
+        assert!(j.tickets().unwrap().iter().all(|t| !t.extra), "a journal from before has no extra work");
     }
 
     #[test]
@@ -4494,7 +5017,8 @@ mod tests {
         let j = Journal::for_squad(&home, "acme").unwrap();
         assert_eq!(
             j.role_models(),
-            [set("designer", Engine::Claude, Some("fable"), Some("max")), set("frontend", Engine::Codex, None, Some("high")), set("frontend", Engine::Claude, Some("sonnet"), None)]
+            [set("designer", Engine::Claude, Some("fable"), Some("max")), set("engineer", Engine::Codex, None, Some("high")), set("engineer", Engine::Claude, Some("sonnet"), None)],
+            "a frontend's default is the software engineer's"
         );
         let left = j.set_role_model(set("frontend", Engine::Codex, None, None)).unwrap();
         assert_eq!(left.len(), 2, "nothing set is the recommendation again");

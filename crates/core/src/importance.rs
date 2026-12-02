@@ -477,7 +477,7 @@ mod tests {
     use super::*;
 
     fn ticket(id: TicketId, title: &str, status: TicketStatus, priority: Priority, depends_on: &[TicketId]) -> Ticket {
-        Ticket {
+        Ticket { extra: false, summary: None,
             id,
             title: title.into(),
             body: String::new(),
@@ -500,6 +500,8 @@ mod tests {
             priority,
             rank: 0,
             updated_at: None,
+            started_at: None,
+            app: None,
             design_qa: None, landing: false,
             plan: None,
             model: None,

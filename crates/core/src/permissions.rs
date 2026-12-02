@@ -25,7 +25,8 @@ use crate::protocol::Command;
 ///
 /// The match is exhaustive on purpose, with no catch-all: a new [`Command`]
 /// does not compile until it is placed here as the person's or as shared, so
-/// the floor can't be widened by forgetting one.
+/// the floor can't be widened by forgetting one. `tests/person_only.rs` pins
+/// each command's place as wire JSON, so moving one between the arms fails too.
 pub fn person_only(command: &Command) -> bool {
     use Command as C;
     match command {
@@ -73,6 +74,7 @@ pub fn person_only(command: &Command) -> bool {
         C::CreateTicket { .. }
         | C::StopWork { .. }
         | C::LiftStop { .. }
+        | C::UndoStop { .. }
         | C::EditTicket { .. }
         | C::EditTickets { .. }
         | C::MoveTicket { .. }
@@ -1126,7 +1128,7 @@ mod tests {
             Command::SetPmAccepts { squad: "a".into(), on: true },
             Command::SetSelfLand { squad: "a".into(), on: true },
             Command::RevertLanded { squad: "a".into(), ticket: 1 },
-            Command::SetResting { squad: "a".into(), member: "qa".into(), resting: true, stop: false },
+            Command::SetResting { squad: "a".into(), member: "qa".into(), resting: true, stop: false, why: None },
             Command::WatchTicket { squad: "a".into(), ticket: 3, watch: true },
             Command::Disallow { squad: "a".into(), rule: "Bash(rm:*)".into() },
             Command::DeleteLogin { id: 1 },

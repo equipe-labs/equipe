@@ -161,7 +161,7 @@ pub fn check(args: &Value, team: &[Mate<'_>], tickets: &[Ticket], waiting: &[Tea
                 (Some(role), _) => role.to_owned(),
                 (None, _) => return Err(format!("Which role? {}.", roles_list())),
             };
-            let role = if role == "po" { roles::PM.to_owned() } else { role };
+            let role = if role == "po" { roles::PM.to_owned() } else { roles::canonical(&role).to_owned() };
             if role == roles::PM {
                 return Err("A squad has one PM: you. Propose another role.".into());
             }
@@ -235,7 +235,7 @@ pub fn check(args: &Value, team: &[Mate<'_>], tickets: &[Ticket], waiting: &[Tea
 pub fn new_member_takes(ticket: &Ticket, role: &str, team: &[Mate<'_>]) -> bool {
     match ticket.owner.as_deref() {
         None => true,
-        Some(owner) if owner == role => true,
+        Some(owner) if roles::canonical(owner) == roles::canonical(role) && (owner == role || roles::MERGED_INTO_ENGINEER.contains(&owner)) => true,
         Some(owner) if team.iter().any(|m| m.name == owner || m.role == owner) => false,
         Some(owner) => board::role_of(owner) == role,
     }
@@ -246,7 +246,8 @@ pub fn new_member_takes(ticket: &Ticket, role: &str, team: &[Mate<'_>]) -> bool 
 /// role's first member) stands for the role, as on the board.
 pub fn owned_by_name<'t>(ticket: &'t Ticket, team: &[Mate<'_>]) -> Option<&'t str> {
     let owner = ticket.owner.as_deref()?;
-    (team.iter().any(|m| m.name == owner) && !team.iter().any(|m| m.role == owner)).then_some(owner)
+    // `frontend` or `backend` stands for the software engineer's role, as on the board.
+    (team.iter().any(|m| m.name == owner) && !team.iter().any(|m| m.role == owner) && !roles::MERGED_INTO_ENGINEER.contains(&owner)).then_some(owner)
 }
 
 /// What becomes of a ticket that still names a member who left the squad
@@ -312,7 +313,7 @@ mod tests {
     use equipe_protocol::{TicketKind, TicketStatus};
 
     fn ticket(id: TicketId, status: TicketStatus) -> Ticket {
-        Ticket {
+        Ticket { extra: false, summary: None,
             id,
             title: format!("ticket {id}"),
             body: String::new(),
@@ -334,6 +335,8 @@ mod tests {
             asks: vec![],
             label: None, remaining: vec![], images: Vec::new(),
             updated_at: None,
+            started_at: None,
+            app: None,
             priority: Default::default(),
             rank: 0,
         }
@@ -391,7 +394,7 @@ mod tests {
         let err = |args: Value| check_args(args).unwrap_err();
         assert!(err(json!({ "role": "mobile", "reason": "r" })).contains("`add` or `remove`"));
         assert!(err(json!({ "change": "add", "role": "mobile" })).contains("reason"));
-        assert!(err(json!({ "change": "add", "role": "astronaut", "reason": "r" })).contains("No role called astronaut. Roles: designer, frontend, backend, mobile, qa, security, marketing, data"));
+        assert!(err(json!({ "change": "add", "role": "astronaut", "reason": "r" })).contains("No role called astronaut. Roles: designer, engineer, mobile, qa, security, marketing, data"));
         assert!(err(json!({ "change": "add", "role": "pm", "reason": "r" })).contains("one PM"));
         assert!(err(json!({ "change": "add", "role": "po", "reason": "r" })).contains("one PM"));
         assert!(err(json!({ "change": "add", "role": "custom", "reason": "r" })).contains("needs its name"));

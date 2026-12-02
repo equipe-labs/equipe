@@ -87,7 +87,7 @@ fn branch(repo: &Path, id: u32, work: bool) -> String {
 fn ticket(home: &Path, repo: &Path, status: TicketStatus, branch: &str) {
     let journal = Journal::for_squad(home, "acme").unwrap();
     let made = journal
-        .create_ticket(&Ticket {
+        .create_ticket(&Ticket { extra: false, summary: None,
             id: 0,
             title: format!("On {branch}"),
             body: "-".into(),
@@ -109,6 +109,8 @@ fn ticket(home: &Path, repo: &Path, status: TicketStatus, branch: &str) {
             asks: vec![],
             label: None, remaining: Vec::new(), images: Vec::new(),
             updated_at: None,
+            started_at: None,
+            app: None,
             priority: Default::default(),
             rank: 0,
         })

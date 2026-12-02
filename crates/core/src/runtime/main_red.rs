@@ -71,7 +71,7 @@ Work that fails only this keeps landing, recorded as pre-existing on main; this 
 Reproduce it on main, fix the cause (or the check, if the check itself is wrong), run the same command until it passes, \
 and hand it in. Nothing else waits on this ticket — don't make other tickets depend on it."
         );
-        let made = Ticket {
+        let made = Ticket { extra: false, summary: None,
             id: 0,
             title: title.clone(),
             body,
@@ -96,6 +96,8 @@ and hand it in. Nothing else waits on this ticket — don't make other tickets d
             priority: equipe_protocol::Priority::Urgent,
             rank: 0,
             updated_at: None,
+            started_at: None,
+            app: None,
             design_qa: None,
             plan: None,
             model: None,

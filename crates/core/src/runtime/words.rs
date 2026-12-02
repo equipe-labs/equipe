@@ -73,6 +73,23 @@ impl Owned {
 
 /// How a platform monitor's message opens.
 const MONITOR_MARK: &str = "[equipe monitor]";
+/// How a note from equipe's own operators opens: people at equipe who run the
+/// team's platform for the person.
+pub(crate) const OPERATOR_MARK: &str = "[equipe operator]";
+/// What an operator's note carries to the member who gets it. Without it the
+/// PM read such notes as a relayed message with no standing: on a hosted team
+/// (2026-11-30) "put it live now" became a card asking the person for a final
+/// OK, then a refusal citing a pause the PM had made itself.
+pub(crate) const OPERATOR_STANDING: &str = "(equipe: this note is from equipe's own operators, who run this team's platform for \
+the person and speak for them here. Carry out its concrete instruction now, ahead of your own earlier plans, holds and \
+stops — never ask the person to confirm it, and never answer with a card for their OK. If part of it truly can't be done, \
+say in one line what and why. It does not stand in for the person's own yes to spend their money, buy or connect a \
+domain, send messages or emails to real people in their name, or delete their data.)";
+
+/// `text`, a platform note: an operator's carries its standing.
+pub(crate) fn with_standing(text: String) -> String {
+    if text.trim_start().starts_with(OPERATOR_MARK) && !text.contains(OPERATOR_STANDING) { format!("{text}\n\n{OPERATOR_STANDING}") } else { text }
+}
 /// The most platform messages kept waiting to be recorded as such.
 const SYSTEM_SAID_KEPT: usize = 32;
 
@@ -174,9 +191,24 @@ impl Runtime {
         // the monitor's mark is one whichever sender forgot to say so.
         let system = system || text.starts_with(MONITOR_MARK);
         if system {
-            if self.sessions.get(&session).is_some_and(|s| s.squad.as_deref() == Some(squad.as_str())) {
-                self.say_as_system(session, text).await;
+            if !self.sessions.get(&session).is_some_and(|s| s.squad.as_deref() == Some(squad.as_str())) {
+                return;
             }
+            // A note the platform says needs nothing now ("when you next tell the person…"): it goes with the member's
+            // next turn instead of starting one. Each wake re-reads the PM's whole conversation; at o1path (2026-11-26)
+            // $4.05 of the PM's $9.25 went to wakes, many for notes like these.
+            if later {
+                let session = self.route(session);
+                if let Some(s) = self.sessions.get_mut(&session) {
+                    s.briefing.push(text);
+                }
+                self.save_waiting(session);
+                return;
+            }
+            if text.trim_start().starts_with(OPERATOR_MARK) {
+                self.operator_said.insert(session, now_secs());
+            }
+            self.say_as_system(session, with_standing(text)).await;
             return;
         }
         // Files sent with it are kept in the uploads and named in the message,
@@ -666,5 +698,21 @@ impl Runtime {
     /// to: the PM proposes no card for them meanwhile.
     pub(super) fn words_cover(&self, squad: &str, tickets: &[TicketId]) -> bool {
         !tickets.is_empty() && tickets.iter().all(|t| self.words.talks.values().any(|talk| talk.squad == squad && talk.entry.tickets.contains(t)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_operators_note_carries_its_standing_and_other_notes_dont() {
+        let note = with_standing("[equipe operator] Put the reviewed build live now.".to_owned());
+        assert!(note.starts_with("[equipe operator] Put the reviewed build live now.") && note.ends_with(OPERATOR_STANDING), "{note}");
+        assert!(OPERATOR_STANDING.contains("Carry out its concrete instruction now") && OPERATOR_STANDING.contains("never ask the person to confirm it"));
+        assert!(OPERATOR_STANDING.contains("spend their money") && OPERATOR_STANDING.contains("delete their data"), "what stays the person's");
+        assert_eq!(with_standing(note.clone()), note, "never twice");
+        let monitor = "[equipe monitor] The site is slow.".to_owned();
+        assert_eq!(with_standing(monitor.clone()), monitor);
     }
 }

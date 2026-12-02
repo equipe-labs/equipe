@@ -548,6 +548,50 @@ fn card_page(path: &Path) -> Result<ImageRead, String> {
     Ok(ImageRead { mime: "text/html".into(), size: bytes.len() as u64, width: None, height: None, data, scaled: false })
 }
 
+/// The pictures a reply embeds that the person won't see: each local
+/// image (`![…](path)`) whose file is gone, isn't a picture, lies outside
+/// the folders a screen is given pictures from (the squad's folder, its
+/// projects, the worktrees, the uploads, a temp folder), or is written by a
+/// path relative to where the member works (a screen in a browser has no
+/// such place to read it from) — as written, with why. Read right when the
+/// reply ends, so the member hears it and shows it again before the person
+/// is left looking at a "here it is" with nothing under it.
+pub fn unseen(home: &Path, squad: &str, cwd: &Path, text: &str) -> Vec<(String, String)> {
+    let images = markdown::local_images(text);
+    if images.is_empty() {
+        return Vec::new();
+    }
+    let db = crate::journal::squad_dir(home, squad).join("squad.db");
+    let projects = if db.exists() { crate::journal::naming(&db, "").map(|n| n.projects).unwrap_or_default() } else { Vec::new() };
+    let mut roots = vec![crate::squad_home::path(home, squad), design_qa_dir(home, squad), crate::gateway::uploads_dir(home), keep::dir(home, squad)];
+    roots.extend(homes(home).iter().map(|h| h.join("worktrees")));
+    roots.extend(projects);
+    roots.extend(scratch_folders());
+    let mut out: Vec<(String, String)> = Vec::new();
+    for image in images {
+        let written = image.path.trim().to_owned();
+        if out.iter().any(|(w, _)| *w == written) {
+            continue;
+        }
+        let bare = written.trim_start_matches('<').trim_end_matches('>');
+        let bare = bare.strip_prefix("file://").map(|r| r.strip_prefix("localhost").unwrap_or(r)).unwrap_or(bare);
+        if !Path::new(bare).is_absolute() {
+            let full = markdown::lexical(&written, cwd).map(|p| format!(" (here: {})", p.display())).unwrap_or_default();
+            out.push((written, format!("a relative path: the person's screen needs the picture's full path{full}")));
+            continue;
+        }
+        let Some(path) = markdown::lexical(&written, cwd) else {
+            out.push((written, "not a path a screen can read — give the full path, without `..` or `~`".to_owned()));
+            continue;
+        };
+        if let Err(why) = check(&path, &roots) {
+            let why = why.strip_prefix(&format!("{}: ", path.display())).map(str::to_owned).unwrap_or(why);
+            out.push((written, why));
+        }
+    }
+    out
+}
+
 /// The folders a member drops a quick render or chart in: this Mac's temp folders.
 fn scratch_folders() -> Vec<PathBuf> {
     vec![std::env::temp_dir(), PathBuf::from("/tmp"), PathBuf::from("/private/tmp")]
@@ -679,7 +723,7 @@ fn named_picture(home: &Path, ask: &ReadImage, max: Option<u32>) -> Option<Resul
     }
     let folder = crate::squad_home::path(home, &ask.squad);
     let homes = homes(home);
-    let mut roots = vec![folder.clone(), design_qa_dir(home, &ask.squad)];
+    let mut roots = vec![folder.clone(), design_qa_dir(home, &ask.squad), crate::browser::squad_output(&ask.squad)];
     roots.extend(naming.projects.iter().cloned());
     roots.extend(homes.iter().map(|h| h.join("worktrees")));
     let asked = Path::new(&ask.path);
@@ -955,6 +999,51 @@ pub fn hand_in(named: &[String], changed: &[String], worktree: &Path, roots: &[P
     out
 }
 
+/// The count a hand-in's summary claims of the things it made to look at —
+/// "5 drafts", "three options", the same in any language — and the word it counted: the
+/// biggest such claim, from 2 up. One said "five drafts made" with one
+/// there, and the PM told the person so (inhwadoen, 2026-11-28).
+pub fn claimed_count(summary: &str) -> Option<(usize, String)> {
+    const NUMBERS: [&str; 11] = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+    let nouns = crate::i18n::every("match.draft_words");
+    let words: Vec<String> = summary.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).collect();
+    let noun = |w: &str| nouns.iter().find(|n| !n.is_empty() && w.contains(&n.to_lowercase())).map(|n| (*n).to_owned());
+    let mut best: Option<(usize, String)> = None;
+    for (i, w) in words.iter().enumerate() {
+        let digits: String = w.chars().take_while(char::is_ascii_digit).collect();
+        let (n, rest) = match digits.parse::<usize>() {
+            Ok(n) => (n, &w[digits.len()..]),
+            Err(_) => match NUMBERS.iter().position(|x| !x.is_empty() && x == w) {
+                Some(n) => (n, ""),
+                None => continue,
+            },
+        };
+        if !(2..=20).contains(&n) {
+            continue;
+        }
+        let near = [Some(rest), words.get(i + 1).map(String::as_str), words.get(i + 2).map(String::as_str), i.checked_sub(1).and_then(|j| words.get(j)).map(String::as_str)];
+        if let Some(found) = near.into_iter().flatten().find_map(noun)
+            && best.as_ref().is_none_or(|(b, _)| n > *b)
+        {
+            best = Some((n, found));
+        }
+    }
+    best
+}
+
+/// What shows the things a hand-in made: its distinct pictures (named and
+/// changed, a picture in several sizes once) and the distinct links its
+/// summary gives (a live preview each).
+pub fn shown_count(pictures: &[String], summary: &str) -> usize {
+    let mut keys: Vec<String> = pictures.iter().map(|p| variant(p).0).collect();
+    keys.sort();
+    keys.dedup();
+    let mut links: Vec<&str> = summary.split_whitespace().filter(|w| w.contains("://")).map(|w| w.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '/')).collect();
+    links.sort_unstable();
+    links.dedup();
+    keys.len() + links.len()
+}
+
 /// Pictures that were in `from` (a worktree whose work landed in `to`, the
 /// squad's folder), where they are now.
 pub fn moved(images: &[String], from: &Path, to: &Path) -> Vec<String> {
@@ -994,6 +1083,19 @@ each option first (PNG, JPG, WebP, GIF or SVG, in your worktree or the squad's f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_count_a_hand_in_claims_is_read_and_set_beside_what_it_shows() {
+        // inhwadoen, 2026-11-28: "5 drafts made", with one there.
+        assert_eq!(claimed_count("옛 사진관 시안 5개를 만들었어요.").map(|c| c.0), Some(5));
+        assert_eq!(claimed_count("Made 5 drafts of the old photo studio look.").map(|c| c.0), Some(5));
+        assert_eq!(claimed_count("Three options for the hero, side by side.").map(|c| c.0), Some(3));
+        assert_eq!(claimed_count("Fixed 2 bugs in the upload form and tested on 3 phones."), None, "no drafts claimed");
+        assert_eq!(claimed_count("One draft, refined."), None, "one is no count to check");
+        let one = vec!["/w/design/directions/t13-retro/mock-a-1440.png".to_owned(), "/w/design/directions/t13-retro/mock-a-390.png".to_owned()];
+        assert_eq!(shown_count(&one, "5 drafts"), 1, "one draft at two widths");
+        assert_eq!(shown_count(&one, "Drafts: https://x.equipe.page/?look=a https://x.equipe.page/?look=b https://x.equipe.page/?look=a"), 3);
+    }
     use crate::protocol::decide::Choice;
 
     /// The daemon's own temp folders hold every test's files: none here.
@@ -1020,6 +1122,22 @@ mod tests {
     fn decoded(read: &ImageRead) -> image::DynamicImage {
         use base64::Engine as _;
         image::load_from_memory(&base64::engine::general_purpose::STANDARD.decode(&read.data).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_reply_hears_of_each_picture_the_person_wont_see() {
+        let home = dir("unseen");
+        let work = home.join("worktrees/site/t16-1");
+        std::fs::create_dir_all(work.join("logo")).unwrap();
+        png(&work.join("logo/lockup.png"), 4, 4, false);
+        let shown = format!("Here it is:\n\n![Logo]({}/logo/lockup.png)\n\n![Korean]({}/logo/lockup-ko.png)\n\n![Mark](logo/mark.png) ![site](https://example.com/a.png)", work.display(), work.display());
+        let unseen = unseen(&home, "acme", &work, &shown);
+        assert_eq!(unseen.len(), 2, "{unseen:?}");
+        assert_eq!(unseen[0].0, format!("{}/logo/lockup-ko.png", work.display()));
+        assert!(unseen[0].1.contains(rpc::IMAGE_MISSING), "{unseen:?}");
+        assert_eq!(unseen[1].0, "logo/mark.png");
+        assert!(unseen[1].1.contains("full path") && unseen[1].1.contains(&work.join("logo/mark.png").display().to_string()), "{unseen:?}");
+        assert!(super::unseen(&home, "acme", &work, "No pictures here, only `![x](/nope.png)` in code.").is_empty());
     }
 
     #[test]
@@ -1346,7 +1464,7 @@ mod tests {
         let outputs = worktree.join("outputs/T-194 배포");
         std::fs::create_dir_all(&outputs).unwrap();
         png(&outputs.join("live-en.png"), 40, 30, false);
-        let ticket = Ticket {
+        let ticket = Ticket { extra: false, summary: None,
             id: 0,
             title: "배포".into(),
             body: "".into(),
@@ -1371,6 +1489,8 @@ mod tests {
             priority: Default::default(),
             rank: 0,
             updated_at: None,
+            started_at: None,
+            app: None,
         };
         let id = journal.create_ticket(&ticket).unwrap();
         journal.set_ticket_work(id, &crate::journal::TicketWork { worktree: Some(worktree.clone()), ..Default::default() }).unwrap();
@@ -1486,7 +1606,7 @@ mod tests {
 
     fn save_ticket(home: &Path, project: &Path, images: &[String], merged: Option<bool>, branch: Option<&str>) {
         let journal = crate::journal::Journal::for_squad(home, "acme").unwrap();
-        let mut ticket = Ticket {
+        let mut ticket = Ticket { extra: false, summary: None,
             id: 0,
             title: "Globe".into(),
             body: "".into(),
@@ -1511,6 +1631,8 @@ mod tests {
             priority: Default::default(),
             rank: 0,
             updated_at: None,
+            started_at: None,
+            app: None,
         };
         ticket.id = journal.create_ticket(&ticket).unwrap();
         ticket.images = images.to_vec();
@@ -1641,7 +1763,7 @@ mod tests {
         {
             let j = &journal;
             for n in 0..2000 {
-                let ticket = Ticket { id: 0, title: format!("T {n}"), body: "x".repeat(2000), status: crate::protocol::TicketStatus::Done, kind: crate::protocol::TicketKind::Code, owner: None, assignee: None, project: None, depends_on: vec![], branch: None, worktree: None, execution: None, merged: Some(true), off_main: None, design_qa: None, landing: false, plan: None, model: None, flow: None, created_by: "pm".into(), note: Some("y".repeat(4000)), asks: vec![], label: None, remaining: vec![], images: vec![], priority: Default::default(), rank: 0, updated_at: None };
+                let ticket = Ticket { extra: false, summary: None, id: 0, title: format!("T {n}"), body: "x".repeat(2000), status: crate::protocol::TicketStatus::Done, kind: crate::protocol::TicketKind::Code, owner: None, assignee: None, project: None, depends_on: vec![], branch: None, worktree: None, execution: None, merged: Some(true), off_main: None, design_qa: None, landing: false, plan: None, model: None, flow: None, created_by: "pm".into(), note: Some("y".repeat(4000)), asks: vec![], label: None, remaining: vec![], images: vec![], priority: Default::default(), rank: 0, updated_at: None, started_at: None, app: None };
                 let id = j.create_ticket(&ticket).unwrap();
                 let images = if n == 1999 { vec![crop.clone()] } else { vec![format!("/gone/{n}/shot.png")] };
                 j.save_ticket(&Ticket { id, images, ..ticket }).unwrap();

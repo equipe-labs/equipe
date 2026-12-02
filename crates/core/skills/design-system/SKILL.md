@@ -38,11 +38,17 @@ rules against each other and fix what contradicts. Then run `starter_brand` agai
 and logo. Nothing else: no component sheets, no UI map, no second logo round. The step runs on a small hard budget;
 when equipe says it is used up, hand in what you have.
 
+**The logo, by default** — one mark in the brand's palette, never a set of options nobody asked for. No logo step at all
+when the product came with a look or a mark of its own: an imported site, a Claude Design or other prototype, a logo
+file in what the person sent. Renaming a product never makes a new mark by itself: ask once, as a one-tap question,
+whether the mark should change with the name. Options to compare (the deep logo round's three) only when the person
+asks to see options.
+
 **Deep brand system** — only when the person chose it (the Brand page's card, which shows its cost) or said yes to the
 PM's one suggestion: a ticket a step, each under its own hard budget, in order: 1. `Deep brand system: brief` —
-`brand.md` in full, with the person; 2. `Deep brand system: logo round` — only if they want a new mark: genuinely
-different candidates that passed the logo quality gate, the team picks one and shows it with why, then light and dark, a
-favicon and an app icon in `design/assets/logo/` (the person can switch to another passing one on the Brand page);
+`brand.md` in full, with the person; 2. `Deep brand system: logo round` — only if they want a new mark: one
+`logo_round` call (your `brand-kit` skill), the best three to the person in one decision card, and their pick written
+as the kit: light and dark, a favicon and an app icon in `design/assets/logo/`;
 3. `Deep brand system: tokens, component sheets and guidelines` — layered `tokens.json`, the `components/` previews and
 `guidelines.md`; 4. `Deep brand system: UI map` — `flows/flows.json` and its pictures. Design QA then checks what is
 built against them (a report under `design/qa/`). Say which step you are on; make each taste call yourself and show it
@@ -83,6 +89,9 @@ them, then components'); every language the product speaks set for its script (a
 numbers); and never the stock look of AI-made screens — a cream page with serif headlines and beige, or Inter with an
 indigo gradient — unless the brand is that.
 
+Before you draw directions, look up the product's main screens in equipe's screen patterns (`ui_search_patterns`,
+then `ui_get_pattern`), so each direction is shown on the screens top apps of its kind actually have.
+
 Values the brand already decided go under `## Locked` in `brand.md` (its colours, faces, shape — a near-black page or
 square corners may be the brand, not a cliché): keep them, and `equipe design check` lets them be.
 
@@ -121,7 +130,7 @@ tokens (primitives, roles, dark values), then the registry — every component i
 a docs page each — then the products from it. What isn't there yet, you build; nothing assumes another project's
 system or a tool beyond these.
 {{/if}}
-{{#if role:frontend}}
+{{#if role:engineer}}
 
 You build the components the designer specifies, on the shadcn base, restyled only with the system's tokens, each with
 its docs page; the designer checks them against the spec. A product screen uses only the registry's components and
