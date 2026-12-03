@@ -1138,8 +1138,8 @@ struct Work {
     verdict: Option<design_qa::Verdict>,
     /// The platform's last `qa_check` in this work (`crate::review_gate`).
     qa: Option<crate::review_gate::QaSeen>,
-    /// It put the app on the platform (`deploy_site`) in this work.
-    deployed: bool,
+    /// Where its last `deploy_site` in this work put the app, if it deployed.
+    deployed: Option<crate::review_gate::DeployTo>,
     /// Set by `submit_for_review`'s `waive_findings`: why the engineer's
     /// self-check findings aren't real problems; a designer judges it.
     waive: Option<String>,
@@ -7864,7 +7864,7 @@ built is on its branch — and finish it; don't start over or read everything ag
             screens: false,
             verdict: None,
             qa: None,
-            deployed: false,
+            deployed: None,
             waive: None,
             left: None,
             lite: lite.is_some(),
@@ -13144,7 +13144,7 @@ fn restore_work(journal: &Journal, ticket: &Ticket, projects: &[PathBuf], home: 
         screens: false,
         verdict: None,
         qa: None,
-        deployed: false,
+        deployed: None,
         waive: None,
         left: None,
         lite: false,

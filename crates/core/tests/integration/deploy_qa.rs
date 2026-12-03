@@ -243,6 +243,31 @@ async fn a_later_deploy_without_a_verdict_needs_qa_check_again() {
     handle.shutdown().await;
 }
 
+/// A preview deploy's answer, as the platform gives it: the build on the
+/// product's private copy, no live address checked and no bound verdict.
+fn previewed() -> String {
+    json!({ "app": "hero", "preview": true, "version_id": null, "preview_url": "https://review--hero.example.app", "production_url": "https://hero.example.app" }).to_string()
+}
+
+#[tokio::test]
+async fn a_preview_after_a_live_pass_needs_qa_check_on_the_preview_and_says_so() {
+    let pass = deployed(Some(json!({ "ok": true, "live": true, "checks": [] })));
+    let (handle, _events, _home, handed) = deployed_then_handed_in(&[pass, previewed()]).await;
+    assert!(handed.is_error && handed.text.contains("Run `qa_check`") && handed.text.contains("`where: \"preview\"`"), "the live pass was of the build before: {handed:?}");
+    assert_ne!(status(&handle, 1).await, TicketStatus::Review);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_preview_whose_qa_check_passed_hands_in() {
+    let checked = json!({ "ok": true, "url": "https://review--hero.example.app", "checks": [{ "key": "legal_pages", "ok": true, "detail": "found" }] }).to_string();
+    let run = called_then_handed_in(&[(DEPLOY, previewed()), (QA_CHECK, checked)]).await;
+    let mut events = run.events;
+    assert!(!run.handed.is_error, "{:?}", run.handed);
+    until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::Review)).await;
+    run.handle.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_long_pretty_printed_deploy_is_read_whole_not_as_the_screens_cut_copy() {
     // Passing: handed in on the deploy's own verdict, though the screens show only its tail.
