@@ -337,8 +337,8 @@ impl Runtime {
         let squad = session.squad.clone();
         let Some(work) = session.work.as_mut() else { return };
         let seen = match seen {
-            GateSeen::Deployed(verdict) => {
-                work.deployed = true;
+            GateSeen::Deployed(to, verdict) => {
+                work.deployed = Some(to);
                 work.qa = None;
                 let Some(seen) = verdict else { return };
                 seen
