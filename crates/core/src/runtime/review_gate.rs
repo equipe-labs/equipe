@@ -61,7 +61,25 @@ impl Runtime {
         let who: Vec<Reviewer> = if round == 0 {
             let changed = self.handed_in_files.get(&(squad.to_owned(), ticket)).cloned().unwrap_or_default();
             let role = self.builder_role(squad, &found);
-            review_gate::needed(&role, found.kind, &changed, |r| self.has_reviewer(squad, r))
+            let mut who = review_gate::needed(&role, found.kind, &changed, |r| self.has_reviewer(squad, r));
+            // On the platform the change's flows are checked by scripts (`qa_check` runs its acceptance scenarios):
+            // QA's own run is only for what a script cannot settle (`review_gate::qa_reason`).
+            if who.contains(&Reviewer::Qa) && self.on_platform(squad) {
+                let flows = self.flows_seen.get(&(squad.to_owned(), ticket)).copied();
+                match review_gate::qa_reason(&found.title, &found.body, &changed, flows.as_ref()) {
+                    Some(why) => crate::daemon_log!("equipe: {squad}: T-{ticket} gets QA's own run: {why}"),
+                    None => {
+                        who.retain(|r| *r != Reviewer::Qa);
+                        let f = flows.unwrap_or_default();
+                        let line = format!("{} scenario(s) passed by script at phone and desktop width, with no console error or failed request: no separate QA run", f.scenarios);
+                        if let Some(journal) = self.journal(squad) {
+                            let _ = journal.ticket_event(ticket, "equipe", "QA by script", &line);
+                        }
+                        crate::daemon_log!("equipe: {squad}: T-{ticket}: {line}");
+                    }
+                }
+            }
+            who
         } else {
             sent_back
         };
@@ -333,11 +351,24 @@ impl Runtime {
     /// verdict the deploy carries for its own version, when it has one: kept
     /// as a `qa_check` would be, so a deploy that passed live needs no second check.
     pub(super) fn platform_tool_seen(&mut self, id: SessionId, seen: GateSeen) {
-        let Some(session) = self.sessions.get_mut(&id) else { return };
+        let Some(session) = self.sessions.get(&id) else { return };
         let squad = session.squad.clone();
-        let Some(work) = session.work.as_mut() else { return };
+        let Some(ticket) = session.work.as_ref().map(|w| w.ticket) else { return };
+        // The change itself, or the one a review checks.
+        let on = squad.as_deref().and_then(|s| self.journal(s)).and_then(|j| j.independent_review(ticket)).map_or(ticket, |r| r.ticket);
         let seen = match seen {
+            GateSeen::Flows(flows) => {
+                if let Some(squad) = squad {
+                    self.flows_seen.insert((squad, on), flows);
+                }
+                return;
+            }
             GateSeen::Deployed(verdict) => {
+                // A scripted run before this deploy was of another version.
+                if let Some(squad) = squad.as_deref() {
+                    self.flows_seen.remove(&(squad.to_owned(), on));
+                }
+                let Some(work) = self.sessions.get_mut(&id).and_then(|s| s.work.as_mut()) else { return };
                 work.deployed = true;
                 work.qa = None;
                 let Some(seen) = verdict else { return };
@@ -345,9 +376,14 @@ impl Runtime {
             }
             GateSeen::Checked(seen) => seen,
         };
-        let ticket = work.ticket;
+        let Some(work) = self.sessions.get_mut(&id).and_then(|s| s.work.as_mut()) else { return };
         work.qa = Some(seen.clone());
-        // Kept for the PM's acceptance: the change itself, or the one a review checks.
+        self.qa_seen_kept(squad, ticket, seen);
+    }
+
+    /// A checklist verdict on `ticket`'s work kept for the PM's acceptance: the
+    /// change itself, or the one a review checks.
+    fn qa_seen_kept(&mut self, squad: Option<String>, ticket: TicketId, seen: QaSeen) {
         let (ok, detail) = match &seen {
             QaSeen::Passed => (true, String::new()),
             QaSeen::Failed(failed) => (false, failed.join("; ")),

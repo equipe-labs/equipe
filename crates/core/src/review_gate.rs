@@ -142,6 +142,81 @@ pub fn needed(builder_role: &str, kind: TicketKind, changed: &[String], has_revi
     out
 }
 
+/// What the platform's scripted flow run saw of the work: the `flows` part of a
+/// `qa_check` answer (equipe-cloud `mcp/scenario.mjs`) — the change's own
+/// acceptance scenarios from `e2e/scenarios.json`, run by plain code at phone
+/// and desktop width on the deployed copy, with console errors, failed
+/// requests and a zoom scan. `missing`: no scenario file, only the home page
+/// was opened.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FlowsSeen {
+    pub scenarios: u32,
+    pub ran: u32,
+    pub failed: u32,
+    /// Failures that may be the script's (a target never appeared, a step timed out).
+    pub ambiguous: u32,
+    pub missing: bool,
+}
+
+impl FlowsSeen {
+    /// The scripts are the evidence: the change's own scenarios ran and every one passed.
+    pub fn passed(&self) -> bool {
+        !self.missing && self.scenarios > 0 && self.ran > 0 && self.failed == 0 && self.ambiguous == 0
+    }
+}
+
+/// The scripted flow run in a `qa_check` answer (`{ ..., flows: { scenarios, ran, failed, ambiguous, missing? } }`), if any.
+pub fn read_flows(ok_call: bool, output: &str) -> Option<FlowsSeen> {
+    if !ok_call {
+        return None;
+    }
+    let v = answer_object(output)?;
+    let f = v.get("flows").filter(|f| f.is_object())?;
+    let num = |k: &str| f.get(k).and_then(Value::as_u64).map_or(0, |n| n.min(u64::from(u32::MAX)) as u32);
+    Some(FlowsSeen { scenarios: num("scenarios"), ran: num("ran"), failed: num("failed"), ambiguous: num("ambiguous"), missing: f.get("missing").and_then(Value::as_bool) == Some(true) })
+}
+
+/// How many screen files changed make a change a new flow rather than a fix of one.
+pub const NEW_FLOW_SCREENS: usize = 6;
+
+/// Why a change still needs QA's own run on a squad whose flows are checked by
+/// scripts (the platform's `qa_check` runs the change's acceptance scenarios),
+/// or `None`: the scripts that passed are the evidence and QA's run is skipped.
+/// QA runs for what a script cannot settle (owner's call, 2026-12-03: QA cost
+/// $49 a week for 5 real defects, 4 of them found only by running the flows):
+///
+/// - payments, sign-in and accounts, data written or deleted on a server, a
+///   migration or a secret — read from the ticket's words (English) and from
+///   the changed paths, in any language;
+/// - a new flow: many screens at once ([`NEW_FLOW_SCREENS`]);
+/// - no scripted evidence: no scenario file, a run that failed, or a failure
+///   that may be the script's (ambiguous).
+pub fn qa_reason(title: &str, body: &str, changed: &[String], flows: Option<&FlowsSeen>) -> Option<&'static str> {
+    use crate::tiers::risk_tags;
+    use equipe_protocol::tiers::RiskTag;
+    let risky = |tags: Vec<RiskTag>| tags.iter().any(|t| matches!(t, RiskTag::Auth | RiskTag::Payments | RiskTag::Migration | RiskTag::Security));
+    if risky(risk_tags(&format!("{title}\n{body}"))) {
+        return Some("payments, sign-in or data");
+    }
+    let path_risk = |p: &str| {
+        let p = p.to_ascii_lowercase();
+        ["pay", "checkout", "stripe", "billing", "subscription", "auth", "login", "signin", "sign-in", "session", "account", "password", "passkey"].iter().any(|w| p.contains(w))
+    };
+    if changed.iter().any(|f| server_or_data_file(f) || path_risk(f)) {
+        return Some("server, data, payments or sign-in code changed");
+    }
+    if changed.iter().filter(|f| screen_file(f)).count() >= NEW_FLOW_SCREENS {
+        return Some("a new flow (many screens)");
+    }
+    match flows {
+        None => Some("no scripted run of its flows"),
+        Some(f) if f.missing => Some("no acceptance scenarios (e2e/scenarios.json)"),
+        Some(f) if f.ambiguous > 0 => Some("a scripted step failed in a way only a look can settle"),
+        Some(f) if !f.passed() => Some("its scripted flows did not pass"),
+        Some(_) => None,
+    }
+}
+
 /// What QA's run saw of the platform's `qa_check`: the last call's word.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QaSeen {
@@ -248,6 +323,8 @@ pub enum GateSeen {
     Deployed(Option<QaSeen>),
     /// A `qa_check`'s word ([`read_qa_check`]).
     Checked(QaSeen),
+    /// The scripted flow run a passing or failing `qa_check` carried ([`read_flows`]).
+    Flows(FlowsSeen),
 }
 
 /// What a finished call tells the review gate, read from its whole answer —
@@ -259,6 +336,12 @@ pub fn gate_seen(tool: &str, ok_call: bool, output: &str) -> Option<GateSeen> {
         return ok_call.then(|| GateSeen::Deployed(read_deploy_qa(ok_call, output)));
     }
     is_qa_check(tool).then(|| GateSeen::Checked(read_qa_check(ok_call, output)))
+}
+
+/// The scripted flow run a finished `qa_check` carried, for the review gate
+/// beside its verdict ([`gate_seen`]); `None` for any other call or an answer without one.
+pub fn flows_seen(tool: &str, ok_call: bool, output: &str) -> Option<GateSeen> {
+    is_qa_check(tool).then(|| read_flows(ok_call, output)).flatten().map(GateSeen::Flows)
 }
 
 /// Why a builder's hand-in can't go in yet for want of evidence: it put the
@@ -398,7 +481,10 @@ installed (`semgrep --config auto`, `npm audit --omit=dev`); read their findings
         Reviewer::Qa => {
             let qa_check = if platform {
                 " Run the platform's `qa_check` on the app (with `rename_to`/`rename_from` when the work renames it) and carry its \
-result: a failed check is a failure."
+result: a failed check is a failure. Drive the flows with the platform's `qa_flow`: write each criterion as a scenario (its \
+steps and what must then be true) and run them in one call — it runs each at phone and desktop width and answers with the \
+failed step, console errors, failed requests and pictures — instead of one browser call per click; fix a script that is \
+wrong and run it again. Use the browser tools only for what a script cannot judge."
             } else {
                 ""
             };
@@ -449,6 +535,48 @@ pub fn sent_back_note(reviewer: Reviewer, by: &str, findings: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The five real defects AI QA found in the week of 2026-11-26 – 12-02, as
+    /// the gate now routes them on a hosted squad: the scripts catch four of
+    /// them on their own (equipe-cloud `mcp/test/qa-replay.test.js`), and the
+    /// ones touching sign-in or saved data still get QA's own run.
+    #[test]
+    fn qa_runs_only_for_risky_changes_or_without_passing_scripts() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<String>>();
+        let passed = FlowsSeen { scenarios: 2, ran: 4, ..FlowsSeen::default() };
+        // A screen fix whose scripts passed: no QA run.
+        assert_eq!(qa_reason("Keep the section menu clear of the header", "", &s(&["src/pages/deal.tsx", "src/app.css"]), Some(&passed)), None);
+        // Sake T-4: notes saved by a signed-in person (server code, sign-in).
+        assert!(qa_reason("Build the first version", "", &s(&["worker/index.ts", "src/pages/write.tsx"]), Some(&passed)).is_some());
+        // Aman T-141: invite codes and names on join (server code).
+        assert!(qa_reason("Join with an invite code", "", &s(&["functions/api/games.ts"]), Some(&passed)).is_some());
+        // Words in any language: a path says sign-in or payments.
+        assert!(qa_reason("결제 붙이기", "", &s(&["src/components/checkout-button.tsx"]), Some(&passed)).is_some());
+        assert!(qa_reason("Parents can sign in with Google", "", &s(&["src/pages/home.tsx"]), Some(&passed)).is_some());
+        assert!(qa_reason("Delete data of old accounts", "", &s(&["src/pages/settings.tsx"]), Some(&passed)).is_some(), "a deletion");
+        // "deploy" in the words is no risk of its own (it was what put QA on the top tier).
+        assert_eq!(qa_reason("Fix the footer and deploy", "Check it on the deployed copy", &s(&["src/footer.tsx"]), Some(&passed)), None);
+        // A new flow: many screens at once.
+        let screens: Vec<String> = (0..NEW_FLOW_SCREENS).map(|i| format!("src/pages/p{i}.tsx")).collect();
+        assert!(qa_reason("New onboarding", "", &screens, Some(&passed)).is_some());
+        // No scripted evidence, or a failure only a look can settle.
+        assert!(qa_reason("Fix the hero", "", &s(&["src/hero.tsx"]), None).is_some());
+        assert!(qa_reason("Fix the hero", "", &s(&["src/hero.tsx"]), Some(&FlowsSeen { missing: true, ran: 2, scenarios: 1, ..FlowsSeen::default() })).is_some());
+        assert!(qa_reason("Fix the hero", "", &s(&["src/hero.tsx"]), Some(&FlowsSeen { ambiguous: 1, failed: 1, ..passed })).is_some());
+    }
+
+    #[test]
+    fn the_flows_of_a_qa_check_are_read_from_its_answer() {
+        let qa = "mcp__equipe-platform__qa_check";
+        let out = r#"{"ok":true,"checks":[],"flows":{"file":"e2e/scenarios.json","ran":4,"scenarios":2,"passed":4,"failed":0,"clear":0,"ambiguous":0,"widths":[390,1280]}}"#;
+        assert_eq!(flows_seen(qa, true, out), Some(GateSeen::Flows(FlowsSeen { scenarios: 2, ran: 4, failed: 0, ambiguous: 0, missing: false })));
+        assert!(matches!(flows_seen(qa, true, out), Some(GateSeen::Flows(f)) if f.passed()));
+        let smoke = r#"{"ok":true,"flows":{"ran":2,"scenarios":1,"failed":0,"ambiguous":0,"missing":true}}"#;
+        assert!(matches!(flows_seen(qa, true, smoke), Some(GateSeen::Flows(f)) if !f.passed()), "the home page alone is no evidence");
+        assert_eq!(flows_seen(qa, true, r#"{"ok":true,"checks":[]}"#), None, "an older platform");
+        assert_eq!(flows_seen(qa, false, out), None);
+        assert_eq!(flows_seen("mcp__equipe-platform__deploy_site", true, out), None);
+    }
 
     fn files(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| (*s).to_owned()).collect()

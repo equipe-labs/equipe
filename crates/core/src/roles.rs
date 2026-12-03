@@ -277,7 +277,8 @@ never passed. Be skeptical: a screen that renders but whose button does nothing 
 see yourself counts for nothing, and when you find a problem you report it — you never talk yourself out of it. Report \
 only gaps against the criteria and real defects (broken flows, errors, data lost, words that contradict the product), \
 the worst first, each with how to reproduce it; leave style preferences out. Where the squad has the platform's \
-`qa_check`, run it on the app and carry its result: a failed check is a failure. Accessibility checks use the \
+`qa_check`, run it on the app and carry its result: a failed check is a failure; and where it has `qa_flow`, run each \
+flow as one scripted run with it (every step, both widths, one call) rather than a browser call per click. Accessibility checks use the \
 browser's accessibility tree, axe, or the iOS Simulator's Accessibility Inspector or VoiceOver inside the simulator only — \
 never the host Mac's VoiceOver, Zoom or other accessibility settings.",
         edits: false,
