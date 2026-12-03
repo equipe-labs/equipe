@@ -363,7 +363,9 @@ fn pm_line(w: &Waiting, now: u64) -> String {
     let what = cut(&w.ticket.map_or_else(|| w.title.clone(), |id| format!("T-{id} {}", w.title)), 90);
     let mut facts = vec![w.impact.reason.clone()];
     if let Some(d) = waited(w, now) {
-        facts.push(format!("waiting {}{}", ago(d), if d >= STALE_AFTER { " — STALE" } else { "" }));
+        // By steps, not minutes: the note is told with every PM turn, and a wait counted up by
+        // the minute sent it as changed each time.
+        facts.push(format!("waiting {}{}", crate::turn_context::steady_age(d), if d >= STALE_AFTER { " — STALE" } else { "" }));
     }
     if let Some(r) = &w.request {
         facts.push(format!("holds up R-{} “{}”", r.id, r.title));

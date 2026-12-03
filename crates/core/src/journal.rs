@@ -3342,6 +3342,14 @@ impl Journal {
         Ok(())
     }
 
+    /// Nothing kept of `session`'s cache any more: a desk's new-conversation
+    /// marker (`cost_levers::fresh_turn_key`), once the desk goes on in a
+    /// conversation of its own name.
+    pub fn forget_cache_turn(&self, session: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM cache_ttl WHERE session = ?1", [session])?;
+        Ok(())
+    }
+
     /// How engine conversation `session`'s prompt cache was last kept.
     pub fn conversation_cache(&self, session: &str) -> Result<Option<ConversationCache>> {
         self.conn
@@ -3523,6 +3531,24 @@ impl Journal {
     /// Where a session's desk turns run from now on.
     pub fn set_cwd(&self, id: SessionId, cwd: &Path) -> Result<()> {
         self.touch(id, "cwd", cwd.to_string_lossy())
+    }
+
+    /// Start desk `id`'s engine conversation over ([`Self::clear_engine_session`])
+    /// and, with `marker` (`cost_levers::fresh_turn_key`, at `at`), keep in the
+    /// same write that it was started over: a closed hour's row under the
+    /// marker, read by the desk's next turn. Written apart, a daemon stopped
+    /// between them left a new conversation with nothing to say so.
+    pub fn start_desk_over(&self, id: SessionId, marker: Option<(&str, u64)>) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        self.clear_engine_session(id)?;
+        if let Some((key, at)) = marker {
+            tx.execute(
+                "INSERT INTO cache_ttl (session, ttl, at, open) VALUES (?1, '1h', ?2, 0)
+                 ON CONFLICT (session) DO UPDATE SET ttl = excluded.ttl, at = excluded.at, open = 0",
+                params![key, at as i64],
+            )?;
+        }
+        tx.commit()
     }
 
     /// Forget the engine's conversation: the next turn starts a fresh one.
@@ -4692,6 +4718,27 @@ mod tests {
         assert_eq!(j.conversation_cache("s-2").unwrap(), Some(ConversationCache { short: false, at: 170, open: true }));
         j.cache_turn_began("s-1", false, 400).unwrap();
         assert_eq!(j.conversation_cache("s-1").unwrap(), Some(ConversationCache { short: false, at: 400, open: true }));
+        j.forget_cache_turn("s-1").unwrap();
+        assert_eq!(j.conversation_cache("s-1").unwrap(), None);
+        assert_eq!(j.conversation_cache("s-2").unwrap(), Some(ConversationCache { short: false, at: 170, open: true }), "the others stay");
+    }
+
+    #[test]
+    fn a_desk_started_over_says_so_in_the_same_write_that_forgets_its_conversation() {
+        let home = temp_home();
+        let j = Journal::for_squad(&home, "acme").unwrap();
+        j.record_session(&record(7)).unwrap();
+        j.set_engine_session(7, "sess-1").unwrap();
+        j.cache_turn_began("fresh:7", true, 100).unwrap();
+        j.start_desk_over(7, Some(("fresh:7", 500))).unwrap();
+        assert_eq!(j.open_sessions().unwrap()[0].engine_session, None);
+        assert_eq!(j.conversation_cache("fresh:7").unwrap(), Some(ConversationCache { short: false, at: 500, open: false }), "started over: a closed hour's row");
+        // Without a marker (off credits), only forgotten.
+        j.set_engine_session(7, "sess-2").unwrap();
+        j.forget_cache_turn("fresh:7").unwrap();
+        j.start_desk_over(7, None).unwrap();
+        assert_eq!(j.open_sessions().unwrap()[0].engine_session, None);
+        assert_eq!(j.conversation_cache("fresh:7").unwrap(), None);
     }
 
     #[test]

@@ -297,7 +297,7 @@ impl CodexCliTurn {
             crate::daemon_log!("equipe: OpenAI refused a turn of session {id} as possibly unintended activity{}", if retried { ", again in a fresh thread" } else { "" });
             emit(Event::Error { session: Some(id), message, next });
             emit(Event::TurnEnded { session: id, outcome: TurnOutcome::Failed, usage: None });
-            let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply: None, claude_session: thread, ticket }));
+            let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply: None, claude_session: thread, ticket, fresh_mark: None }));
             return;
         }
         let result = outcome.map(|turn| turn.result).map_err(|err| if nebius { nebius_failure(err, provider_name.as_deref(), lang) } else { codex_cli_failure(err, lang) });
@@ -306,7 +306,7 @@ impl CodexCliTurn {
         if lost {
             let _ = internal.send(Internal::SignInLost { engine: Engine::Codex, session: id, prompt: prompt.clone() });
         }
-        let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply, claude_session: thread, ticket }));
+        let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply, claude_session: thread, ticket, fresh_mark: None }));
     }
 }
 
@@ -345,7 +345,7 @@ impl ResponsesTurn {
         })
         .await;
         let reply = finish_turn(&emit, id, result.map_err(codex_failure), streamed);
-        let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply, claude_session: None, ticket }));
+        let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply, claude_session: None, ticket, fresh_mark: None }));
     }
 }
 
@@ -400,6 +400,8 @@ pub(super) struct ClaudeTurn {
     /// A ticket's worktree it writes: committed on its branch whatever ends the turn.
     pub checkpoint: Option<(Sandbox, TicketId)>,
     pub ticket: Option<TicketId>,
+    /// The mark of the desk's new-conversation marker it wrote, handed back as it ends.
+    pub fresh_mark: Option<u64>,
 }
 
 impl ClaudeTurn {
@@ -442,6 +444,7 @@ impl ClaudeTurn {
             on_gateway,
             checkpoint,
             ticket,
+            fresh_mark,
         } = self;
         let emit = |event| {
             let _ = internal.send(Internal::Event(Box::new(event)));
@@ -547,6 +550,6 @@ impl ClaudeTurn {
         if lost {
             let _ = internal.send(Internal::SignInLost { engine: Engine::Claude, session: id, prompt: prompt.clone() });
         }
-        let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply, claude_session, ticket }));
+        let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply, claude_session, ticket, fresh_mark }));
     }
 }
