@@ -17,6 +17,8 @@ use equipe_core::design_qa::{self, Decision, GateMode, TierPolicy};
 use equipe_core::t;
 use serde_json::{Value, json};
 
+use crate::precheck_cache;
+
 #[derive(Args)]
 pub struct PrecheckArgs {
     /// The ticket's worktree (default: here)
@@ -43,6 +45,9 @@ pub struct PrecheckArgs {
     /// Print the report as JSON
     #[arg(long)]
     pub json: bool,
+    /// Render again even when this commit's precheck is cached (~/.equipe/cache/precheck)
+    #[arg(long)]
+    pub no_cache: bool,
 }
 
 #[derive(Args)]
@@ -121,6 +126,10 @@ pub struct QaReplayArgs {
     /// How long each precheck may render, in seconds
     #[arg(long, default_value_t = 900)]
     pub budget_secs: u64,
+    /// Reuse cached prechecks (~/.equipe/cache/precheck). Off by default: the
+    /// replay measures the precheck itself, so each ticket renders fresh
+    #[arg(long)]
+    pub cache: bool,
     /// The replay as JSON
     #[arg(long)]
     pub json: bool,
@@ -245,6 +254,18 @@ pub(crate) struct Run {
     pub budget: Duration,
     /// Only these states (`flow/screen/state`); empty: what the change touched.
     pub states: Vec<String>,
+    /// The precheck cache ([`crate::precheck_cache`]); `None`: none (`--no-cache`).
+    pub cache: Option<PathBuf>,
+}
+
+/// What a fresh precheck read besides its committed trees, and whether it
+/// did all it set out to — what decides whether it may be cached.
+#[derive(Default)]
+struct Record {
+    /// The design captures read from outside git.
+    deps: Vec<precheck_cache::Dep>,
+    /// Part of the comparison fell short (with no map: the base not rendered).
+    short: bool,
 }
 
 fn key_of(s: &flows::Shot) -> String {
@@ -252,12 +273,128 @@ fn key_of(s: &flows::Shot) -> String {
 }
 
 /// The precheck of `r.worktree`: its report, kept in `r.out` with the
-/// gate's headline (as it would decide: nothing acts here).
+/// gate's headline (as it would decide: nothing acts here). A clean
+/// worktree's precheck already cached for its trees is copied from the
+/// cache; one rendered whole is kept there.
 pub(crate) async fn run(r: &Run) -> Result<precheck::Report, String> {
     let started = Instant::now();
     let root = equipe_core::worktree::repo_root(&r.worktree)?;
     std::fs::create_dir_all(&r.out).map_err(|e| format!("{}: {e}", r.out.display()))?;
     let out = std::path::absolute(&r.out).unwrap_or_else(|_| r.out.clone());
+    let cached = r.cache.as_deref().and_then(|cache| Cacheable::of(r, &root, cache, None));
+    if let Some(c) = &cached
+        && let Some(report) = c.reuse(r, &root, &out)
+    {
+        return Ok(report);
+    }
+    let mut record = Record::default();
+    let report = fresh(r, &root, &out, started, &mut record).await?;
+    if let Some(c) = cached {
+        c.keep(r, &root, &out, &report, &record, started.elapsed() <= r.budget);
+    }
+    Ok(report)
+}
+
+/// A precheck the cache may answer for: run by its own preview (no
+/// `--url`, whose server's state no tree decides) on a worktree with
+/// nothing uncommitted (`git status` says nothing, untracked files counted).
+struct Cacheable {
+    cache: PathBuf,
+    key: String,
+    head: String,
+    head_tree: String,
+    base: Option<String>,
+}
+
+impl Cacheable {
+    /// With `written`, the folder this run wrote into: files new there since
+    /// it looked aren't a change (its report and pictures, in a worktree).
+    fn of(r: &Run, root: &Path, cache: &Path, written: Option<&Path>) -> Option<Cacheable> {
+        if r.url.is_some() {
+            return None;
+        }
+        let status = git(root, &["status", "--porcelain", "--untracked-files=all"]).ok()?;
+        let own = written.and_then(|out| own_output(root, out));
+        if status.lines().any(|line| !own.as_deref().is_some_and(|own| line.starts_with("?? ") && line[3..].trim_matches('"').starts_with(own))) {
+            return None;
+        }
+        let head = git(root, &["rev-parse", "HEAD"]).ok()?;
+        let head_tree = git(root, &["rev-parse", "HEAD^{tree}"]).ok()?;
+        let base_ref = match &r.base {
+            Some(b) => b.clone(),
+            None => equipe_core::worktree::main_branch(root).ok()?,
+        };
+        let base = git(root, &["merge-base", "HEAD", &base_ref]).ok();
+        let base_tree = match &base {
+            Some(b) => Some(git(root, &["rev-parse", &format!("{b}^{{tree}}")]).ok()?),
+            None => None,
+        };
+        let key = precheck_cache::key_now(&precheck_cache::Inputs { head_tree: head_tree.clone(), base_tree, states: r.states.clone() });
+        Some(Cacheable { cache: cache.to_owned(), key, head, head_tree, base })
+    }
+
+    /// The cached report, copied into `out` as this run's — its ticket, its
+    /// commits, no time spent — when the entry is whole and the captures it
+    /// read are still the same bytes.
+    fn reuse(&self, r: &Run, root: &Path, out: &Path) -> Option<precheck::Report> {
+        let entry = precheck_cache::open(&self.cache, &self.key)?;
+        if entry.deps.iter().any(|d| capture_dep(root, self.base.as_deref(), &d.rel) != *d) {
+            return None;
+        }
+        let mut report = entry.restore(out)?;
+        report.ticket = r.ticket;
+        report.head = Some(self.head.clone());
+        report.base = self.base.clone();
+        report.secs = 0;
+        let report = keep(report, out).ok()?;
+        eprintln!("precheck: reused the cached result for tree {} (--no-cache renders again)", &self.head_tree[..self.head_tree.len().min(12)]);
+        Some(report)
+    }
+
+    /// `report` cached if it is whole, and the worktree is still as it was
+    /// looked up: nothing committed or changed while it rendered.
+    fn keep(self, r: &Run, root: &Path, out: &Path, report: &precheck::Report, record: &Record, in_budget: bool) {
+        if let Some(why) = precheck_cache::unkept(report, !record.short, in_budget) {
+            eprintln!("precheck: not cached: {why}");
+            return;
+        }
+        let same = report.head.as_deref() == Some(self.head.as_str()) && report.base == self.base && Cacheable::of(r, root, &self.cache, Some(out)).is_some_and(|now| now.key == self.key);
+        if !same {
+            eprintln!("precheck: not cached: the worktree changed while it ran");
+            return;
+        }
+        if let Err(why) = precheck_cache::store(&self.cache, &self.key, report, out, &record.deps) {
+            eprintln!("precheck: not cached: {why}");
+        }
+    }
+}
+
+/// `out`, from the top of the repository at `root`, with a `/` after it,
+/// when it is in it: what this run writes there isn't a change.
+fn own_output(root: &Path, out: &Path) -> Option<String> {
+    let root = std::fs::canonicalize(root).ok()?;
+    let out = std::fs::canonicalize(out).ok()?;
+    let rel = out.strip_prefix(&root).ok()?.to_str()?.replace('\\', "/");
+    (!rel.is_empty()).then(|| format!("{rel}/"))
+}
+
+/// What the run reads of the capture at `rel` outside git: the base's
+/// picture (committed then, or named by the base's manifest) and the
+/// branch's (here, or lent by the main checkout), each by its bytes' hash.
+fn capture_dep(root: &Path, base: Option<&str>, rel: &str) -> precheck_cache::Dep {
+    let digest = |bytes: Option<Vec<u8>>| bytes.map(|b| precheck_cache::sha256_hex(&b));
+    precheck_cache::Dep { rel: rel.to_owned(), base: digest(base.and_then(|b| capture_then(root, b, rel))), lent: digest(equipe_core::design::captures::lent(root, rel).and_then(|p| std::fs::read(p).ok())) }
+}
+
+/// The capture at `rel` as of commit `rev`: committed then, or — kept out of
+/// git since (docs/DESIGN-CAPTURES.md) — named by that commit's manifest.
+fn capture_then(root: &Path, rev: &str, rel: &str) -> Option<Vec<u8>> {
+    git_file(root, rev, rel).or_else(|| equipe_core::design::captures::file_at(root, rev, rel).and_then(|p| std::fs::read(p).ok()))
+}
+
+/// [`run`] rendering: the precheck as it is now, into `out`.
+async fn fresh(r: &Run, root: &Path, out: &Path, started: Instant, record: &mut Record) -> Result<precheck::Report, String> {
+    let (root, out) = (root.to_path_buf(), out.to_path_buf());
     let head = git(&root, &["rev-parse", "HEAD"]).ok();
     let base_ref = match &r.base {
         Some(b) => b.clone(),
@@ -288,7 +425,7 @@ pub(crate) async fn run(r: &Run) -> Result<precheck::Report, String> {
         // the root the "most changed" app on a multi-app repository, and the root serves nothing.
         let servable = apps.iter().find(|a| precheck::serve_plan(&if a.is_empty() { root.clone() } else { root.join(a.as_str()) }).is_ok());
         if let Some(app) = servable.or(apps.first()) {
-            return fallback(r, &root, &out, &apps, app, &looked, input, errors, started).await;
+            return fallback(r, &root, &out, &apps, app, &looked, input, errors, started, record).await;
         }
         errors.push(format!("no UI map in the worktree ({looked}): nothing to render"));
         input.errors = errors;
@@ -406,15 +543,18 @@ pub(crate) async fn run(r: &Run) -> Result<precheck::Report, String> {
         let (Some(flow), Some(screen), Some(state)) = (parts.next(), parts.next(), parts.next()) else { continue };
         let rel = format!("{flows_rel}/{flow}/{screen}/{}", flows::picture_name(state, &c.scheme, c.width));
         // Committed then, or — kept out of git since (docs/DESIGN-CAPTURES.md) — named by that commit's manifest.
-        let then = |b: &str| git_file(&root, b, &rel).or_else(|| equipe_core::design::captures::file_at(&root, b, &rel).and_then(|p| std::fs::read(p).ok()));
-        if let Some(bytes) = base.as_deref().and_then(then) {
+        let then = base.as_deref().and_then(|b| capture_then(&root, b, &rel));
+        let lent = equipe_core::design::captures::lent(&root, &rel);
+        let digest = |bytes: Option<&[u8]>| bytes.map(precheck_cache::sha256_hex);
+        record.deps.push(precheck_cache::Dep { rel: rel.clone(), base: digest(then.as_deref()), lent: digest(lent.as_ref().and_then(|p| std::fs::read(p).ok()).as_deref()) });
+        if let Some(bytes) = then {
             let at = out.join("base").join(flow).join(screen).join(flows::picture_name(state, &c.scheme, c.width));
             if at.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) && std::fs::write(&at, bytes).is_ok() {
                 input.baselines.insert((t.key.clone(), t.condition.clone()), at);
             }
         }
         // A ticket's worktree holds only the pictures it made; the rest are the main checkout's.
-        if let Some(committed) = equipe_core::design::captures::lent(&root, &rel) {
+        if let Some(committed) = lent {
             input.committed.insert((t.key.clone(), t.condition.clone()), committed);
         }
     }
@@ -447,7 +587,7 @@ const BUILD_LIMIT: Duration = Duration::from_secs(300);
 /// where the base commit's app serves the same way — compared with the base
 /// rendered alike. Nothing to compare with is said, never a failure.
 #[allow(clippy::too_many_arguments)]
-async fn fallback(r: &Run, root: &Path, out: &Path, apps: &[String], app: &str, looked: &str, mut input: precheck::Input, mut errors: Vec<String>, started: Instant) -> Result<precheck::Report, String> {
+async fn fallback(r: &Run, root: &Path, out: &Path, apps: &[String], app: &str, looked: &str, mut input: precheck::Input, mut errors: Vec<String>, started: Instant, record: &mut Record) -> Result<precheck::Report, String> {
     let label = if app.is_empty() { "the repository's root".to_owned() } else { format!("`{app}/`") };
     let app_dir = if app.is_empty() { root.to_owned() } else { root.join(app) };
     let others: Vec<String> = apps.iter().filter(|a| a.as_str() != app).map(|a| if a.is_empty() { "the root".to_owned() } else { format!("{a}/") }).collect();
@@ -543,6 +683,7 @@ async fn fallback(r: &Run, root: &Path, out: &Path, apps: &[String], app: &str, 
     let _ = std::fs::remove_dir_all(&builds);
     let _ = std::fs::remove_dir_all(out.join("base-tree"));
     let compared = compared.unwrap_or_else(|why| {
+        record.short = true;
         input.no_base = true;
         format!("no base comparison ({why})")
     });
@@ -752,7 +893,8 @@ async fn shoot_by_command(s: &flows::Shot, root: &Path, path: &Path, width: u32,
 }
 
 pub async fn precheck_command(a: PrecheckArgs) -> Result<(), String> {
-    let report = run(&Run { worktree: a.worktree, base: a.base, out: a.out.clone(), url: a.url, ticket: a.ticket, budget: Duration::from_secs(a.budget_secs), states: a.states }).await?;
+    let cache = (!a.no_cache).then(precheck_cache::home);
+    let report = run(&Run { worktree: a.worktree, base: a.base, out: a.out.clone(), url: a.url, ticket: a.ticket, budget: Duration::from_secs(a.budget_secs), states: a.states, cache }).await?;
     if a.json {
         println!("{}", serde_json::to_string_pretty(&report).unwrap_or_default());
         return Ok(());
@@ -1009,7 +1151,7 @@ pub(crate) async fn pictures_from_board(socket: &Path, squad: &str, member: &str
     let (mut pictures, mut missing, conditions) = (strs("found"), strs("missing"), strs("conditions"));
     if let (false, Some(worktree), Some(out)) = (missing.is_empty(), found["render"]["worktree"].as_str(), found["render"]["out"].as_str()) {
         let out = PathBuf::from(out);
-        let rendered = run(&Run { worktree: PathBuf::from(worktree), base: None, out: out.clone(), url: None, ticket: None, budget: Duration::from_secs(240), states: missing.clone() }).await;
+        let rendered = run(&Run { worktree: PathBuf::from(worktree), base: None, out: out.clone(), url: None, ticket: None, budget: Duration::from_secs(240), states: missing.clone(), cache: Some(precheck_cache::home()) }).await;
         if rendered.is_ok() {
             let (more, still) = design_qa::find_pictures(std::slice::from_ref(&out), &missing, &conditions);
             pictures.extend(more);
@@ -1152,7 +1294,7 @@ async fn replay_one(db: &Path, row: &qa_stats::QaRow, a: &QaReplayArgs, out: &Pa
     let seeded = wt.clone();
     let _ = tokio::task::spawn_blocking(move || equipe_core::worktree::seed_dependencies(&seeded)).await;
     let dir = out.join(format!("T-{}", row.qa));
-    let result = run(&Run { worktree: wt.clone(), base: base.clone().or_else(|| equipe_core::worktree::main_branch(&repo).ok()), out: dir.clone(), url: None, ticket: Some(checked_id), budget: Duration::from_secs(a.budget_secs), states: Vec::new() }).await;
+    let result = run(&Run { worktree: wt.clone(), base: base.clone().or_else(|| equipe_core::worktree::main_branch(&repo).ok()), out: dir.clone(), url: None, ticket: Some(checked_id), budget: Duration::from_secs(a.budget_secs), states: Vec::new(), cache: a.cache.then(precheck_cache::home) }).await;
     let call = design_qa::gate(result.as_ref().ok());
     r.decision = Some(call.decision.code().to_owned());
     r.judgment = call.judgment.map(|j| j.code().to_owned());
@@ -1232,7 +1374,10 @@ mod tests {
         assert_eq!((p.worktree, p.base.as_deref(), p.out, p.ticket, p.budget_secs), (PathBuf::from("/w"), Some("main"), PathBuf::from("/o"), Some(4), 900));
         let parsed = Cli::try_parse_from(["x", "qa-replay", "--tickets", "2077,2065", "--dry-run"]).unwrap();
         let crate::design::DesignAction::QaReplay(r) = parsed.action else { panic!("qa-replay") };
-        assert_eq!((r.tickets, r.dry_run, r.designer_model.as_str(), r.last), (vec![2077, 2065], true, "sonnet", 20));
+        assert_eq!((r.tickets, r.dry_run, r.designer_model.as_str(), r.last, r.cache), (vec![2077, 2065], true, "sonnet", 20, false), "qa-replay renders fresh unless asked");
+        let parsed = Cli::try_parse_from(["x", "qa-replay", "--cache"]).unwrap();
+        let crate::design::DesignAction::QaReplay(r) = parsed.action else { panic!("qa-replay") };
+        assert!(r.cache);
         let parsed = Cli::try_parse_from(["x", "qa-stats", "--since", "7d", "--json"]).unwrap();
         let crate::design::DesignAction::QaStats(s) = parsed.action else { panic!("qa-stats") };
         assert_eq!((s.since.as_str(), s.json), ("7d", true));
@@ -1301,13 +1446,115 @@ mod tests {
             std::fs::write(repo.join(format!("src/many/{n}.css")), "a{}").unwrap();
         }
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let report = rt.block_on(run(&Run { worktree: repo.clone(), base: Some("main".into()), out: dir.join("out"), url: None, ticket: Some(3), budget: Duration::from_secs(60), states: Vec::new() })).unwrap();
+        let report = rt.block_on(run(&Run { worktree: repo.clone(), base: Some("main".into()), out: dir.join("out"), url: None, ticket: Some(3), budget: Duration::from_secs(60), states: Vec::new(), cache: None })).unwrap();
         assert_eq!(report.touched, ["f/many", "f/own"]);
         assert!(report.shots.iter().all(|s| s.key == "f/many/default"), "the screen with the most changed source files, its default state: {:?}", report.shots.iter().map(|s| &s.key).collect::<Vec<_>>());
         assert_eq!((report.left_out, report.left_out_states), (2, vec!["f/own/default".to_owned(), "f/own/error".to_owned()]));
         // Out of time before the first state: all are left out and the report says nothing was rendered.
-        let late = rt.block_on(run(&Run { worktree: repo.clone(), base: Some("main".into()), out: dir.join("late"), url: None, ticket: Some(3), budget: Duration::ZERO, states: Vec::new() })).unwrap();
+        let late = rt.block_on(run(&Run { worktree: repo.clone(), base: Some("main".into()), out: dir.join("late"), url: None, ticket: Some(3), budget: Duration::ZERO, states: Vec::new(), cache: None })).unwrap();
         assert_eq!((late.shots.len(), late.left_out), (0, 3));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_clean_commit_already_prechecked_is_copied_from_the_cache_and_nothing_else_is() {
+        let dir = std::env::temp_dir().join(format!("equipe-precheck-cache-run-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join("design/flows")).unwrap();
+        std::fs::create_dir_all(repo.join("src/s")).unwrap();
+        // The state's picture is copied from outside the repository: gone, a fresh run fails, and only the cache has it.
+        let picture = dir.join("shot.png");
+        let draw = || image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255])).save(&picture).unwrap();
+        draw();
+        let map = serde_json::json!({ "precheck": { "widths": [390] }, "flows": [ { "id": "f", "screens": [
+            { "id": "s", "source": ["src/s/"], "states": [ { "id": "default", "command": format!("cp '{}' {{out}}", picture.display()) } ] } ] } ] });
+        std::fs::write(repo.join("design/flows/flows.json"), map.to_string()).unwrap();
+        std::fs::write(repo.join("design/.gitignore"), "flows/**/*.png\n").unwrap();
+        std::fs::write(repo.join("src/s/a.css"), "a{}").unwrap();
+        let g = |args: &[&str]| assert!(git_cmd(&repo).args(args).output().unwrap().status.success(), "{args:?}");
+        let commit = |message: &str| {
+            g(&["add", "."]);
+            g(&["-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "-m", message]);
+        };
+        g(&["init", "-q", "-b", "main"]);
+        commit("first");
+        g(&["checkout", "-q", "-b", "work"]);
+        std::fs::write(repo.join("src/s/a.css"), "a{color:red}").unwrap();
+        commit("the change");
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let run_in = |out: &str, cache: Option<&Path>, url: Option<&str>, ticket: u64, budget: Duration| {
+            let r = Run { worktree: repo.clone(), base: Some("main".into()), out: dir.join(out), url: url.map(str::to_owned), ticket: Some(ticket), budget, states: Vec::new(), cache: cache.map(Path::to_path_buf) };
+            rt.block_on(run(&r)).unwrap()
+        };
+        let at = |out: &str, cache: Option<&Path>, url: Option<&str>| run_in(out, cache, url, 3, Duration::from_secs(60));
+        let entries = |cache: &Path| std::fs::read_dir(cache).map(|d| d.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')).count()).unwrap_or(0);
+        let rendered = |r: &precheck::Report| r.shots.len() == 2 && r.failed() == 0;
+        let (cache, other) = (dir.join("cache"), dir.join("cache-other"));
+
+        let first = at("first", Some(&cache), None);
+        assert!(rendered(&first) && first.errors.is_empty(), "{first:#?}");
+        assert_eq!(entries(&cache), 1, "a whole run is kept");
+
+        // The picture can't be made any more: only the cache answers.
+        std::fs::remove_file(&picture).unwrap();
+        let again = run_in("again", Some(&cache), None, 9, Duration::from_secs(60));
+        assert!(rendered(&again), "{again:#?}");
+        assert_eq!((again.ticket, again.head.clone(), again.base.clone(), again.secs), (Some(9), first.head.clone(), first.base.clone(), 0));
+        let out = std::path::absolute(dir.join("again")).unwrap();
+        for s in &again.shots {
+            let p = Path::new(s.picture.as_deref().unwrap());
+            assert!(p.starts_with(&out) && p.is_file(), "{p:?}");
+        }
+        assert_eq!(precheck::read(&out).unwrap(), again, "its folder holds the report as returned");
+        assert!(std::fs::read_to_string(out.join(precheck::REPORT_MD)).unwrap().contains("# Design QA precheck"));
+
+        // Not read: --no-cache, an outside server, uncommitted work.
+        assert_eq!(at("no-cache", None, None).failed(), 2);
+        assert_eq!(at("url", Some(&cache), Some("http://127.0.0.1:9")).failed(), 2);
+        std::fs::write(repo.join("notes.txt"), "draft").unwrap();
+        assert_eq!(at("dirty", Some(&cache), None).failed(), 2);
+        std::fs::remove_file(repo.join("notes.txt")).unwrap();
+        // A folder inside the worktree, new: answered; once it holds a run's files, they are uncommitted work.
+        let inside = |cache: &Path| rt.block_on(run(&Run { worktree: repo.clone(), base: Some("main".into()), out: repo.join("pc"), url: None, ticket: None, budget: Duration::from_secs(60), states: Vec::new(), cache: Some(cache.to_path_buf()) })).unwrap();
+        assert!(rendered(&inside(&cache)));
+        assert_eq!(inside(&cache).failed(), 2);
+        let _ = std::fs::remove_dir_all(repo.join("pc"));
+
+        // A failed run, or one cut short, is never kept.
+        assert_eq!(at("failed", Some(&other), None).failed(), 2);
+        assert_eq!(entries(&other), 0);
+        draw();
+        let late = run_in("late", Some(&other), None, 3, Duration::ZERO);
+        assert_eq!(late.left_out, 1);
+        assert_eq!(entries(&other), 0);
+        // Nor written: --url, uncommitted work (each a whole run).
+        assert!(rendered(&at("url-whole", Some(&other), Some("http://127.0.0.1:9"))));
+        std::fs::write(repo.join("notes.txt"), "draft").unwrap();
+        assert!(rendered(&at("dirty-whole", Some(&other), None)));
+        std::fs::remove_file(repo.join("notes.txt")).unwrap();
+        assert_eq!(entries(&other), 0);
+        // What a run writes into a folder inside the worktree doesn't keep it from being kept.
+        let third = dir.join("cache-third");
+        assert!(rendered(&inside(&third)));
+        assert_eq!(entries(&third), 1);
+        let _ = std::fs::remove_dir_all(repo.join("pc"));
+
+        // A capture read from outside git that is no longer the same bytes: rendered again.
+        std::fs::remove_file(&picture).unwrap();
+        let capture = repo.join("design/flows/f/s").join(flows::picture_name("default", "light", 390));
+        std::fs::create_dir_all(capture.parent().unwrap()).unwrap();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255])).save(&capture).unwrap();
+        assert_eq!(git(&repo, &["status", "--porcelain", "--untracked-files=all"]).unwrap(), "", "a capture is kept out of git: the worktree is still clean");
+        assert_eq!(at("capture", Some(&cache), None).failed(), 2, "the branch's picture appeared since");
+        std::fs::remove_file(&capture).unwrap();
+        assert!(rendered(&at("capture-gone", Some(&cache), None)), "as it was: the cache answers again");
+
+        // A picture missing from the entry: rendered again, not half restored.
+        let entry = std::fs::read_dir(&cache).unwrap().flatten().find(|e| !e.file_name().to_string_lossy().starts_with('.')).unwrap().path();
+        let kept = entry.join("files/shots/f/s").join(flows::picture_name("default", "dark", 390));
+        std::fs::remove_file(&kept).unwrap();
+        assert_eq!(at("missing", Some(&cache), None).failed(), 2);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1324,7 +1571,7 @@ mod tests {
         std::fs::write(repo.join("src/format.tsx"), "export const format = (n: number) => n.toFixed(2);\n").unwrap();
         let out = dir.join("out");
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let report = rt.block_on(run(&Run { worktree: repo.clone(), base: Some("main".into()), out: out.clone(), url: None, ticket: Some(3), budget: Duration::from_secs(5), states: Vec::new() })).unwrap();
+        let report = rt.block_on(run(&Run { worktree: repo.clone(), base: Some("main".into()), out: out.clone(), url: None, ticket: Some(3), budget: Duration::from_secs(5), states: Vec::new(), cache: None })).unwrap();
         assert!(report.errors.iter().any(|e| e.contains("no UI map")), "{:?}", report.errors);
         assert_eq!(report.unmapped, ["src/page.tsx"], "an uncommitted UI file counts");
         assert_eq!(report.unmapped_quiet, ["src/format.tsx"], "a .tsx that draws nothing doesn't");
@@ -1358,7 +1605,7 @@ mod tests {
         std::fs::create_dir_all(repo.join("o1path/design/assets/logo")).unwrap();
         std::fs::write(repo.join("o1path/design/assets/logo/logo.svg"), "<svg/>").unwrap();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let report = rt.block_on(run(&Run { worktree: repo.clone(), base: Some("main".into()), out: dir.join("out"), url: None, ticket: Some(5), budget: Duration::from_secs(30), states: Vec::new() })).unwrap();
+        let report = rt.block_on(run(&Run { worktree: repo.clone(), base: Some("main".into()), out: dir.join("out"), url: None, ticket: Some(5), budget: Duration::from_secs(30), states: Vec::new(), cache: None })).unwrap();
         // Its dependencies aren't installed here: said precisely, the app and both places a map was looked for named.
         let fallback = report.fallback.clone().unwrap_or_default();
         assert!(fallback.contains("`o1path/`"), "{fallback}");
