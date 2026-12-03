@@ -905,6 +905,7 @@ pub fn start_with(config: Config, seams: Seams) -> (Handle, UnboundedReceiver<Ev
         pm_woken: HashSet::new(),
         cache_short: HashMap::new(),
         turns_unnamed: HashMap::new(),
+        fresh_marks: cost_levers::FreshMarks::default(),
         charter_prints: std::sync::Mutex::new(HashMap::new()),
         unseen_told: HashMap::new(),
         pm_batch: None,
@@ -1381,6 +1382,8 @@ struct TurnDone {
     claude_session: Option<String>,
     /// The ticket the turn ran for, if any.
     ticket: Option<TicketId>,
+    /// The mark of the desk's new-conversation marker it wrote as it began (`cost_levers::FreshMarks`).
+    fresh_mark: Option<u64>,
 }
 
 struct ConversationTitleDone {
@@ -1712,6 +1715,8 @@ struct Runtime {
     /// Turns kept before their engine conversation had a name (a conversation's first turn ends before
     /// `TurnDone` brings it): named, and their cache kept on that conversation, as the name arrives.
     turns_unnamed: HashMap<SessionId, TurnUnnamed>,
+    /// Which running turn wrote each desk's new-conversation marker (`cost_levers::FreshMarks`).
+    fresh_marks: cost_levers::FreshMarks,
     /// Each member's charter as its last turn sent it ([`Self::note_charter`]).
     charter_prints: std::sync::Mutex<HashMap<SessionId, CharterPrint>>,
     /// The pictures each conversation was last told the person can't see
@@ -5932,18 +5937,7 @@ runbooks and reports live there, and work across the projects or on running them
                     continue;
                 };
                 // What it said it expects: done in, live in.
-                let expects = s.estimate.as_ref().map_or_else(String::new, |e| {
-                    let left = |at: u64| at.saturating_sub(now_secs()).div_ceil(60);
-                    let mut out = String::new();
-                    if let Some(at) = e.done_at {
-                        let whose = if e.guessed { "as such work usually takes" } else { "by its word" };
-                        out.push_str(&format!(", done in ~{}m {whose}", left(at)));
-                    }
-                    if let Some(at) = e.live_at {
-                        out.push_str(&format!(", {} live in ~{}m", e.live_what.as_deref().unwrap_or("what it ships"), left(at)));
-                    }
-                    out
-                });
+                let expects = s.estimate.as_ref().map_or_else(String::new, |e| turn_context::expects(e, now_secs()));
                 if let Some(work) = s.work.as_ref().filter(|w| &w.project == project) {
                     let title = here.iter().find(|t| t.id == work.ticket).map(|t| t.title.as_str()).unwrap_or_default();
                     let working = if s.is_working() { ", at work" } else { "" };
@@ -6243,6 +6237,9 @@ runbooks and reports live there, and work across the projects or on running them
             Some(handoff) => Some(handoff),
             None => self.rotate_context(id, &body),
         };
+        // Started over just now, either way: its new conversation's cache lifetime goes by that
+        // (`cost_levers::Conversation`), as it does by the marker each way leaves in the journal.
+        let started_over = opening.is_some();
         // The machine's own credentials, by name: a block of the briefing, said once per conversation and then only
         // as it changes — never in the charter. They are probed in the background, so the first turn after a daemon
         // start often has none yet, and Claude Code keeps the system prompt a conversation began with: in the
@@ -6747,6 +6744,7 @@ runbooks and reports live there, and work across the projects or on running them
                     session.work.as_ref().is_some_and(|w| w.lite),
                     self.pm_woken.remove(&id),
                 );
+                let mut fresh_mark = None;
                 let mut effort = effort_of(session);
                 let on_gateway = on_provider.is_none() && on_claude_gateway(&env);
                 if cost_levers::credits_profile() {
@@ -6761,14 +6759,33 @@ runbooks and reports live there, and work across the projects or on running them
                     let journal = session.squad.as_deref().and_then(|s| self.journals.get(s));
                     let last = session.member.as_ref().zip(journal).and_then(|(m, j)| j.member_last_turn(&m.name).ok().flatten());
                     let idle = last.map(|l| now.saturating_sub(l.ended));
-                    let conversation = resume
-                        .as_deref()
-                        .zip(journal)
-                        .and_then(|(r, j)| j.conversation_cache(r).ok().flatten())
-                        .map(|c| (c.short, now.saturating_sub(c.at), c.open));
+                    // No conversation to resume: a new one, nothing of it cached. The desk's own marker
+                    // (`cost_levers::fresh_turn_key`) says what came before it: closed, the desk was started
+                    // over (`Journal::start_desk_over`); open, a new conversation's turn began here and no
+                    // turn since went on in a conversation of its own name — one cut off, if it never ended.
+                    // The engine names a new conversation only as its turn ends, so the turn is kept there.
+                    let fresh = cost_levers::fresh_turn_key(id);
+                    let marker = journal.and_then(|j| j.conversation_cache(&fresh).ok().flatten());
+                    let conversation = match resume.as_deref() {
+                        None => cost_levers::Conversation::Fresh {
+                            refreshed: started_over || marker.is_some_and(|c| !c.open),
+                            cut: marker.filter(|c| c.open).map(|c| (c.short, now.saturating_sub(c.at))),
+                        },
+                        Some(r) => cost_levers::Conversation::Resumed(
+                            journal.and_then(|j| j.conversation_cache(r).ok().flatten()).map(|c| (c.short, now.saturating_sub(c.at), c.open)),
+                        ),
+                    };
                     let short = cost_levers::conversation_short_cache(kind, conversation, idle, last.is_some_and(|l| l.cached_short));
-                    if let (Some(short), Some(r), Some(j)) = (short, resume.as_deref(), journal) {
-                        let _ = j.cache_turn_began(r, short, now);
+                    // The turn's own mark on the marker: its end drops the marker only while it is still its
+                    // own (`cost_levers::FreshMarks`), not once a later turn here wrote it.
+                    if let (Some(short), Some(j)) = (short, journal) {
+                        let _ = j.cache_turn_began(resume.as_deref().unwrap_or(&fresh), short, now);
+                        if resume.is_none() {
+                            fresh_mark = Some(self.fresh_marks.began(id));
+                        } else if marker.is_some() {
+                            let _ = j.forget_cache_turn(&fresh);
+                            self.fresh_marks.resumed(id);
+                        }
                     }
                     match short {
                         Some(short) => self.cache_short.insert(id, short),
@@ -6866,6 +6883,7 @@ runbooks and reports live there, and work across the projects or on running them
                     on_gateway,
                     checkpoint,
                     ticket,
+                    fresh_mark,
                 };
                 tokio::spawn(turn.run(internal))
             }
@@ -7098,6 +7116,15 @@ runbooks and reports live there, and work across the projects or on running them
                     None => {}
                 }
             }
+        }
+        // The desk's new-conversation marker, over with the turn that wrote it — and only with it. Dropped
+        // only after the conversation it named is kept (its cache row and resume handle above): a daemon
+        // stop in between leaves one of them to go by, never neither.
+        if let Some(mark) = done.fresh_mark
+            && self.fresh_marks.ended(done.session, mark)
+            && let Some(journal) = squad.as_deref().and_then(|s| self.journals.get(s))
+        {
+            let _ = journal.forget_cache_turn(&cost_levers::fresh_turn_key(done.session));
         }
         // A lane's conversation is kept with the member's others.
         if let Some(main) = self.sessions.get(&done.session).and_then(|s| s.lane.as_ref()).map(|(of, _)| *of) {
@@ -12727,7 +12754,9 @@ works — no private preview first and no yes needed. Hold only a change to a pr
         };
         let squad = session.squad.clone();
         if let Some(journal) = squad.as_deref().and_then(|s| journal_for(&mut self.journals, &self.config.home, s)) {
-            let _ = journal.clear_engine_session(id);
+            // Forgotten, and on credits that it was started over (its next turn's cache lifetime), in one write.
+            let fresh = cost_levers::fresh_turn_key(id);
+            let _ = journal.start_desk_over(id, cost_levers::credits_profile().then(|| (fresh.as_str(), now_secs())));
         }
         self.publish(Event::Notice { undo: None, session: id, text: shown });
         self.compaction_ended(id, None);

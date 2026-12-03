@@ -167,7 +167,9 @@ impl Runtime {
                     let _ = journal.ticket_event(t, "equipe", "context refreshed", &format!("{name}'s conversation reached {}k tokens: it goes on in a fresh session, opened with a packet", used / 1000));
                 }
                 None => {
-                    let _ = journal.clear_engine_session(id);
+                    // Forgotten, and on credits that it was started over (its next turn's cache lifetime), in one write.
+                    let fresh = crate::cost_levers::fresh_turn_key(id);
+                    let _ = journal.start_desk_over(id, crate::cost_levers::credits_profile().then(|| (fresh.as_str(), now_secs())));
                 }
             }
             let _ = journal.record_rotation(id, Some(&name), ticket_id, if on_ticket { "ticket" } else { "desk" }, used);
