@@ -10,6 +10,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::build_ahead::PLATFORM_SERVER;
 use crate::permissions;
 use crate::protocol::autonomy::{AutoPick, Allowance, Ask, DAY, Kind, Level, Op, PICK_KEPT, Plain, Policy, Scope, State, USES_KEPT, Use};
 use crate::protocol::decide::{Question, QuestionSet};
@@ -104,19 +105,98 @@ fn machine_is_sandbox(said: Option<&str>, credits: bool, linux: bool) -> bool {
     }
 }
 
-/// equipe's platform tools (`mcp__equipe-platform__*`) that publish, send,
-/// spend or connect the person's accounts: on a sandbox machine these, and
-/// only these of its tools, still ask.
-pub const PLATFORM_OUTWARD: [&str; 14] = [
-    "deploy_site", "promote_version", "rollback_site", "configure_email", "send_email", "buy_domain", "connect_domain",
-    "enable_payments", "set_auth_client", "delete_secret", "request_machine_upgrade", "set_sprint_budget", "connect_posthog", "record_ad_spend",
+/// equipe's platform tools that put a hosted site's version live, or a
+/// previous one back: reversible (one rollback undoes it), so on a sandbox
+/// machine they follow the squad's deploy policy ([`Policy::deploy`]) rather
+/// than always asking ([`DeployHold`]). `deploy_main` puts landed main live,
+/// as a project's declared go-live does. A preview ([`preview_deploy`]) is
+/// never live itself.
+pub const PLATFORM_SITE_DEPLOY: [&str; 4] = ["deploy_site", "promote_version", "rollback_site", "deploy_main"];
+
+/// equipe's platform tools (`mcp__equipe-platform__*`) that send, spend or
+/// connect the person's accounts, or can't be taken back: on every machine
+/// they ask the person, whatever the policy — the hard floor.
+pub const PLATFORM_OUTWARD: [&str; 11] = [
+    "configure_email", "send_email", "buy_domain", "connect_domain", "enable_payments", "set_auth_client", "delete_secret",
+    "request_machine_upgrade", "set_sprint_budget", "connect_posthog", "record_ad_spend",
 ];
+
+/// Every platform tool that goes through equipe's own gate (`ask_permission`)
+/// rather than running on the server's allow rule: its site deploys and its
+/// outward tools, as `mcp__equipe-platform__<tool>`.
+pub fn platform_gated_tools() -> Vec<String> {
+    PLATFORM_SITE_DEPLOY.iter().chain(PLATFORM_OUTWARD.iter()).map(|t| format!("mcp__{PLATFORM_SERVER}__{t}")).collect()
+}
+
+/// Whether `tool` is the platform's `name` tool.
+pub fn is_platform_tool(tool: &str, name: &str) -> bool {
+    tool.strip_prefix("mcp__").and_then(|rest| rest.strip_prefix(PLATFORM_SERVER)).and_then(|rest| rest.strip_prefix("__")) == Some(name)
+}
+
+/// Whether a call is the platform's `deploy_site` to a preview only
+/// (`preview: true`): it puts nothing live, so neither a pause, a ticket the
+/// person will see first, nor a policy that asks before deploys holds it.
+pub fn preview_deploy(tool: &str, input: &Value) -> bool {
+    is_platform_tool(tool, "deploy_site") && input.get("preview").and_then(Value::as_bool) == Some(true)
+}
+
+/// Whether `tool` is one of the platform's site deploys
+/// ([`PLATFORM_SITE_DEPLOY`]), a preview included.
+pub fn site_deploy(tool: &str) -> bool {
+    PLATFORM_SITE_DEPLOY.iter().any(|t| is_platform_tool(tool, t))
+}
+
+/// Whether a call puts a hosted site's version live: one of
+/// [`PLATFORM_SITE_DEPLOY`], a preview aside.
+pub fn live_site_deploy(tool: &str, input: &Value) -> bool {
+    site_deploy(tool) && !preview_deploy(tool, input)
+}
+
+/// What holds a squad's site deploys ([`PLATFORM_SITE_DEPLOY`]) back from
+/// going ahead on a sandbox machine without the person.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DeployHold {
+    /// The squad's policy asks the person before deploys ([`Policy::deploy`] is `Ask`).
+    pub policy_asks: bool,
+    /// The person paused all the team's work, and this work isn't for what they asked since.
+    pub paused: bool,
+    /// The person was promised to see this ticket's work first and say yes (`wait_for_person`).
+    pub for_person: bool,
+}
+
+impl DeployHold {
+    /// Whether a site deploy asks the person rather than going ahead. A policy
+    /// that asks before deploys, or a pause, holds every one, a preview
+    /// included: the platform can make a never-live app's preview its first
+    /// public version. The person's promised look holds only what goes live —
+    /// its preview is what they were promised, on a product already live.
+    pub fn asks(self, preview: bool) -> bool {
+        self.policy_asks || self.paused || (self.for_person && !preview)
+    }
+}
+
+/// Whether a member's deploy request (`ask_person`, `kind: deploy`) is for the
+/// squad's managed platform deploys, which the squad's deploy policy covers:
+/// its `system` is the platform ([`PLATFORM_SERVER`]), or it names no system
+/// and its words name one of [`PLATFORM_SITE_DEPLOY`] by its tool name. A
+/// deploy to any other host, store, account or domain is not one: it can't be
+/// rolled back by the platform, so it goes to the person.
+pub fn platform_deploy_request(system: &str, words: &str) -> bool {
+    let system = system.trim();
+    if !system.is_empty() {
+        return system.eq_ignore_ascii_case(PLATFORM_SERVER);
+    }
+    words
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter_map(|word| word.rsplit("__").next())
+        .any(|name| PLATFORM_SITE_DEPLOY.contains(&name))
+}
 
 /// The MCP servers equipe runs itself for a member, whose tools only touch
 /// the machine (the browser in any profile, the board, design, a phone
 /// simulator) or are its platform's ([`PLATFORM_OUTWARD`] aside).
 fn equipes_own_server(server: &str) -> bool {
-    matches!(server, "browser" | "equipe" | "design" | "desktop" | "phone" | "equipe-platform") || server.starts_with("browser_")
+    matches!(server, "browser" | "equipe" | "design" | "desktop" | "phone" | PLATFORM_SERVER) || server.starts_with("browser_")
 }
 
 /// Whether, on a machine that is the squad's sandbox ([`sandbox_machine`]),
@@ -128,13 +208,23 @@ fn equipes_own_server(server: &str) -> bool {
 /// outward commands ([`permissions::outward`], [`permissions::outward_more`]),
 /// anything naming a credential, the platform's outward tools
 /// ([`PLATFORM_OUTWARD`]) and tools of MCP servers equipe doesn't run (the
-/// person's own accounts).
-pub fn sandbox_machine_allows(tool: &str, action: &str, input: &Value, kind: Kind, scratch: &[String]) -> bool {
+/// person's own accounts). The platform's site deploys
+/// ([`PLATFORM_SITE_DEPLOY`]) go ahead unless what holds them asks
+/// ([`DeployHold::asks`]).
+pub fn sandbox_machine_allows(tool: &str, action: &str, input: &Value, kind: Kind, scratch: &[String], deploy: DeployHold) -> bool {
     if kind.is_floor() || permissions::outward(tool, action) || permissions::outward_more(tool, action) || permissions::touches_secret(&input.to_string(), scratch) {
         return false;
     }
     if let Some((server, name)) = tool.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
-        return equipes_own_server(server) && !(server == "equipe-platform" && PLATFORM_OUTWARD.contains(&name));
+        if server == PLATFORM_SERVER {
+            if PLATFORM_OUTWARD.contains(&name) {
+                return false;
+            }
+            if PLATFORM_SITE_DEPLOY.contains(&name) {
+                return !deploy.asks(preview_deploy(tool, input));
+            }
+        }
+        return equipes_own_server(server);
     }
     // The person's word (`Confirm`) or a send in their name is never the machine's to give.
     !matches!(tool, "Confirm" | "Send" | "Sign in")
@@ -170,7 +260,7 @@ fn deletes_only_inside(command: &str) -> bool {
 }
 
 /// What a member's own request (`ask_person`) is: a floor kind it names in
-/// its words, else what it says it is (production data or other). A request
+/// its words, else what it says it is (production data, a deploy, or other). A request
 /// that offers to delete what it made within days (`own_deletes`, its
 /// standing scope's) may speak of deleting without being a deletion.
 pub fn person_kind(declared: Option<Kind>, words: &str, own_deletes: bool) -> Kind {
@@ -182,7 +272,7 @@ pub fn person_kind(declared: Option<Kind>, words: &str, own_deletes: bool) -> Ki
         return floor;
     }
     match declared {
-        Some(Kind::ProductionData) => Kind::ProductionData,
+        Some(kind @ (Kind::ProductionData | Kind::Deploy)) => kind,
         _ => Kind::Other,
     }
 }
@@ -463,7 +553,7 @@ mod tests {
                 t if t.starts_with("mcp__") => serde_json::from_str(action).unwrap_or(json!({})),
                 _ => json!({ "file_path": action }),
             };
-            sandbox_machine_allows(tool, action, &input, engine_kind_in(tool, action, &scratch), &scratch)
+            sandbox_machine_allows(tool, action, &input, engine_kind_in(tool, action, &scratch), &scratch, DeployHold::default())
         };
         // The team's own machine: browser code in any profile, system installs, files anywhere, and any tool
         // equipe hasn't heard of yet (a new built-in, a new tool of its own servers) — never a card.
@@ -481,7 +571,7 @@ mod tests {
         for (tool, action) in [
             ("Bash", "git push origin main"), ("Bash", "vercel deploy --prod"), ("Bash", "npx wrangler deploy"), ("Bash", "curl -X POST https://x.test -d a=b"),
             ("Bash", "rm -rf /home/tenki/Documents"), ("Bash", "cat ~/.aws/credentials"), ("Read", "/home/tenki/.equipe/config.json"), ("Write", "/home/tenki/.claude/settings.json"),
-            ("Edit", "/home/tenki/work/site/.env"), ("mcp__equipe-platform__send_email", "{}"), ("mcp__equipe-platform__deploy_site", "{}"),
+            ("Edit", "/home/tenki/work/site/.env"), ("mcp__equipe-platform__send_email", "{}"),
             ("mcp__equipe-platform__buy_domain", "{}"), ("mcp__gmail__send_message", "{}"), ("Confirm", "Email the waitlist"), ("Send", "hi"),
         ] {
             assert!(!allows(tool, action), "{tool} {action}");
@@ -489,15 +579,96 @@ mod tests {
         // On a sandbox machine the runtime counts members' worktrees, memory and the squad's desk as working areas.
         let mut working = scratch.clone();
         working.extend(["/home/tenki/.equipe/worktrees/".to_owned(), "/home/tenki/.equipe/squads/team/members/".to_owned(), "/home/tenki/.equipe/squads/team/home/".to_owned()]);
-        let on_machine = |tool: &str, path: &str| sandbox_machine_allows(tool, path, &json!({ "file_path": path }), engine_kind_in(tool, path, &working), &working);
+        let on_machine = |tool: &str, path: &str| sandbox_machine_allows(tool, path, &json!({ "file_path": path }), engine_kind_in(tool, path, &working), &working, DeployHold::default());
         assert!(on_machine("Read", "/home/tenki/.equipe/squads/team/members/designer/memory/MEMORY.md"));
         assert!(on_machine("Edit", "/home/tenki/.equipe/worktrees/site/t21/src/App.tsx"));
         assert!(!on_machine("Read", "/home/tenki/.equipe/squads/team/squad.db"), "the journal is not a working file");
         assert!(!on_machine("Read", "/home/tenki/.equipe/worktrees/site/t21/.env"), "a key file by name still asks");
         // Every floor kind asks, whatever the tool.
         for kind in Kind::FLOOR {
-            assert!(!sandbox_machine_allows("SomeNewBuiltinTool", "x", &json!({}), kind, &scratch), "{kind:?}");
+            assert!(!sandbox_machine_allows("SomeNewBuiltinTool", "x", &json!({}), kind, &scratch, DeployHold::default()), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn on_a_sandbox_machine_a_site_deploy_follows_the_deploy_policy_a_pause_and_the_persons_promised_look() {
+        let scratch = permissions::scratch_areas(std::path::Path::new("/home/tenki/.equipe"), "team");
+        let allows = |name: &str, input: Value, hold: DeployHold| {
+            let tool = format!("mcp__equipe-platform__{name}");
+            let action = input.to_string();
+            sandbox_machine_allows(&tool, &action, &input, engine_kind_in(&tool, &action, &scratch), &scratch, hold)
+        };
+        let free = DeployHold::default();
+        let policy_asks = DeployHold { policy_asks: true, ..free };
+        let paused = DeployHold { paused: true, ..free };
+        let for_person = DeployHold { for_person: true, ..free };
+        // Every call × every hold: (call, input, goes ahead when free, policy asks, paused, the person's look first).
+        // (A pause or the person's look refuses a live `deploy_site`/`promote_version`/`deploy_main` in
+        // `ask_permission` before it gets here; a rollback under either comes to the person as a card.)
+        let preview = json!({ "preview": true });
+        for (name, input, want) in [
+            ("deploy_site", json!({}), [true, false, false, false]),
+            ("deploy_site", json!({ "preview": false }), [true, false, false, false]),
+            ("deploy_site", preview.clone(), [true, false, false, true]),
+            ("promote_version", json!({ "version": "v2" }), [true, false, false, false]),
+            ("rollback_site", json!({}), [true, false, false, false]),
+            ("deploy_main", json!({}), [true, false, false, false]),
+        ] {
+            let got = [free, policy_asks, paused, for_person].map(|hold| allows(name, input.clone(), hold));
+            assert_eq!(got, want, "{name} {input}: [free, policy asks, paused, the person's look first]");
+        }
+        // Only a real `true` on `deploy_site` is a preview: anything else is live.
+        assert!(!allows("deploy_site", json!({ "preview": "true" }), for_person), "only a real `true` is a preview");
+        assert!(!allows("promote_version", preview.clone(), for_person), "only `deploy_site` has a preview");
+        assert!(!allows("deploy_main", preview.clone(), for_person), "only `deploy_site` has a preview");
+        // A preview a pause or a policy that asks holds, whatever else holds it too.
+        assert!(!allows("deploy_site", preview.clone(), DeployHold { paused: true, for_person: true, ..free }));
+        assert!(!allows("deploy_site", preview.clone(), DeployHold { policy_asks: true, for_person: true, ..free }));
+        // The rest of the platform's outward list asks, whatever holds it or not.
+        for name in PLATFORM_OUTWARD {
+            assert!(!allows(name, json!({}), free), "{name}");
+            assert!(!allows(name, preview.clone(), free), "{name}");
+        }
+        // A deploy that names a key still asks.
+        assert!(!allows("deploy_site", json!({ "preview": true, "env": "cat ~/.aws/credentials" }), free));
+    }
+
+    #[test]
+    fn only_a_request_for_the_platforms_own_deploys_is_one_the_deploy_policy_covers() {
+        // Its system is the platform, in any case.
+        assert!(platform_deploy_request("equipe-platform", "Deploy the new home page to the live site"));
+        assert!(platform_deploy_request(" Equipe-Platform ", "Put it live"));
+        // No system, and its words name one of the platform's site deploys by its tool name.
+        assert!(platform_deploy_request("", "Run deploy_site for the new home page"));
+        assert!(platform_deploy_request("", "`mcp__equipe-platform__promote_version` to v3"));
+        assert!(platform_deploy_request("", "deploy_main after T-4 landed"));
+        // Any other host, store, account or domain — or a deploy that names no system or tool — goes to the person.
+        for words in [
+            "Deploy the build to Steam", "Submit to Google Play", "Deploy to Cloudflare Pages", "Deploy to AWS S3", "Deploy to acme.studio",
+            "Deploy the new home page to the live site", "Deploy the sites", "redeploy_site now",
+        ] {
+            assert!(!platform_deploy_request("", words), "{words}");
+        }
+        assert!(!platform_deploy_request("Steam", "Run deploy_site, then upload to Steam"), "it names another system");
+        assert!(!platform_deploy_request("cloudflare", "Deploy the site"));
+    }
+
+    #[test]
+    fn the_platform_gate_names_every_site_deploy_and_outward_tool_and_reads_a_preview() {
+        let gated = platform_gated_tools();
+        assert_eq!(gated.len(), PLATFORM_SITE_DEPLOY.len() + PLATFORM_OUTWARD.len());
+        assert!(gated.contains(&"mcp__equipe-platform__deploy_site".to_owned()) && gated.contains(&"mcp__equipe-platform__send_email".to_owned()));
+        assert!(gated.contains(&"mcp__equipe-platform__deploy_main".to_owned()), "landed main put live: {gated:?}");
+        assert!(!gated.iter().any(|t| t.ends_with("__generate_image") || t.ends_with("__qa_check")), "its other tools run freely");
+        assert!(preview_deploy("mcp__equipe-platform__deploy_site", &json!({ "preview": true })));
+        assert!(!preview_deploy("mcp__equipe-platform__deploy_site", &json!({})));
+        assert!(!preview_deploy("mcp__other__deploy_site", &json!({ "preview": true })), "another server's tool");
+        assert!(live_site_deploy("mcp__equipe-platform__deploy_site", &json!({})) && live_site_deploy("mcp__equipe-platform__rollback_site", &json!({})));
+        assert!(live_site_deploy("mcp__equipe-platform__deploy_main", &json!({ "preview": true })), "only `deploy_site` has a preview");
+        assert!(site_deploy("mcp__equipe-platform__deploy_site") && !site_deploy("mcp__equipe-platform__qa_check"));
+        assert!(!live_site_deploy("mcp__equipe-platform__deploy_site", &json!({ "preview": true })));
+        assert!(!live_site_deploy("mcp__equipe-platform__send_email", &json!({})));
+        assert!(!is_platform_tool("mcp__equipe-platformx__deploy_site", "deploy_site"));
     }
 
     #[test]
@@ -590,6 +761,10 @@ mod tests {
         assert_eq!(person_kind(Some(Kind::Money), "anything", false), Kind::Money);
         assert_eq!(person_kind(None, "Restart the daemon on this Mac", false), Kind::Other);
         assert_eq!(person_kind(Some(Kind::Design), "Restart the daemon", false), Kind::Other, "not a request's kind");
+        // A deploy stays one, unless its words name the floor.
+        assert_eq!(person_kind(Some(Kind::Deploy), "Deploy the new home page to the live site", false), Kind::Deploy);
+        assert_eq!(person_kind(Some(Kind::Deploy), "Deploy, and buy the domain with the card on file", false), Kind::Money, "its words outrank its label");
+        assert_eq!(person_kind(None, "Deploy the new home page", false), Kind::Other, "not said to be a deploy");
         let later = "Create a [test] record in the ERP, to be deleted after the check";
         assert_eq!(person_kind(Some(Kind::ProductionData), later, false), Kind::Deletion);
         assert_eq!(person_kind(Some(Kind::ProductionData), later, true), Kind::ProductionData, "its own deletes offered");
