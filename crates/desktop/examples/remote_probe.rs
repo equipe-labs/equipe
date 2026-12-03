@@ -55,7 +55,7 @@ fn main() {
         use equipe_core::protocol::rpc::{self, Attached, Hello, Message, SquadEntry, Squads};
         let attached = Attached { bridge: "fixture".into(), daemon: Some("fixture".into()), protocol: rpc::PROTOCOL, started: false };
         let squads = Squads { squads: vec![SquadEntry { name: "demo".into(), projects: vec![], home: "/tmp/demo".into() }], last: Some("demo".into()) };
-        let hello = Hello { version: "fixture".into(), snapshot: equipe_core::protocol::Snapshot { squad: "demo".into(), ..Default::default() } };
+        let hello = Hello { version: "fixture".into(), snapshot: equipe_core::protocol::Snapshot { squad: "demo".into(), ..Default::default() }, features: Vec::new() };
         print!("{}{}{}", Message::notification(rpc::ATTACHED, &attached).to_line(), Message::response(1, squads).to_line(), Message::response(2, hello).to_line());
         return;
     }

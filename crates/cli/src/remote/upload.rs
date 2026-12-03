@@ -541,7 +541,7 @@ mod tests {
         let frame = rig.phone.send(&rig.config, Some("acme"), hello, rig.now);
         rig.core.on_relay(&frame, rig.now);
         let snapshot = equipe_core::protocol::Snapshot { squad: "acme".into(), ..Default::default() };
-        let out = rig.core.opened(&rig.phone.id, "acme", &json!(2), Ok(equipe_core::protocol::rpc::Hello { version: "v".into(), snapshot }));
+        let out = rig.core.opened(&rig.phone.id, "acme", &json!(2), Ok(equipe_core::protocol::rpc::Hello { version: "v".into(), snapshot, features: Vec::new() }));
         let result = &rig.phone.open(&rig.config, &out[0])["rpc"]["result"];
         assert_eq!(result["uploads"], json!({ "chunk": 393216, "image": 8388608, "file": 26214400, "video": 67108864, "transcript": 65536 }));
         assert_eq!(result["snapshot"]["squad"], "acme");

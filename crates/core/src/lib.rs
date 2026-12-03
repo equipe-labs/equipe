@@ -103,6 +103,7 @@ pub mod requests;
 pub mod review_gate;
 pub mod mock;
 pub mod image_repeat;
+pub mod read_repeat;
 pub mod models;
 pub mod model_providers;
 pub mod nemotron;

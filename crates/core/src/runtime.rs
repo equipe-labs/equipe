@@ -1163,8 +1163,8 @@ struct Work {
     verdict: Option<design_qa::Verdict>,
     /// The platform's last `qa_check` in this work (`crate::review_gate`).
     qa: Option<crate::review_gate::QaSeen>,
-    /// It put the app on the platform (`deploy_site`) in this work.
-    deployed: bool,
+    /// Where its last `deploy_site` in this work put the app, if it deployed.
+    deployed: Option<crate::review_gate::DeployTo>,
     /// Set by `submit_for_review`'s `waive_findings`: why the engineer's
     /// self-check findings aren't real problems; a designer judges it.
     waive: Option<String>,
@@ -6323,11 +6323,15 @@ runbooks and reports live there, and work across the projects or on running them
         // A browser in any mode that may change things — signed in wherever the
         // person (or a teammate) signed in, if anywhere yet. In Auto and Full
         // it browses freely; in Ask each step comes to the person.
-        let wants_browser = board_tools && mode != Mode::ReadOnly && !lite;
+        let may_act = board_tools && mode != Mode::ReadOnly && !lite;
+        // Never the security reviewer's: it reads diffs and runs the project's
+        // static checks and scans, never a page, and a browser's tools would
+        // be paid for on every one of its turns.
+        let wants_browser = may_act && !session.member.as_ref().is_some_and(|m| roles::canonical(&m.role) == roles::SECURITY);
         // The Mac's desktop: everyone's once the person's Accessibility switch
         // is on, but whoever they turned it off for.
         let granted = self.desktop_granted();
-        let desktop = wants_browser
+        let desktop = may_act
             && cfg!(target_os = "macos")
             && squad.as_deref().zip(session.member.as_ref()).is_some_and(|(s, m)| self.journals.get(s).is_some_and(|j| j.desktop_enabled(&m.name, granted)));
         // A squad's mobile app: its QA and mobile members test it on the ticket's own phone.
@@ -6611,7 +6615,8 @@ runbooks and reports live there, and work across the projects or on running them
         let deny = turn_plan::deny_rules(member_rules, guarded, &add_dirs, &instructions, &other_homes);
         let mut hooks = guarded.then(|| self.config.equipe_binary.as_deref().map(|binary| guard::hooks(binary, &cwd, &kept_read_only))).flatten();
         // A screenshot it already looked at isn't read again: it is in its
-        // context, and each model call pays for it again (`image_repeat`).
+        // context, and each model call pays for it again (`image_repeat`); the
+        // same hook refuses an unchanged text file read again (`read_repeat`).
         if let (Some(hooks), Some(binary), Some(dir)) = (hooks.as_mut(), self.config.equipe_binary.as_deref(), scratch.as_deref()) {
             crate::image_repeat::add_hook(hooks, binary, dir);
         }
@@ -7888,7 +7893,7 @@ built is on its branch — and finish it; don't start over or read everything ag
             screens: false,
             verdict: None,
             qa: None,
-            deployed: false,
+            deployed: None,
             waive: None,
             left: None,
             lite: lite.is_some(),
@@ -13203,7 +13208,7 @@ fn restore_work(journal: &Journal, ticket: &Ticket, projects: &[PathBuf], home: 
         screens: false,
         verdict: None,
         qa: None,
-        deployed: false,
+        deployed: None,
         waive: None,
         left: None,
         lite: false,

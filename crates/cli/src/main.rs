@@ -635,7 +635,7 @@ fn hook(work: Option<&std::path::Path>, read_only: &[std::path::PathBuf], side_c
     };
     let answer = match work {
         _ if side_chat => equipe_core::guard::side_chat_answer(&call),
-        _ if images.is_some() => images.and_then(|dir| equipe_core::image_repeat::answer(&call, dir)),
+        _ if images.is_some() => images.and_then(|dir| equipe_core::image_repeat::answer(&call, dir).or_else(|| equipe_core::read_repeat::answer(&call, dir))),
         Some(work) => equipe_core::guard::answer(&call, work, read_only),
         None => None,
     };

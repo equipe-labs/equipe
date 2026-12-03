@@ -1403,6 +1403,7 @@ pub fn clear_lane_tmp(home: &Path, dir: &Path, keep: &[u32]) -> Vec<String> {
     }
     let mut done = crate::leftovers::stop_in(std::slice::from_ref(&dir.to_owned()), keep);
     done.extend(crate::image_repeat::saved(dir));
+    done.extend(crate::read_repeat::saved(dir));
     done.extend(stop_gradle_daemons(dir));
     if remove_any(dir) {
         done.push(format!("removed {}", dir.display()));
@@ -2980,6 +2981,22 @@ mod tests {
         assert!(theirs.join("app/blob").exists() && b.try_wait().unwrap().is_none(), "beta's T-84 is its own");
         assert!(clear_ticket_tmp(&tree.home, "acme", 84, &[]).is_empty(), "nothing to do twice");
         let _ = (b.kill(), b.wait());
+    }
+
+    #[test]
+    fn a_cleared_lane_logs_the_repeated_reads_it_saved_and_drops_their_state() {
+        let tree = Tree::new();
+        let lane = crate::journal::lane_tmp_dir(&tree.home, "acme", Some(7), "x");
+        std::fs::create_dir_all(&lane).unwrap();
+        let file = lane.join("notes.md");
+        std::fs::write(&file, vec![b'a'; 4096]).unwrap();
+        let read = serde_json::json!({ "session_id": "s1", "tool_name": "Read", "tool_input": { "file_path": file }, "cwd": "/" });
+        assert!(crate::read_repeat::answer(&read, &lane).is_none());
+        assert!(crate::read_repeat::answer(&read, &lane).is_some(), "the repeat is refused");
+        assert!(lane.join(crate::read_repeat::STATE_DIR).is_dir());
+        let done = clear_ticket_tmp(&tree.home, "acme", 7, &[]);
+        assert!(done.iter().any(|l| l == "saved 1 repeated file read in 1 conversation"), "{done:?}");
+        assert!(!lane.exists(), "the reads' state goes with the lane");
     }
 
     #[test]

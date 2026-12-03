@@ -74,6 +74,12 @@ pub const RELAY_FRAME_MAX: usize = 1024 * 1024;
 /// About the most a message to a phone can say and still fit in one frame:
 /// sealed (32 + 16 bytes), base64 (4/3), wrapped with its device and clock.
 const RELAY_PLAIN_MAX: usize = (RELAY_FRAME_MAX - 512) / 4 * 3 - 48 - 256;
+
+/// The daemon's `hello` features a phone may count on through the relay:
+/// daemon-side behaviors. A capability that is a request the relay doesn't
+/// route ([`rpc::features::JOURNAL_RPC`]: `on_rpc` refuses `journal_*`) is
+/// left out, so a phone never sees one it would be refused.
+const PHONE_FEATURES: &[&str] = &[rpc::features::ROLE_INSTRUCTIONS, rpc::features::DEPLOY_QA_EVIDENCE];
 /// About the most a picture's bytes (base64) may come to and still reach a
 /// phone in one frame: past it, a smaller copy is made.
 pub const PHONE_IMAGE_MAX: usize = RELAY_PLAIN_MAX - 4096;
@@ -761,6 +767,8 @@ impl Core {
                     let keep = hello.snapshot.tickets.len() / 2;
                     hello.snapshot.tickets.truncate(keep);
                 }
+                // Only what a phone can use through the relay.
+                hello.features.retain(|name| PHONE_FEATURES.contains(&name.as_str()));
                 // A phone learns here that this daemon takes its files, and how big.
                 let mut result = serde_json::to_value(&hello).unwrap_or_default();
                 result["uploads"] = super::upload::limits();
@@ -1165,7 +1173,7 @@ pub(crate) mod tests {
         };
         let snapshot = Snapshot { squad: "acme".into(), sessions: (1..=8).map(session).collect(), ..Snapshot::default() };
         assert!(serde_json::to_string(&snapshot).unwrap().len() > 2 * RELAY_FRAME_MAX);
-        let answered = core.opened(&phone.id, "acme", &json!(2), Ok(Hello { version: "v".into(), snapshot }));
+        let answered = core.opened(&phone.id, "acme", &json!(2), Ok(Hello { version: "v".into(), snapshot, features: Vec::new() }));
         let [Action::Relay(frame)] = &answered[..] else { panic!("{answered:?}") };
         assert!(frame.to_string().len() <= RELAY_FRAME_MAX, "fits the relay");
         let got = phone.open(&c, &answered[0]);
@@ -1191,7 +1199,7 @@ pub(crate) mod tests {
         let mut tickets = vec![big_ticket(1, TicketStatus::Proposed, "x".repeat(4_300_000)), big_ticket(2, TicketStatus::Proposed, "é".repeat(1_500_000))];
         tickets.extend((3..=100).map(|id| big_ticket(id, TicketStatus::Done, "r".repeat(300_000))));
         let snapshot = Snapshot { squad: "acme".into(), tickets, ..Snapshot::default() };
-        let answered = core.opened(&phone.id, "acme", &json!(2), Ok(Hello { version: "v".into(), snapshot }));
+        let answered = core.opened(&phone.id, "acme", &json!(2), Ok(Hello { version: "v".into(), snapshot, features: Vec::new() }));
         let [Action::Relay(frame)] = &answered[..] else { panic!("{answered:?}") };
         assert!(frame.to_string().len() <= RELAY_FRAME_MAX, "fits the relay");
         let got = phone.open(&c, &answered[0]);
@@ -1201,9 +1209,23 @@ pub(crate) mod tests {
         assert!(note.len() <= 4096 + 3 && note.ends_with('…'), "cut and marked: {}", note.len());
         // A squad of small tickets goes untouched.
         let small = Snapshot { squad: "acme".into(), tickets: vec![big_ticket(1, TicketStatus::Done, "short".into())], ..Snapshot::default() };
-        let answered = core.opened(&phone.id, "acme", &json!(3), Ok(Hello { version: "v".into(), snapshot: small }));
+        let answered = core.opened(&phone.id, "acme", &json!(3), Ok(Hello { version: "v".into(), snapshot: small, features: Vec::new() }));
         let got = phone.open(&c, &answered[0]);
         assert_eq!(got["rpc"]["result"]["snapshot"]["tickets"][0]["note"], "short");
+    }
+
+    #[test]
+    fn a_phone_hears_only_the_features_it_can_use_through_the_relay() {
+        let (mut core, phone, _) = core_with_phone();
+        let c = core.config.clone().unwrap();
+        let hello = Hello { version: "v".into(), snapshot: Snapshot { squad: "acme".into(), ..Snapshot::default() }, features: rpc::features::all() };
+        let answered = core.opened(&phone.id, "acme", &json!(2), Ok(hello));
+        let got = phone.open(&c, &answered[0]);
+        // journal_turns / journal_audit get -32601 from a phone, so journal_rpc isn't offered.
+        assert_eq!(got["rpc"]["result"]["features"], json!([rpc::features::ROLE_INSTRUCTIONS, rpc::features::DEPLOY_QA_EVIDENCE]));
+        // A new daemon feature fails here until it is put in PHONE_FEATURES or left out on purpose.
+        let dropped: Vec<&str> = rpc::features::ALL.iter().copied().filter(|name| !PHONE_FEATURES.contains(name)).collect();
+        assert_eq!(dropped, [rpc::features::JOURNAL_RPC]);
     }
 
     #[test]
@@ -1270,7 +1292,7 @@ pub(crate) mod tests {
         assert_eq!(phone.open(&c, &out[0])["rpc"]["result"][0]["name"], "acme");
         let out = core.on_relay(&phone.send(&c, Some("acme"), json!({ "jsonrpc": "2.0", "id": 2, "method": "hello", "params": { "version": "app", "squad": "acme" } }), now), now);
         assert_eq!(out, vec![Action::Open { device: phone.id.clone(), squad: "acme".into(), id: json!(2) }]);
-        let answered = core.opened(&phone.id, "acme", &json!(2), Ok(Hello { version: "v".into(), snapshot: Snapshot { squad: "acme".into(), ..Snapshot::default() } }));
+        let answered = core.opened(&phone.id, "acme", &json!(2), Ok(Hello { version: "v".into(), snapshot: Snapshot { squad: "acme".into(), ..Snapshot::default() }, features: Vec::new() }));
         assert_eq!(phone.open(&c, &answered[0])["rpc"]["result"]["snapshot"]["squad"], "acme");
         // "Always" from a phone is once.
         let decide = json!({ "jsonrpc": "2.0", "method": "command", "params": { "type": "decide", "squad": "acme", "approval": 3, "decision": "always" } });

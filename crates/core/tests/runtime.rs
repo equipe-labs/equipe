@@ -2476,6 +2476,30 @@ async fn members_browse_from_the_start_and_as_the_person_once_signed_in() {
     assert!(browser_of(&call).is_null(), "{call:?}");
 }
 
+/// The security reviewer reads diffs and runs static checks, never a page:
+/// no browser on its turns, while QA, the engineer and the PM keep theirs.
+#[tokio::test]
+async fn the_security_reviewer_never_gets_a_browser_and_the_others_still_do() {
+    let repo = repo();
+    let (claude, recorded) = recording_claude(&answering("ok"));
+    let home = squad_home(&[&repo]);
+    let (npx, launched) = fake_npx();
+    let (handle, mut events) = runtime::start(Config { npx: Some(npx), ..with_tools(&claude, &home) });
+    let roles = ["security", "qa", "engineer", "pm"];
+    for (id, role) in (1..).zip(roles) {
+        add(&handle, &mut events, id, member(&repo, role)).await;
+    }
+    for (id, role) in (1..).zip(roles) {
+        handle.send(Command::Submit { session: id, text: "go".into(), about: None });
+        until(&mut events, |e| matches!(e, Event::TurnEnded { session, .. } if *session == id)).await;
+        let call = calls(&recorded).pop().unwrap();
+        let browses = !browser_of(&call).is_null();
+        let allowed = call.iter().skip_while(|a| *a != "--allowedTools").skip(1).take_while(|a| !a.starts_with("--")).any(|a| a == "mcp__browser");
+        assert_eq!((browses, allowed), (role != "security", role != "security"), "{role} in auto: {call:?}");
+    }
+    assert_eq!(launches(&launched).len(), 3, "no browser was ever started for the security reviewer");
+}
+
 #[tokio::test]
 async fn the_browser_shows_on_screen_when_asked_and_its_code_tool_follows_the_mode() {
     let repo = repo();

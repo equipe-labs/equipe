@@ -2078,7 +2078,7 @@ async fn serve(stream: UnixStream, events: broadcast::Sender<Event>, turns: Turn
                         team::on_hello(&events);
                         visuals::on_hello(&events);
                         // `FAKE_VERSION=0.1.0`: an older daemon, for the update banner.
-                        let hello = Hello { version: std::env::var("FAKE_VERSION").unwrap_or_else(|_| "fake".into()), snapshot };
+                        let hello = Hello { version: std::env::var("FAKE_VERSION").unwrap_or_else(|_| "fake".into()), snapshot, features: Vec::new() };
                         writer.write_all(Message::response(id, hello).to_line().as_bytes()).await.unwrap();
                         // `FAKE_BROWSER`: the shared Chrome's tabs as they stand, as the daemon tells them.
                         for event in browser::replay() {

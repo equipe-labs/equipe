@@ -548,7 +548,7 @@ mod tests {
     fn model(tickets: Vec<Ticket>) -> Model {
         let mut m = Model::new("acme");
         m.apply(
-            Update::Attached(Hello { version: "x".into(), snapshot: Snapshot { squad: "acme".into(), tickets, projects: vec!["/p".into()], ..Default::default() } }),
+            Update::Attached(Hello { version: "x".into(), snapshot: Snapshot { squad: "acme".into(), tickets, projects: vec!["/p".into()], ..Default::default() }, features: Vec::new() }),
             Clock { hour: 9, minute: 0, second: 0 },
         );
         m.unix = 100 * 86_400;

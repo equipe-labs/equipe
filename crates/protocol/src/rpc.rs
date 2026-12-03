@@ -2,6 +2,7 @@
 //! shape ACP, MCP and LSP use, so any language can attach.
 //!
 //! - `hello` (request): `{ version, squad }` → [`Hello`] with the squad's snapshot
+//!   and the daemon's [`features`](mod@features)
 //! - `command` (notification): a [`Command`](crate::Command)
 //! - `event` (notification, daemon → screen): an [`Event`](crate::Event)
 //! - `tool` (request): a member's board tool call, from the MCP server equipe
@@ -503,6 +504,33 @@ pub struct Image {
 pub struct Hello {
     pub version: String,
     pub snapshot: Snapshot,
+    /// What this daemon can do, by name ([`features`](mod@features)), so a
+    /// screen checks for a capability rather than reading it off `version`.
+    /// An older daemon sends none; a screen ignores a name it doesn't know.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+}
+
+/// Capability names a daemon lists in [`Hello::features`]. A name, once
+/// shipped, keeps its meaning; a capability that changes shape gets a new one.
+pub mod features {
+    /// The [`JOURNAL_TURNS`](super::JOURNAL_TURNS) and
+    /// [`JOURNAL_AUDIT`](super::JOURNAL_AUDIT) requests answer.
+    pub const JOURNAL_RPC: &str = "journal_rpc";
+    /// Each role's `members/<role>/instructions/` folder is given to its
+    /// members' engines to read (`--add-dir`), read-only.
+    pub const ROLE_INSTRUCTIONS: &str = "role_instructions";
+    /// The QA evidence a deploy tool returns for a live version counts as that
+    /// version's QA checklist at the review gate.
+    pub const DEPLOY_QA_EVIDENCE: &str = "deploy_qa_evidence";
+
+    /// Every capability this build's daemon has, for its `hello`.
+    pub const ALL: &[&str] = &[JOURNAL_RPC, ROLE_INSTRUCTIONS, DEPLOY_QA_EVIDENCE];
+
+    /// [`ALL`], as [`Hello::features`](super::Hello::features) carries it.
+    pub fn all() -> Vec<String> {
+        ALL.iter().map(|name| (*name).to_owned()).collect()
+    }
 }
 
 /// The daemon's answer to `version`.
@@ -845,7 +873,7 @@ mod tests {
     #[test]
     fn requests_and_responses_pair_by_id() {
         let req = Message::request(7, HELLO, HelloParams { version: "1".into(), squad: "acme".into(), lang: None, browser_panel: false, phone: false, web_view: false, runs: false, remote: false });
-        let res = Message::response(7, Hello { version: "1".into(), snapshot: Default::default() });
+        let res = Message::response(7, Hello { version: "1".into(), snapshot: Default::default(), features: Vec::new() });
         assert_eq!(req.id, res.id);
         assert!(res.result_as::<Hello>().is_some());
         assert!(Message::from_line(&req.to_line()).unwrap().params_as::<HelloParams>().is_some());

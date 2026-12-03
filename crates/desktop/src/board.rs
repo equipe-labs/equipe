@@ -1516,6 +1516,7 @@ mod tests {
             Update::Attached(Hello {
                 version: "x".into(),
                 snapshot: Snapshot { squad: "acme".into(), tickets, projects: projects.iter().map(PathBuf::from).collect(), ..Default::default() },
+                features: Vec::new(),
             }),
             Clock { hour: 9, minute: 0, second: 0 },
         );

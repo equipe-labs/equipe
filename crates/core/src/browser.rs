@@ -86,9 +86,13 @@ pub const KEEP_SESSIONS: &str = include_str!("../assets/keep-sessions.js");
 /// again while its folder is still another Chrome's: written into the browser host.
 const PROFILES: &str = include_str!("../assets/profiles.js");
 
+/// A member's `browser_snapshot` saved to a file in its output folder, as an
+/// action's snapshot is: written into the browser host.
+const SNAPSHOT_FILE: &str = include_str!("../assets/snapshot-file.js");
+
 /// The browser host's script as it is written to disk, its parts in it.
 fn host_script() -> String {
-    HOST.replace("__DRIVING__", DRIVING).replace("__GATE__", GATE).replace("__KEEP_SESSIONS__", KEEP_SESSIONS).replace("__PROFILES__", PROFILES)
+    HOST.replace("__DRIVING__", DRIVING).replace("__GATE__", GATE).replace("__KEEP_SESSIONS__", KEEP_SESSIONS).replace("__PROFILES__", PROFILES).replace("__SNAPSHOT_FILE__", SNAPSHOT_FILE)
 }
 
 /// The script that hands a member's sign-ins back, with the state file's path
@@ -1898,6 +1902,64 @@ mod tests {
         assert!(said[17]["text"].as_str().unwrap().contains("signing this tab back in"), "{}", said[17]);
     }
 
+    /// A member's `browser_snapshot` naming no file is sent with Playwright's
+    /// own `<auto>` name, so it answers a link to a file in the output folder
+    /// as an action does, not the whole page inline (`assets/snapshot-file.js`),
+    /// and the gate still reads it as before — run in Node as the host runs it.
+    #[test]
+    fn a_page_snapshot_naming_no_file_goes_to_one_and_a_file_the_member_named_is_kept() {
+        let Some(node) = std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|d| d.join("node")).find(|p| p.is_file())) else {
+            return; // No Node here: the smoke test covers it where there is.
+        };
+        let cases = json!([
+            ["browser_snapshot", {}],
+            ["browser_snapshot", null],
+            ["browser_snapshot", { "target": "e5", "depth": 2, "boxes": true }],
+            ["browser_snapshot", { "filename": "mine.yml" }],
+            ["browser_snapshot", { "filename": "" }],
+            ["browser_snapshot", { "filename": "   " }],
+            ["browser_click", { "target": "e5" }],
+            ["browser_navigate", { "url": "https://example.com" }],
+        ]);
+        let script = format!(
+            r#"{SNAPSHOT_FILE}
+{GATE}
+const cases = {cases};
+const sent = cases.map(([tool, args]) => snapshotToFile(tool, args));
+const click = cases[6][1];
+const hand = {{ control: 'person', reason: 'hand', touched: true, page: 7, since: 0 }};
+process.stdout.write(JSON.stringify({{
+  sent,
+  none: snapshotToFile('browser_snapshot', undefined),
+  untouched: snapshotToFile('browser_click', click) === click,
+  copied: cases[0][1].filename === undefined,
+  held: gate(hand, {{ tool: 'browser_snapshot', args: sent[0], targets: [7] }}) !== null,
+  free: gate({{ control: null }}, {{ tool: 'browser_snapshot', args: sent[0], targets: [7] }}) === null,
+}}));"#
+        );
+        let out = std::process::Command::new(node).arg("-e").arg(script).output().expect("node runs");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let got: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            got["sent"],
+            json!([
+                { "filename": "<auto>" },
+                { "filename": "<auto>" },
+                { "target": "e5", "depth": 2, "boxes": true, "filename": "<auto>" },
+                { "filename": "mine.yml" },
+                { "filename": "<auto>" },
+                { "filename": "<auto>" },
+                { "target": "e5" },
+                { "url": "https://example.com" },
+            ]),
+            "a part of the page goes to its file too; a file the member named stays its own, a blank one names none; other tools are left alone"
+        );
+        assert_eq!(got["none"], json!({ "filename": "<auto>" }), "no arguments at all name no file");
+        assert_eq!(got["untouched"], true, "another tool's arguments go on as they came");
+        assert_eq!(got["copied"], true, "the member's own arguments are never written into");
+        assert_eq!((got["held"].as_bool(), got["free"].as_bool()), (Some(true), Some(true)), "the gate reads it as before");
+    }
+
     /// `The person is using this tab since HH:MM — ask them in words, or wait.`
     fn regex_lite_like(text: &str) -> bool {
         let Some(rest) = text.strip_prefix("The person is using this tab since ") else { return false };
@@ -2015,6 +2077,7 @@ mod tests {
         // The host as written: Node reads it whole.
         let host = host_script();
         assert!(!host.contains("__PROFILES__") && host.contains("startOnce(profiles, name,"), "every part written in");
+        assert!(!host.contains("__SNAPSHOT_FILE__") && host.contains("args = snapshotToFile(name, args);"), "the snapshot step written in, and used on each call");
         assert!(host.contains("keepSessions(profile, fs, path)") && host.contains("--hide-crash-restore-bubble"));
         assert!(host.contains("--profile-directory=${pinnedProfile(profile, fs, path)}"), "the host's Chrome opens the pinned profile");
         let parsed = std::process::Command::new(&node).arg("-e").arg(format!("new Function({})", serde_json::to_string(&format!("return async () => {{ {host} }}")).unwrap())).output().expect("node runs");
