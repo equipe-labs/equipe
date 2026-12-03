@@ -1107,8 +1107,15 @@ pub enum Command {
         #[serde(default)]
         how: Recovery,
     },
-    /// The person drops a ticket.
-    Cancel { squad: SquadName, ticket: TicketId },
+    /// The person drops a ticket. `by`: who dropped it when it was not the
+    /// person (a host's operator, its own checks: "equipe"); every line about
+    /// it then names them instead of saying "You cancelled".
+    Cancel {
+        squad: SquadName,
+        ticket: TicketId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
     /// The person puts a ticket of their own on the board, ready (`todo`).
     /// Answered by [`Event::TicketChanged`]; the PM and its owner are told.
     CreateTicket { squad: SquadName, draft: TicketDraft },

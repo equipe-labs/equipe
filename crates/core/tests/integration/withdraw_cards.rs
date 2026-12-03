@@ -285,7 +285,7 @@ async fn a_ticket_that_closes_or_is_sent_back_takes_its_secret_cards_with_it() {
     assert!(!again.is_error, "{again:?}");
     let seen = until(&mut events, |e| matches!(e, Event::SecretAsked { .. })).await;
     let Some(Event::SecretAsked { ask: card, .. }) = seen.last().cloned() else { unreachable!() };
-    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1 });
+    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1, by: None });
     let seen = until(&mut events, |e| matches!(e, Event::SecretClosed { id, saved: false, .. } if *id == card.id)).await;
     let seen = [seen, until(&mut events, |e| matches!(e, Event::Notice { text, .. } if text.contains("withdrew frontend's card on T-1") && text.contains("settled"))).await].concat();
     assert!(seen.iter().any(|e| matches!(e, Event::Notice { text, .. } if text.ends_with("— its ticket is settled"))), "{seen:#?}");

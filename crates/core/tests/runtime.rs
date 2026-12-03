@@ -8094,7 +8094,7 @@ async fn a_run_whose_ticket_is_cancelled_by_any_path_is_stopped_and_its_session_
     let run = run_in(&until(&mut events, |e| matches!(e, Event::WorkStarted { .. })).await, 2);
 
     // The person's cancel stops it at once.
-    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1 });
+    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1, by: None });
     let seen = until(&mut events, |e| matches!(e, Event::SessionClosed { session } if *session == run)).await;
     assert!(seen.iter().any(|e| matches!(e, Event::WorkEnded { ticket: 1, .. })), "{seen:#?}");
 
@@ -8110,6 +8110,29 @@ async fn a_run_whose_ticket_is_cancelled_by_any_path_is_stopped_and_its_session_
     let seen = until(&mut events, |e| matches!(e, Event::SessionClosed { session } if *session == run)).await;
     assert!(seen.iter().any(|e| matches!(e, Event::WorkEnded { ticket: 2, .. })), "{seen:#?}");
     assert!(journal.ticket_history(2).unwrap().iter().any(|(_, kind, _)| kind == "stopped early"));
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_cancel_by_equipe_is_never_said_as_the_persons() {
+    let repo = repo();
+    let home = squad_home(&[&repo]);
+    let (claude, _recorded) = recording_claude(&format!("case \"$*\" in *\"You're on T-\"*) exec sleep 30;; esac\n{}", answering("ok")));
+    let (handle, mut events) = runtime::start(Config { persist: true, ..with_tools(&claude, &home) });
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+    put_on_board(&handle, "Hero", "frontend", &[]).await;
+    until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
+
+    // A host's operator cancels a ticket under way: the line names equipe, never "You".
+    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1, by: Some("equipe".into()) });
+    let seen = until(&mut events, |e| matches!(e, Event::WorkEnded { ticket: 1, .. })).await;
+    let seen = [seen, within(&mut events, 300).await].concat();
+    let notices: Vec<&String> = seen.iter().filter_map(|e| if let Event::Notice { text, .. } = e { Some(text) } else { None }).collect();
+    assert!(notices.iter().any(|t| t.contains("equipe cancelled T-1")), "{notices:#?}");
+    assert!(!notices.iter().any(|t| t.contains("You cancelled")), "{notices:#?}");
+    let journal = Journal::for_squad(&home, "acme").unwrap();
+    assert!(journal.ticket_history(1).unwrap().iter().any(|(by, kind, _)| by == "equipe" && kind == "cancelled"), "{:#?}", journal.ticket_history(1).unwrap());
     handle.shutdown().await;
 }
 

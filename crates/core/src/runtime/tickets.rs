@@ -475,7 +475,7 @@ impl Runtime {
                 self.dispatch(squad).await;
             }
             board::Move::Accept => self.accept(squad, id, crate::telemetry::Accepter::Person).await,
-            board::Move::Cancel => self.cancel(squad, id).await,
+            board::Move::Cancel => self.cancel(squad, id, None).await,
             board::Move::Resume => self.resume(squad, id, String::new()).await,
             board::Move::SendBack => self.reopen(squad, id, String::new()).await,
         }

@@ -323,7 +323,7 @@ async fn a_ticket_the_person_puts_on_the_board_is_a_request_told_in_the_pms_conv
     assert_eq!(listed.len(), 1);
     assert_eq!((listed[0].title.as_str(), listed[0].session), ("Fix the footer links", Some(1)));
     // Dropped: all of it is finished, and that is told once.
-    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1 });
+    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1, by: None });
     until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::Cancelled)).await;
     tokio::time::sleep(Duration::from_millis(1_100)).await;
     drain(&mut events);
