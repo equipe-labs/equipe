@@ -11602,6 +11602,7 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                         label,
                         severity: board::arg_str(&args, "severity"),
                         estimate,
+                        direct: cost_levers::direct(),
                     };
                     crate::scope_gate::gated(&ask).then_some(estimate)
                 };
