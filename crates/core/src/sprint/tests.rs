@@ -482,6 +482,16 @@ fn the_pms_turns_carry_the_sprint_in_a_few_lines() {
     let text = context(&st, 1, FRI_5).unwrap();
     assert_eq!(text, "The squad's sprint (docs: `plan_sprint`):\nS-3 (review in 2d 0h): More sign-ups\nDone when: Short form live · 1 of 3 tickets done · 4M of 12M tokens\nH-1 A shorter form gets more sign-ups: not live");
     assert!(text.lines().count() <= 5);
+    // Under a day, by steps: the same line minute after minute, until a step is crossed.
+    let near = |minutes: u64| {
+        let mut st = st.clone();
+        st.sprints[0].ends_at = Some(FRI_5 + 40 * 60);
+        context(&st, 1, FRI_5 + minutes * 60).unwrap().lines().nth(1).unwrap().to_owned()
+    };
+    assert_eq!(near(0), "S-3 (review in ~45m): More sign-ups");
+    assert_eq!(near(9), near(0));
+    assert_eq!(near(13), "S-3 (review in ~30m): More sign-ups");
+    assert_eq!(near(40), "S-3 (in review): More sign-ups");
 }
 
 #[test]

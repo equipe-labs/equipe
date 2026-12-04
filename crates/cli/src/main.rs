@@ -21,6 +21,7 @@ mod design_qa;
 mod design_session;
 mod design_taste;
 mod layout_check;
+mod precheck_cache;
 mod design_system;
 mod desktop;
 mod disk;

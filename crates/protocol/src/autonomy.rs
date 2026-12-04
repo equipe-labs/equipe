@@ -263,8 +263,14 @@ pub struct Policy {
     pub internal: Level,
     #[serde(default)]
     pub production_data: Level,
-    /// A project's declared go-live command after its work landed: just done
-    /// unless the person keeps deploys for themselves.
+    /// Deploys the team can take back: a project's declared go-live command
+    /// after its work landed, and the squad's managed platform site deploys
+    /// on a hosted team's machine (`deploy_site`, `promote_version`,
+    /// `rollback_site`, `deploy_main` — a member's worktree included, not only
+    /// landed work). Just done unless the person keeps deploys for
+    /// themselves; set to ask, a platform preview asks too. A member's own
+    /// deploy anywhere else (another host, a store, an account or domain) is
+    /// not covered: its `ask_person` is a card.
     #[serde(default = "just_do")]
     pub deploy: Level,
     /// A proposed sprint's small, low-risk items: asked unless the person

@@ -33,6 +33,10 @@ tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "io-std",
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 unicode-width = "0.2.2"
 
+[build-dependencies]
+# build.rs hashes the precheck's judging sources (PRECHECK_BUILD_HASH).
+sha2 = "0.11.1"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.190"
 

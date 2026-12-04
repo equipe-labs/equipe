@@ -271,15 +271,25 @@ pub(super) fn qa_verdict(args: &Value) -> Result<(bool, String), String> {
 
 /// Which of [`SCREEN_CHECKS`] a `screen_checks` label confirms, however it
 /// is spelled: `light_dark`, `Light-Dark`, `light and dark`, `large text`,
-/// `language`. A label that names none of them confirms nothing.
+/// `language` — or by the names members commonly give them: `i18n`,
+/// `translations`; `mobile`, `responsive`, `desktop`; `dark_mode`, `theme`;
+/// `a11y`, `font_size`, `zoom`. A label that names none of them, or more
+/// than one, confirms nothing; a bare `dark` or `light` is one half of a
+/// check, so only with `mode` or `theme` beside it.
 pub(super) fn screen_check(label: &str) -> Option<&'static str> {
     let words: String = label.trim().to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
-    let words: Vec<&str> = words.split('_').filter(|w| !w.is_empty() && *w != "and" && *w != "mode").collect();
+    let words: Vec<&str> = words.split('_').filter(|w| !w.is_empty() && *w != "and").collect();
+    let theme = words.iter().any(|w| matches!(*w, "theme" | "themes" | "theming"));
+    let themed = theme || words.iter().any(|w| matches!(*w, "mode" | "modes"));
+    let words: Vec<&str> = words.into_iter().filter(|w| !matches!(*w, "mode" | "modes" | "theme" | "themes" | "theming")).collect();
     match words.as_slice() {
-        ["languages" | "language" | "locales" | "locale"] => Some("languages"),
-        ["widths" | "width" | "breakpoints" | "viewports"] => Some("widths"),
+        ["languages" | "language" | "locales" | "locale" | "i18n" | "l10n" | "translation" | "translations" | "localization" | "localisation"] => Some("languages"),
+        ["widths" | "width" | "breakpoints" | "breakpoint" | "viewports" | "viewport" | "responsive" | "mobile" | "desktop"] | ["mobile", "desktop"] | ["desktop", "mobile"] => Some("widths"),
         ["light", "dark"] | ["dark", "light"] => Some("light_dark"),
-        ["large", "text"] | ["large", "fonts" | "font"] => Some("large_text"),
+        ["light" | "dark"] if themed => Some("light_dark"),
+        [] if theme => Some("light_dark"),
+        ["large", "text" | "fonts" | "font"] | ["a11y" | "accessibility" | "zoom" | "scale" | "scaling"] => Some("large_text"),
+        ["font" | "fonts" | "text", "size" | "sizes" | "scale" | "scaling" | "zoom"] => Some("large_text"),
         _ => None,
     }
 }
@@ -1500,6 +1510,28 @@ mod tests {
         for nothing in ["dark", "390", "all", "everything", "text", ""] {
             assert_eq!(screen_check(nothing), None, "{nothing} confirms none of the four");
         }
+    }
+
+    #[test]
+    fn screen_checks_take_the_common_names_for_each_of_the_four() {
+        let said = [
+            ("i18n", "languages"), ("L10n", "languages"), ("translations", "languages"), ("Translation", "languages"), ("localization", "languages"),
+            ("mobile", "widths"), ("Responsive", "widths"), ("desktop", "widths"), ("mobile and desktop", "widths"), ("viewport", "widths"),
+            ("dark_mode", "light_dark"), ("Light-Mode", "light_dark"), ("theme", "light_dark"), ("themes", "light_dark"), ("light/dark theme", "light_dark"),
+            ("a11y", "large_text"), ("Accessibility", "large_text"), ("font_size", "large_text"), ("text size", "large_text"), ("zoom", "large_text"), ("scale", "large_text"), ("text scaling", "large_text"),
+        ];
+        for (said, means) in said {
+            assert_eq!(screen_check(said), Some(means), "{said}");
+        }
+        // Still nothing for words that name none of the four, alone or beside one.
+        for nothing in ["mode", "size", "font", "colors", "contrast", "tablet", "rtl", "seo", "performance", "i18n and dark", "mobile dark", "theme toggle", "zoom out button", "translate"] {
+            assert_eq!(screen_check(nothing), None, "{nothing} confirms none of the four");
+        }
+        // All four are still needed: the synonyms map onto them, they add none.
+        let all: std::collections::BTreeSet<_> = ["i18n", "responsive", "dark_mode", "a11y"].iter().filter_map(|l| screen_check(l)).collect();
+        assert_eq!(all.len(), 4);
+        let three: std::collections::BTreeSet<_> = ["i18n", "mobile", "desktop", "dark_mode"].iter().filter_map(|l| screen_check(l)).collect();
+        assert_eq!(three.len(), 3, "two width words are one check");
     }
 
     #[test]

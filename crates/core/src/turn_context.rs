@@ -254,6 +254,71 @@ pub fn for_its_chat(text: String, projects: usize, ticket_project: impl Fn(equip
     format!("{TEAM_CHAT_NOTE}\n\n{text}")
 }
 
+/// What a member said it expects (`e`), as its part of a project's line in
+/// the PM's overview says it at `now`: `, done in ~12m by its word, the site
+/// live in ~30m`.
+/// The time left is said by [`steady_left`]'s steps, so the line reads the
+/// same turn after turn until the estimate moves a step.
+pub fn expects(e: &equipe_protocol::Estimate, now: u64) -> String {
+    let left = |at: u64| steady_left(at.saturating_sub(now));
+    let mut out = String::new();
+    if let Some(at) = e.done_at {
+        let whose = if e.guessed { "as such work usually takes" } else { "by its word" };
+        out.push_str(&format!(", done in {} {whose}", left(at)));
+    }
+    if let Some(at) = e.live_at {
+        out.push_str(&format!(", {} live in {}", e.live_what.as_deref().unwrap_or("what it ships"), left(at)));
+    }
+    out
+}
+
+// A block said again each turn is compared line by line with what was told
+// ([`compose`]): a clock or an amount in it that moves by the minute or the
+// cent sends it as changed every turn over a board where nothing happened.
+// Said by the steps below, a line changes only when what it says moves a step.
+
+/// Time left (`secs`), as a block said each turn says it: `~5m`, `~10m`,
+/// `~15m`, then by quarter hours to `~45m`, `~1h`, then to the nearest hour.
+/// Rounded up below the hour, so nothing reads as nearer than it is; `~0m`
+/// once it is due.
+pub fn steady_left(secs: u64) -> String {
+    match secs.div_ceil(60) {
+        0 => "~0m".to_owned(),
+        m @ 1..=15 => format!("~{}m", m.div_ceil(5) * 5),
+        m @ 16..=45 => format!("~{}m", m.div_ceil(15) * 15),
+        46..=90 => "~1h".to_owned(),
+        m => format!("~{}h", (m + 30) / 60),
+    }
+}
+
+/// How long something has gone on (`secs`), as a block said each turn says
+/// it: `under 15m`, then by quarter hours (`15m`, `30m`, `45m`), whole hours
+/// (`2h`) and whole days (`3d`) — each the step it has reached.
+pub fn steady_age(secs: u64) -> String {
+    match secs {
+        s if s >= 86_400 => format!("{}d", s / 86_400),
+        s if s >= 3_600 => format!("{}h", s / 3_600),
+        s if s >= 15 * 60 => format!("{}m", s / (15 * 60) * 15),
+        _ => "under 15m".to_owned(),
+    }
+}
+
+/// An amount still growing (`usd`), as a block said each turn says it: the
+/// step of $1, $2, $5, $10, $20, $50, … it has passed (`over $2`), or
+/// `under $1`.
+pub fn steady_usd(usd: f64) -> String {
+    if usd < 1.0 {
+        return "under $1".to_owned();
+    }
+    let decade = 10_f64.powi(usd.log10().floor() as i32);
+    let step = match usd / decade {
+        k if k >= 5.0 => 5.0,
+        k if k >= 2.0 => 2.0,
+        _ => 1.0,
+    } * decade;
+    format!("over ${step:.0}")
+}
+
 /// The most tickets of a kind a project's line in the PM's overview names.
 pub const OVERVIEW_NAMED: usize = 5;
 /// The longest a ticket's title is quoted there.
@@ -472,6 +537,104 @@ mod tests {
         assert!(sent(&again) <= UNCHANGED_TURN_MOST, "a turn where nothing changed carries {} chars: {again:?}", sent(&again));
         assert!(sent(&changed) <= CHANGED_TURN_MOST, "a turn where one thing changed carries {} chars: {changed:?}", sent(&changed));
         assert!(whole > 4 * sent(&first), "{whole}");
+    }
+
+    /// A PM woken every few minutes over a board where nothing happened. Its
+    /// overview counted a member's estimate down by the minute, its list of
+    /// what waits on the person counted each wait up by the minute, and the
+    /// cost of a request under way moved by the cent: every turn sent each of
+    /// those blocks as changed, and the conversation grew toward its refresh
+    /// with nothing new in it.
+    #[test]
+    fn an_unchanged_board_tells_the_pm_nothing_new_as_the_minutes_and_cents_tick() {
+        // Local noon, so the turns below share a day wherever the test runs: a request's clock says its day only past midnight.
+        let start = {
+            let base = 1_000_000;
+            let tm = equipe_providers::platform::local_time(base).unwrap();
+            base - u64::from(tm.hour * 3600 + tm.minute * 60 + tm.second) + 12 * 3600
+        };
+        let ticket = |id: u32, title: &str, status: &str| -> Ticket {
+            serde_json::from_value(serde_json::json!({ "id": id, "title": title, "body": "", "status": status, "depends_on": [], "created_by": "pm" })).unwrap()
+        };
+        let tickets = vec![ticket(3, "Checkout keeps the cart", "in_progress"), ticket(7, "Sign in to the store console", "waiting")];
+        let mut waiting_list = crate::importance::waiting_list(&tickets, &[], true);
+        waiting_list[0].since = Some(start - 17 * 60);
+        let estimate = equipe_protocol::Estimate { done_at: Some(start + 40 * 60), live_at: Some(start + 3 * 3600), live_what: Some("the site".into()), ..Default::default() };
+        // An active sprint, its review 40 minutes off.
+        let sprint = crate::sprint::Store {
+            sprints: vec![equipe_protocol::sprint::Sprint {
+                id: 3,
+                goal: "More sign-ups".into(),
+                done_when: "Short form live".into(),
+                phase: equipe_protocol::sprint::Phase::Active,
+                proposed_at: start - 86_400,
+                started_at: Some(start - 86_400),
+                ends_at: Some(start + 40 * 60),
+                closed_at: None,
+                items: vec![],
+                tickets: vec![3, 7],
+                experiments: vec![],
+                budget_tokens: 12_000_000,
+                spent_tokens: 4_000_000,
+                set: 0,
+                retro: None,
+                facts: None,
+            }],
+            ..Default::default()
+        };
+        let per_dollar = 1_000_000.0 / crate::scope_gate::usd(1_000_000);
+        let parts = |now: u64, usd: f64| -> Vec<Part> {
+            let here: Vec<&Ticket> = tickets.iter().collect();
+            let overview = format!("Where each project stands now:\n- site: frontend on T-3 (Checkout keeps the cart), at work{}{}", expects(&estimate, now), project_tickets(&here));
+            let tokens = |usd: f64| (usd * per_dollar) as u64;
+            // R-2 was closed by hand while its T-3 works on: its cost still grows by the cent.
+            let settled = crate::requests::cost_settled(true, [Some(TicketStatus::InProgress)]);
+            let costs = format!("{}; {}", crate::requests::cost_line(1, "Checkout", tokens(usd), false), crate::requests::cost_line(2, "Cart", tokens(usd / 2.0), settled));
+            let asked = crate::requests::clock(start - 3600, now);
+            let requests = format!("[equipe: what the person asked for in this conversation:\n- R-1 “Checkout” (T-3) · asked {asked}: T-3 in progress]\n[equipe: what the team's work on each request has cost: {costs}]");
+            vec![
+                Part::every_time("scope", WHOLE_SQUAD_FRAMING.into()),
+                Part::told("overview", Some(overview)).still("Where each project stands: as told earlier in this conversation, unchanged."),
+                Part::told("requests", Some(inner(&requests))),
+                Part::told("waiting", crate::importance::pm_note(&waiting_list, crate::importance::PM_SHOWN, now)).still("1 thing waits on the person — as listed earlier"),
+                Part::told("sprint", crate::sprint::context(&sprint, 0, now)),
+            ]
+        };
+        let mut told = Told::default();
+        told.begin(None, true);
+        let (first, _) = compose(&mut told, &parts(start, 2.10), "wake");
+        assert!(first.contains("done in ~") && first.contains("the site live in ~") && first.contains("waiting ") && first.contains("so far") && first.contains("S-3 (review in ~45m)"), "{first}");
+        told.begin(Some("sess"), false);
+        let unchanged = format!(
+            "{WHOLE_SQUAD_FRAMING}\n\n[equipe: Where each project stands: as told earlier in this conversation, unchanged.]\n\n[equipe: 1 thing waits on the person — as listed earlier]\n\nwake"
+        );
+        for (minutes, usd) in [(1, 2.15), (2, 2.31), (4, 2.48), (6, 2.70), (9, 2.95)] {
+            let (said, measures) = compose(&mut told, &parts(start + minutes * 60, usd), "wake");
+            assert_eq!(said, unchanged, "{minutes}m on, ${usd} spent: nothing on the board changed, nothing is said as changed");
+            assert_eq!(measures.iter().find(|m| m.key == "requests").map(|m| m.sent), Some(0));
+            assert_eq!(measures.iter().find(|m| m.key == "sprint").map(|m| m.sent), Some(0), "{minutes}m on: the sprint's countdown moved no step");
+        }
+        // A wait gone on a step longer, an estimate a step nearer: news, said again.
+        let (said, _) = compose(&mut told, &parts(start + 13 * 60, 2.95), "wake");
+        assert!(said.contains("waiting 30m") && said.contains("done in ~30m") && said.contains("S-3 (review in ~30m)"), "{said}");
+        assert!(!said.contains("so far"), "the cost moved by cents only: {said}");
+    }
+
+    #[test]
+    fn times_and_amounts_told_each_turn_read_plainly_by_steps() {
+        let left: Vec<String> = [0, 1, 4 * 60, 5 * 60 + 1, 15 * 60, 16 * 60, 40 * 60, 45 * 60, 46 * 60, 90 * 60, 91 * 60, 5 * 3600].map(steady_left).to_vec();
+        assert_eq!(left, ["~0m", "~5m", "~5m", "~10m", "~15m", "~30m", "~45m", "~45m", "~1h", "~1h", "~2h", "~5h"]);
+        let age: Vec<String> = [0, 14 * 60 + 59, 15 * 60, 44 * 60, 59 * 60, 3600, 3 * 3600 + 59 * 60, 3 * 86_400].map(steady_age).to_vec();
+        assert_eq!(age, ["under 15m", "under 15m", "15m", "30m", "45m", "1h", "3h", "3d"]);
+        let usd: Vec<String> = [0.0, 0.99, 1.0, 1.99, 2.0, 4.99, 5.0, 9.99, 10.0, 12.0, 49.0, 50.0, 100.0, 250.0].map(steady_usd).to_vec();
+        assert_eq!(usd, ["under $1", "under $1", "over $1", "over $1", "over $2", "over $2", "over $5", "over $5", "over $10", "over $10", "over $20", "over $50", "over $100", "over $200"]);
+        // Once a request is closed and its work is over its cost no longer moves: said as it was.
+        let closed = crate::requests::cost_line(4, "Shop", 1_000_000, true);
+        assert!(closed.starts_with("R-4 “Shop”: about $") && !closed.contains("so far"), "{closed}");
+        use crate::requests::cost_settled;
+        assert!(cost_settled(true, [Some(TicketStatus::Done), Some(TicketStatus::Cancelled), None]));
+        assert!(!cost_settled(true, [Some(TicketStatus::Done), Some(TicketStatus::InProgress)]), "closed by hand, its work goes on");
+        assert!(!cost_settled(true, [Some(TicketStatus::Waiting)]) && !cost_settled(false, [Some(TicketStatus::Done)]));
     }
 
     /// The most characters a typical squad's first PM turn carries in front of the message.
