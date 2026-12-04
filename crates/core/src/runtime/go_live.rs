@@ -74,6 +74,7 @@ impl Runtime {
         let key = key_of(&project);
         let name = board::project_name(&project);
         let ask = self.autonomy_store(squad).policy.level(Kind::Deploy) == Level::Ask;
+        let quick_now = self.quick.now.remove(&(squad.to_owned(), key.clone()));
         let lane = self.lanes(squad).entry(key).or_default();
         match found {
             Found::Command(go) if ask => {
@@ -93,7 +94,8 @@ deploy. Ask them whether to deploy now (`{}`); on their yes, call `set_deploy` w
                 self.brief_pm(squad, line, Some(shown));
             }
             Found::Command(go) => {
-                lane.quiet = go.quiet;
+                // A quick edit goes live at once, not after the quiet time landings wait for.
+                lane.quiet = if quick_now { 0 } else { go.quiet };
                 lane.declared = true;
                 self.keep_lanes(squad);
                 self.go_live_schedule(squad, &project);

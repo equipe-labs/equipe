@@ -150,6 +150,7 @@ mod turn_budget;
 mod reply_guard;
 mod review_gate;
 mod self_check;
+mod quick_edit;
 pub use turn_end::turn_ending;
 use turn_end::{RunEnd, TurnEnds, TurnWatch};
 
@@ -1003,6 +1004,7 @@ pub fn start_with(config: Config, seams: Seams) -> (Handle, UnboundedReceiver<Ev
         sprint_counted: HashMap::new(),
         deploys_looking: HashSet::new(),
         go_live: HashMap::new(),
+        quick: quick_edit::Lanes::default(),
         accepts: HashMap::new(),
         accepts_declined: HashMap::new(),
         withdraw_reminded: HashMap::new(),
@@ -1576,6 +1578,8 @@ enum Internal {
     /// What a project goes live with, read off the loop after a landing
     /// pushed main (`go_live`); whether GitHub confirmed a deploy channel.
     GoLiveRead { squad: String, project: PathBuf, found: crate::go_live::Found, channel_known: bool },
+    /// A quick-edit request's step, or its end (`quick_edit`).
+    QuickEdit(quick_edit::Note),
     /// A project's landings may be due to go live now (`go_live`).
     GoLiveDue { squad: String, project: PathBuf },
     /// One go at deploying a project ended, off the loop (`go_live`).
@@ -1923,6 +1927,8 @@ struct Runtime {
     /// How each squad's projects go live after their landings, by project
     /// path (`go_live`): read from the journal when first needed.
     go_live: HashMap<String, std::collections::BTreeMap<String, crate::go_live::Lane>>,
+    /// The quick-edit lane's requests and what waits on them (`quick_edit`).
+    quick: quick_edit::Lanes,
     /// Decisions in the person's words waiting on them (`words`).
     words: words::Words,
     /// Handed-in work put to the person to confirm, by squad (`accept`).
@@ -2253,6 +2259,7 @@ impl Wake {
             Wake::Internal(Internal::SprintChecked { .. }) => Borrowed("a hypothesis' events looked for"),
             Wake::Internal(Internal::DeploysLooked { .. }) => Borrowed("a look at what went live"),
             Wake::Internal(Internal::GoLiveRead { .. }) => Borrowed("how a project goes live"),
+            Wake::Internal(Internal::QuickEdit(_)) => Borrowed("a quick edit's news"),
             Wake::Internal(Internal::GoLiveDue { .. }) => Borrowed("a project's deploy coming due"),
             Wake::Internal(Internal::GoLiveRan { .. }) => Borrowed("a project's deploy's end"),
             Wake::Request(Some(Request::Disk(_))) => Borrowed("a look at the disk"),
@@ -2580,6 +2587,7 @@ impl Runtime {
                 Internal::SprintChecked { squad, experiment, arriving } => self.sprint_checked(&squad, experiment, arriving),
                 Internal::DeploysLooked { squad, looks, declared } => self.deploys_looked(&squad, looks, declared),
                 Internal::GoLiveRead { squad, project, found, channel_known } => self.go_live_read(&squad, project, found, channel_known),
+                Internal::QuickEdit(note) => Box::pin(self.quick_edit_note(note)).await,
                 Internal::GoLiveDue { squad, project } => self.go_live_due(&squad, project),
                 Internal::GoLiveRan { squad, project, tickets, outcome } => self.go_live_ran(&squad, project, tickets, outcome),
                 Internal::DiskTrimmed(freed, lines) => self.on_disk_trimmed(freed, lines),
@@ -3359,20 +3367,25 @@ impl Runtime {
             Command::CallEnd { squad, call } => self.call_end(squad, call).await,
             Command::Submit { session, text, about } => {
                 // A conversation the person opened is about its own project, whatever the screen shows.
-                self.said_about = self.conversation_about(session).or(about);
+                self.said_about = self.conversation_about(session).or(about.clone());
                 let session = self.route(session);
                 self.note_person_active(session);
                 self.note_screen(session);
                 // What they asked for here: a ticket made in answer serves it.
                 self.person_said(session, &text);
-                let busy = self.sessions.get(&session).is_some_and(Session::is_working);
-                self.submit(session, text.clone()).await;
-                self.person_first(session, &text).await;
-                // Asking after a request while its member is busy: answered from the board now.
-                if busy {
-                    self.answer_from_board(session, &text);
+                // A small visible edit, on a team whose quick-edit lane is on: the lane's, not the PM's.
+                if self.quick_edit_takes(session, &text, about) {
+                    self.said_about = None;
+                } else {
+                    let busy = self.sessions.get(&session).is_some_and(Session::is_working);
+                    self.submit(session, text.clone()).await;
+                    self.person_first(session, &text).await;
+                    // Asking after a request while its member is busy: answered from the board now.
+                    if busy {
+                        self.answer_from_board(session, &text);
+                    }
+                    self.said_about = None;
                 }
-                self.said_about = None;
             }
             Command::SubmitLater { session, text, about } => {
                 self.said_about = self.conversation_about(session).or(about);
@@ -5580,6 +5593,8 @@ runbooks and reports live there, and work across the projects or on running them
     /// ([`Command::Say`]'s `system`) as [`Event::SystemMessage`], each in its
     /// order. A text the platform said is taken off the list once it is in.
     fn publish_said(&mut self, id: SessionId, text: &str, steered: bool) {
+        // Shown already when the quick-edit lane took it, before handing it over: not again.
+        let shown = self.quick.shown.remove(&(id, text.to_owned()));
         let mut parts = split_said(text, &self.system_said);
         if parts.is_empty() {
             parts.push((false, text.to_owned()));
@@ -5599,6 +5614,8 @@ runbooks and reports live there, and work across the projects or on running them
                     }
                 }
                 self.publish(Event::SystemMessage { session: id, text: part });
+            } else if shown {
+                continue;
             } else if steered {
                 self.publish(Event::Steered { session: id, text: part, kept: Vec::new() });
             } else {

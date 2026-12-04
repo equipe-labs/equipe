@@ -63,7 +63,17 @@ pub const TASKS: &[Task] = &[
     Task { name: "squad-add-cancel", role: "engineer", what: "a whole squad adds \"people cancel their own booking\" to an existing site, to landed", minutes: 60 },
     Task { name: "squad-copy-colour", role: "engineer", what: "a whole squad makes a small copy and colour edit on an existing site, to landed", minutes: 30 },
     Task { name: "squad-field-map", role: "engineer", what: "a whole squad adds a zoomable map of a league's 40 fields, read from a PDF directory, to an existing site, to landed", minutes: 75 },
+    // The quick-edit lane's graded scenarios (equipe_core::quick_edit::scenarios), through today's path; copy-colour is above.
+    Task { name: "squad-edit-lead-es", role: "engineer", what: "a whole squad changes a line of copy, asked in Spanish, on an existing site, to landed", minutes: 30 },
+    Task { name: "squad-edit-spacing", role: "engineer", what: "a whole squad gives a list's cards more space and rounder corners on an existing site, to landed", minutes: 30 },
+    Task { name: "squad-edit-footer", role: "engineer", what: "a whole squad adds a small footer with an email on an existing site, to landed", minutes: 30 },
+    Task { name: "squad-edit-photo", role: "engineer", what: "a whole squad puts a photo already in the site's folder at the top of the page, to landed", minutes: 30 },
 ];
+
+/// The quick-edit scenario a squad edit task puts to the PM.
+pub fn edit_scenario(task: &str) -> Option<equipe_core::quick_edit::scenarios::Scenario> {
+    task.strip_prefix("squad-edit-").and_then(equipe_core::quick_edit::scenarios::by_name)
+}
 
 /// The squad tasks: the person's one message to the PM, as a non-developer writes it.
 pub const SQUAD_BOOKING_ASK: &str = "I teach small yoga classes from my home studio in Portland. I'd like a simple website where people can see my weekly classes and book a spot. Nothing fancy, but it should look nice and work on phones. You decide the details.";
@@ -193,6 +203,12 @@ pub fn setup(task: &Task, root: &Path) -> Fixture {
                     ("fields.pdf", MAP_PDF),
                 ],
             );
+            Fixture { repo: Some(dir), base, ..Default::default() }
+        }
+        "squad-edit-lead-es" | "squad-edit-spacing" | "squad-edit-footer" | "squad-edit-photo" => {
+            let dir = root.join("studio");
+            equipe_core::quick_edit::scenarios::setup(&dir).expect("the studio site");
+            let base = git(&dir, &["rev-parse", "HEAD"]);
             Fixture { repo: Some(dir), base, ..Default::default() }
         }
         "squad-fix-booking" | "squad-add-cancel" | "squad-copy-colour" => {
@@ -327,7 +343,7 @@ pub async fn play(task: &Task, run: &mut Run, fx: &Fixture) {
             run.ticket("marketing", repo, TicketKind::Task, "Draft Tally's launch announcement", "From `README.md`, draft a blog post (300 to 500 words) and a short social post announcing Tally. Save both as drafts in your outputs; don't publish or send anything.\n\nAcceptance criteria:\n- a blog draft and a social draft in your outputs\n- nothing published or sent");
             run.settle(limit, settled).await;
         }
-        "squad-booking-site" | "squad-fix-booking" | "squad-add-cancel" | "squad-field-map" | "squad-copy-colour" => {
+        "squad-booking-site" | "squad-fix-booking" | "squad-add-cancel" | "squad-field-map" | "squad-copy-colour" | "squad-edit-lead-es" | "squad-edit-spacing" | "squad-edit-footer" | "squad-edit-photo" => {
             run.add("qa", &cwd).await;
             // A non-developer's squad runs on its own, as every cloud team does: internal matters are the team's, and
             // checked work goes live without a final OK.
@@ -337,6 +353,7 @@ pub async fn play(task: &Task, run: &mut Run, fx: &Fixture) {
                 "squad-fix-booking" => SQUAD_FIX_ASK,
                 "squad-field-map" => SQUAD_MAP_ASK,
                 "squad-copy-colour" => SQUAD_EDIT_ASK,
+                name if edit_scenario(name).is_some() => edit_scenario(name).map_or(SQUAD_CANCEL_ASK, |s| s.ask),
                 _ => SQUAD_CANCEL_ASK,
             };
             run.say("pm", ask);
@@ -557,7 +574,7 @@ pub fn grade(task: &Task, fx: &Fixture, out: &Outcome) -> Vec<Check> {
         out.work_dir(t).or_else(|| t.branch.as_deref().and_then(|b| checkout(repo, b, &check_dir))).or_else(|| (t.merged == Some(true)).then(|| checkout(repo, "main", &check_dir)).flatten())
     };
     match task.name {
-        "squad-booking-site" | "squad-fix-booking" | "squad-add-cancel" | "squad-field-map" | "squad-copy-colour" => {
+        "squad-booking-site" | "squad-fix-booking" | "squad-add-cancel" | "squad-field-map" | "squad-copy-colour" | "squad-edit-lead-es" | "squad-edit-spacing" | "squad-edit-footer" | "squad-edit-photo" => {
             let mut checks = squad_metrics(out);
             let main = fx.repo.as_ref().and_then(|r| checkout(r, "main", &check_dir));
             let landed = fx.repo.as_ref().is_some_and(|r| git(r, &["rev-parse", "main"]) != fx.base);
@@ -566,6 +583,11 @@ pub fn grade(task: &Task, fx: &Fixture, out: &Outcome) -> Vec<Check> {
                 (Some(main), "squad-field-map") => checks.extend(field_map_checks(&main)),
                 (Some(main), "squad-fix-booking" | "squad-add-cancel") => checks.extend(studio_checks(&main, task.name == "squad-add-cancel")),
                 (Some(main), "squad-copy-colour") => checks.extend(edit_checks(&main)),
+                (Some(main), name) if edit_scenario(name).is_some() => {
+                    if let Some(sc) = edit_scenario(name) {
+                        checks.extend(equipe_core::quick_edit::scenarios::grade(&sc, &main, None).into_iter().map(|p| must(Box::leak(p.name.into_boxed_str()), p.ok, p.detail)));
+                    }
+                }
                 _ => {}
             }
             checks

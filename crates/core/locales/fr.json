@@ -1081,5 +1081,8 @@
   "role_name.pm": "PM",
   "news.set_aside": "equipe a mis T-{id} en pause : les crédits de l'équipe sont épuisés · {title}. Ça reprend à votre retour.",
   "news.set_aside_stop": "« {words} » en pause : les crédits de l'équipe sont épuisés. Ça reprend à votre retour.",
-  "news.set_aside_back": "Reprise maintenant que vous êtes là : « {words} »."
+  "news.set_aside_back": "Reprise maintenant que vous êtes là : « {words} ».",
+  "quick_edit.visible_words": "titre|sous-titre|texte|phrase|mot|mots|slogan|libellé|bouton|couleur|fond|arrière-plan|police|gras|taille|plus grand|plus petit|espace|espacement|marge|aligner|centrer|image|photo|logo|icône|bannière|pied de page|en-tête|section|paragraphe|faute de frappe|bordure|arrondi|coins|ombre|plus foncé|plus clair",
+  "quick_edit.risky_words": "connexion|se connecter|inscription|mot de passe|compte|paiement|abonnement|base de données|données|serveur|backend|permission|administrateur|envoyer un e-mail|notification|intégration|réservations|panier|commande|commandes|stock|utilisateurs|sécurité|supprimer|recherche|calendrier|carte",
+  "quick_edit.broad_words": "nouvelle page|autre page|ajouter une page|tout le site|toutes les pages|refonte|fonctionnalité|tableau de bord|à partir de zéro|ne marche pas|ne fonctionne pas|cassé|bug|erreur|plantage|lent|animation|traduire|pourquoi|comment ça marche|qu'est-ce que"
 }

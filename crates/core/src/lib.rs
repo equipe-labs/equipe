@@ -98,6 +98,7 @@ pub mod plan_use;
 pub mod playground;
 pub mod prototype;
 pub mod quality;
+pub mod quick_edit;
 pub mod references;
 pub mod requests;
 pub mod review_gate;
