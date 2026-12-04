@@ -96,20 +96,38 @@ fn is_credits(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim().eq_ignore_ascii_case(CREDITS))
 }
 
-/// The environment variable that turns on direct building on a hosted team
-/// (`EQUIPE_DIRECT=1`, written by the team machine's setup; off by default, one
-/// switch per team): lanes on the standard tier unless the work is risky or
+/// The environment variable that turns direct building off on a hosted team
+/// (`EQUIPE_DIRECT=0`, written by the team machine's `start-daemon.sh` from the
+/// team's own switch): lanes on the standard tier unless the work is risky or
 /// broad (`tiers::direct`), the PM's own turns on the standard model, and no
-/// PM turn for a machine that only woke up.
+/// PM turn for a machine that only woke up. On a hosted team it is on unless
+/// said off: a daemon an engine update restarted before the machine's new
+/// `start-daemon.sh` arrived (2026-12-04) builds directly too.
 pub const DIRECT_ENV: &str = "EQUIPE_DIRECT";
 
 /// Whether this daemon runs a hosted team that builds directly ([`DIRECT_ENV`]).
 pub fn direct() -> bool {
-    credits_profile() && is_on(std::env::var(DIRECT_ENV).ok().as_deref())
+    credits_profile() && direct_said(std::env::var(DIRECT_ENV).ok().as_deref())
 }
 
-fn is_on(value: Option<&str>) -> bool {
-    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+/// Direct building, as [`DIRECT_ENV`] says it on a hosted team: on unless said off.
+fn direct_said(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+/// What a builder's lane leaves out of Claude Code's prompt on a hosted squad that builds directly: the project's
+/// CLAUDE.md files loaded up front (the lane reads the part it needs, as its charter says), Claude Code's bundled
+/// skills and built-in planning agents, its git instructions and its own auto-memory. The hosted engineers' first
+/// call carried 62k tokens on average (3 days to 2026-12-04); a direct lane aims at about a third of that.
+pub fn direct_lane_env() -> [(String, String); 5] {
+    [
+        "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
+        "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS",
+        "CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS",
+        "CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS",
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    ]
+    .map(|k| (k.to_owned(), "1".to_owned()))
 }
 
 /// The PM's model on a hosted team that builds directly: the standard one, for
@@ -450,7 +468,8 @@ mod tests {
 
     #[test]
     fn direct_building_is_a_switch_on_a_hosted_team_and_wakes_say_why() {
-        assert!(is_on(Some("1")) && is_on(Some(" on ")) && !is_on(Some("0")) && !is_on(None));
+        assert!(direct_said(Some("1")) && direct_said(None) && direct_said(Some("")), "on unless said off");
+        assert!(!direct_said(Some("0")) && !direct_said(Some(" off ")));
         assert_eq!(direct_pm_model(true, true, false), Some("sonnet"));
         assert_eq!(direct_pm_model(true, true, true), None, "the person's choice stands");
         assert_eq!(direct_pm_model(false, true, false), None);

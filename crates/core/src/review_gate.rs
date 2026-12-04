@@ -217,6 +217,13 @@ pub fn qa_reason(title: &str, body: &str, changed: &[String], flows: Option<&Flo
     }
 }
 
+/// Whether a change's ticket says it is risky enough for QA's own run when the squad builds directly: any risk tag
+/// but shipping it ([`crate::tiers::risk_tags`]: sign-in and access rules, payments, data changes, security,
+/// concurrency).
+pub fn risky_for_qa(title: &str, body: &str) -> bool {
+    crate::tiers::risk_tags(&format!("{title}\n{body}")).iter().any(|t| *t != crate::protocol::tiers::RiskTag::Release)
+}
+
 /// What QA's run saw of the platform's `qa_check`: the last call's word.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QaSeen {
@@ -563,6 +570,14 @@ pub fn sent_back_note(reviewer: Reviewer, by: &str, findings: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn building_directly_qa_runs_only_for_risky_changes() {
+        assert!(!risky_for_qa("Heading says Find your class, orange Book button", "Change the heading and the button colour, then deploy."));
+        assert!(risky_for_qa("Bookings never show in the owner's list", "People book but the booking never shows up in my list of bookings."));
+        assert!(risky_for_qa("Take payments with Stripe", ""));
+        assert!(!risky_for_qa("Add a FAQ section", "Deploy it live when done."), "a release alone isn't a risk for QA");
+    }
     use super::*;
 
     /// The five real defects AI QA found in the week of 2026-11-26 – 12-02, as

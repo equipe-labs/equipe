@@ -6447,6 +6447,8 @@ runbooks and reports live there, and work across the projects or on running them
         let helped = board_tools && subagents.is_none() && self.helpers_offered(session);
         let mut skill_plugin: Option<(PathBuf, Vec<skills::Skill>)> = None;
         watchdog::mark("turn start: charter and skills");
+        // A builder's lane on a hosted squad that builds directly (`cost_levers::direct`): a short, stable prompt.
+        let direct_builder_lane = direct_builder_lane(session);
         let charter = session.member.as_ref().map(|m| {
             // A light design QA session: a short charter of its own, no skills.
             if lite {
@@ -6490,12 +6492,14 @@ runbooks and reports live there, and work across the projects or on running them
                     skills::materialise(&self.config.home, &self.config.client_version, role.id, &offered, hooks.as_deref())
                 })
                 .and_then(|written| written.map_err(|err| crate::daemon_log!("{}'s skills weren't written: {err}", m.name)).ok());
+            // A builder's lane on a squad that builds directly: its short charter, with the skills it reads when needed.
+            let direct_lane = direct_builder_lane;
             let Some(dir) = written else {
-                return roles::charter(role, &m.name, &ctx);
+                return if direct_lane { roles::direct_builder(&m.name, &ctx) } else { roles::charter(role, &m.name, &ctx) };
             };
             let at = dir.to_string_lossy().into_owned();
             let delivery = if session.engine == Engine::Claude { skills::Delivery::Plugin(&at) } else { skills::Delivery::Files(&at) };
-            let charter = roles::charter(role, &m.name, &roles::Context { skills: delivery, ..ctx });
+            let charter = if direct_lane { roles::direct_builder(&m.name, &ctx) } else { roles::charter(role, &m.name, &roles::Context { skills: delivery, ..ctx }) };
             skill_plugin = Some((dir, offered));
             charter
         });
@@ -6867,6 +6871,9 @@ runbooks and reports live there, and work across the projects or on running them
                         env.push(("ANTHROPIC_CUSTOM_HEADERS".to_owned(), cost_levers::merged(existing.as_deref(), &added)));
                     }
                     env.extend(cost_levers::output_caps());
+                    if direct_builder_lane {
+                        env.extend(cost_levers::direct_lane_env());
+                    }
                     // Claude Code's side calls (WebFetch's page reads above all) on its small
                     // model, not the turn's: behind the gateway it would use the turn's own.
                     if on_gateway {
@@ -12414,6 +12421,11 @@ instead. Don't apologise at length or explain this note.]",
             stops: self.stops_in_force(squad),
             decided: self.decided_for_person(squad),
             returns: self.journals.get(squad).and_then(|j| j.ticket_returns(&tickets.iter().map(|t| t.id).collect::<Vec<_>>()).ok()).unwrap_or_default(),
+            cancels: self
+                .journals
+                .get(squad)
+                .and_then(|j| j.ticket_cancels(&tickets.iter().filter(|t| t.status == TicketStatus::Cancelled).map(|t| t.id).collect::<Vec<_>>()).ok())
+                .unwrap_or_default(),
             squad: squad.to_owned(),
             projects,
             hq,
@@ -14070,6 +14082,16 @@ fn first_exchange(entries: &[Entry]) -> Option<(String, String)> {
             _ => None,
         })?;
     Some((user, reply))
+}
+
+/// Whether `session`'s turn is a builder's lane on a hosted squad that builds directly: an engineer's code ticket, not
+/// a design QA or review, run on Claude Code. Such a lane gets a short charter ([`roles::direct_builder`]) and Claude
+/// Code's own extras left out ([`cost_levers::direct_lane_env`]), so its prompt stays small and the same call to call.
+fn direct_builder_lane(session: &Session) -> bool {
+    cost_levers::direct()
+        && session.engine == Engine::Claude
+        && session.member.as_ref().is_some_and(|m| roles::builds(&m.role) && m.role != "designer")
+        && session.work.as_ref().is_some_and(|w| w.kind == TicketKind::Code && !w.lite)
 }
 
 fn suggestion_context(member: &str, entries: &[Entry]) -> Option<String> {

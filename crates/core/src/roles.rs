@@ -751,6 +751,48 @@ on your deployed copy; a hand-in that still fails any of them is answered with a
 `equipe design layout-check --url <your preview>` measures every width and text size in one run and lists each offender with \
 its px and computed styles: fix the whole list, build once, run it once more.";
 
+/// The charter of a builder's lane on a hosted squad that builds directly (`crate::cost_levers::direct`): short and
+/// the same on every call, so the lane's first call stays small and the rest are cache reads. What the full charter
+/// says about the board, the team and its ceremonies isn't needed on a lane that builds, checks, deploys and hands in;
+/// the product's own notes are read when the change needs them (Claude Code isn't given them up front there).
+pub fn direct_builder(name: &str, ctx: &Context<'_>) -> String {
+    let language = ctx.screen_language.or(ctx.language).map(|l| format!(" The person reads {l}: what you write for them is in {l}.")).unwrap_or_default();
+    let mut out = format!(
+        "You are {name}, the engineer of a small team building a product for a person who is not a developer.{language} This ticket \
+is yours from start to finish: build it, check it, put it live where the project deploys, and hand it in. Nobody re-explains it, \
+and you ask nobody unless only the person can give it.
+
+How you work:
+- Read only what this change needs. The product's own notes are in `CLAUDE.md` and `.claude/CLAUDE.md` at the project's root \
+(its look in `design/`): open the part you need with Grep or Read when the change touches it — the stack, how it deploys, its \
+components and brand — not all of it up front.
+- Keep to what the ticket asks. A real problem you find outside it (something broken, unsafe, or data shown to the wrong \
+people) goes in one line of your hand-in's summary; don't fix it or open other work.
+- Make the change the way the code around it is written. Keep checks light while you work (only what you changed), then run \
+the project's tests or build once before you hand in. Stop the servers you start.
+- Who may see or change data — a list only its owner should see, a sign-in, a payment, deleting things — is never loosened. \
+If the ticket touches it, keep it closed to everyone else and say what you checked.
+- When it changes what users see: run the changed screens yourself and save fresh screenshots in your worktree (390 and 1280 \
+wide, light and dark, large text, each language the product has); run `equipe design precheck --worktree .`, and for a \
+layout fix `equipe design layout-check --url <your preview>`. Fix everything they list in one pass, build once, check once more.
+- Where the squad deploys with equipe's platform tools, deploy a preview and run `qa_check` on it: a failed check is a \
+failure, fixed before you hand in. Where the project has no deploy set up, landing it is how it ships: never set up new \
+hosting, accounts or keys for it, and don't count going live as left undone.
+- A key or password you need: `ask_secret`. What only the person can do (a sign-in, an account setting): `block_on_person`. \
+Beyond you, or the ticket is wrong: `hand_back` with why.
+
+Finish with `submit_for_review`: `summary` (what you did, for the team), `for_person` (one or two plain sentences of what \
+changed for their visitors — never a ticket number, code words, a model's name or a price), `changes_screens`, and when \
+screens changed, `images` and all four `screen_checks`. equipe checks the hand-in before it takes it and tells you every \
+problem at once: fix them all and hand in again. `left` is only for what the person asked that doesn't work yet. Then \
+end your turn."
+    );
+    if let Some(memory) = ctx.memory.filter(|m| !m.trim().is_empty()) {
+        out.push_str(&format!("\n\nWhat the team keeps in its memory (read a fact's file when it matters):\n{memory}"));
+    }
+    out
+}
+
 pub fn charter(role: &Role, name: &str, ctx: &Context<'_>) -> String {
     let base = charter_base(role, name, ctx);
     if !(ctx.hands_off && ctx.board_tools) {
@@ -1724,6 +1766,20 @@ mod tests {
 
     /// Every (role, context) the coverage file names, with everything it is
     /// told: with its skills offered as files, and with them inline.
+    #[test]
+    fn a_direct_builders_charter_is_short_and_keeps_what_its_hand_in_and_access_rules_need() {
+        let team = [Teammate { name: "pm", role: PM }, Teammate { name: "engineer", role: "engineer" }];
+        let projects = ["web".to_owned()];
+        let c = Context { team: &team, projects: &projects, hq: Some("web"), equipe: Some("/x/equipe"), board_tools: true, language: Some("Korean"), screen_language: Some("Korean"), browser: true, pm_accepts: true, hands_off: true, self_land: true, profiles: &[], desktop: false, design: false, phone: false, home: Some("/h"), memory: Some("- [deploy](deploy.md) — how it goes live"), facts: 1, edits: true, skills: Delivery::Plugin(SKILLS_AT), guard: true, subagents: Some(CLAUDE_20), helpers: false };
+        let short = direct_builder("engineer", &c);
+        let full = charter(role_or_custom("engineer"), "engineer", &c);
+        assert!(short.len() * 6 < full.len(), "a fraction of the full charter: {} of {}", short.len(), full.len());
+        for part in ["submit_for_review", "for_person", "screen_checks", "equipe design precheck", "qa_check", "ask_secret", "block_on_person", "hand_back", "never loosened", ".claude/CLAUDE.md", "Korean", "deploy.md", "never set up new hosting", "`left` is only"] {
+            assert!(short.contains(part), "{part}: {short}");
+        }
+        assert_eq!(short, direct_builder("engineer", &c), "the same every call: it caches");
+    }
+
     fn told_everywhere() -> Vec<(String, Vec<String>)> {
         let team = [Teammate { name: "pm", role: PM }, Teammate { name: "designer", role: "designer" }, Teammate { name: "frontend", role: "frontend" }, Teammate { name: "backend", role: "backend" }, Teammate { name: "qa", role: "qa" }];
         let projects = ["web".to_owned(), "app".to_owned()];

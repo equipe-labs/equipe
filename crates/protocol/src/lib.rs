@@ -4434,6 +4434,16 @@ pub struct TicketReturns {
     pub returns: std::collections::BTreeMap<String, u32>,
 }
 
+/// Who cancelled a ticket, as its record says: `you` (the person), `equipe`
+/// (equipe itself, its own cancel or a dropped review), `credits` (set aside
+/// when the team's credits ran out), or the member role that cancelled it
+/// (`pm`, `engineer`). For measuring avoidable cancels; no text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketCancel {
+    pub ticket: TicketId,
+    pub by: String,
+}
+
 /// Everything a squad has going, sent to a screen when it attaches.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -4464,6 +4474,10 @@ pub struct Snapshot {
     /// predates it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub returns: Vec<TicketReturns>,
+    /// Who cancelled each listed cancelled ticket ([`TicketCancel`]); left out
+    /// when none was, and from a daemon that predates it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cancels: Vec<TicketCancel>,
     /// How much members may do on their own, unless one has its own mode.
     #[serde(default)]
     pub mode: Mode,
@@ -5095,6 +5109,7 @@ mod tests {
             stops: Vec::new(),
             decided: Vec::new(),
             returns: Vec::new(),
+            cancels: Vec::new(),
             deploys: Vec::new(),
             resting: vec!["qa".into()],
             put_away: vec![PutAway { session: 51, project: Some("web".into()), title: Some("the pricing page".into()), at: 1_760_000_000, auto: false }],
