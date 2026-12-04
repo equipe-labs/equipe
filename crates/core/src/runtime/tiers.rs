@@ -10,6 +10,9 @@ use equipe_protocol::tiers::{ModelChoice, ModelTier, SendBackReason, TicketModel
 use super::*;
 use crate::tiers::{self as rules, Next};
 
+/// The ticket event a refusal by equipe's self-check leaves: counted to raise small work that keeps failing it.
+pub(super) const SELF_CHECK_EVENT: &str = "self-check";
+
 /// What a handoff note carries of each earlier hand-in and send-back.
 const HANDOFF_CLIP: usize = 600;
 
@@ -61,8 +64,15 @@ impl Runtime {
         let times = journal.send_backs(ticket, SendBackReason::Correctness).unwrap_or(0);
         let history = journal.ticket_history(ticket).unwrap_or_default();
         let repeated = repeated_failure(&history);
-        let escalations = self.find_ticket(squad, ticket).and_then(|t| t.model).map_or(0, |m| m.escalations);
-        match rules::after_send_back(why, times, repeated, escalations) {
+        let model = self.find_ticket(squad, ticket).and_then(|t| t.model);
+        let escalations = model.as_ref().map_or(0, |m| m.escalations);
+        // Work a hosted squad's rules put on a cheaper tier for being small: its first send-back for correctness raises it.
+        let lowered = model.as_ref().is_some_and(|m| rules::lowered(m, crate::cost_levers::credits_profile()));
+        let next = match rules::after_send_back(why, times, repeated, escalations) {
+            Next::Continue if lowered => Next::StepUp,
+            next => next,
+        };
+        match next {
             Next::Nothing => {}
             Next::Continue => {
                 if let Some(journal) = self.journal(squad) {
@@ -70,6 +80,7 @@ impl Runtime {
                 }
                 crate::daemon_log!("equipe: {squad}: T-{ticket} sent back ({times}): carries on in the same conversation");
             }
+            Next::StepUp if lowered && !repeated => self.escalate(squad, ticket, "sent back while on the tier kept for small work"),
             Next::StepUp => self.escalate(squad, ticket, "sent back twice for the same failure"),
             Next::PmDecides => {
                 let Some(t) = self.find_ticket(squad, ticket) else { return };
@@ -85,6 +96,20 @@ what it asks and how it is checked with its member, or ask the person what they 
                 crate::daemon_log!("equipe: {squad}: T-{ticket} sent back {times} times for correctness: the PM decides");
                 self.brief_pm(squad, line, Some(shown));
             }
+        }
+    }
+
+    /// equipe's self-check (the design precheck, before or after a hand-in)
+    /// refused `ticket`'s work: kept on its record as a "self-check" event, and
+    /// a second one on work a hosted squad's rules put on the tier kept for
+    /// small work raises its next lane ([`rules::lowered`]).
+    pub(super) fn self_check_failed(&mut self, squad: &str, ticket: TicketId) {
+        let Some(journal) = self.journal(squad) else { return };
+        let _ = journal.ticket_event(ticket, "equipe", SELF_CHECK_EVENT, "refused");
+        let fails = journal.ticket_history(ticket).unwrap_or_default().iter().filter(|(_, kind, _)| kind == SELF_CHECK_EVENT).count();
+        let lowered = self.find_ticket(squad, ticket).and_then(|t| t.model).is_some_and(|m| rules::lowered(&m, crate::cost_levers::credits_profile()));
+        if fails >= 2 && lowered {
+            self.escalate(squad, ticket, "its self-check failed twice on the tier kept for small work");
         }
     }
 
