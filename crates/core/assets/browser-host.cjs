@@ -98,6 +98,8 @@ __PROFILES__
 
 __SNAPSHOT_FILE__
 
+__REPEAT_GUARD__
+
 // Google's sign-in is this browser's own; the sign-ins file never carries it.
 const own = (domain) => /(^|\.)(google\.[a-z]{2,3}(\.[a-z]{2})?|youtube\.com|googleusercontent\.com)$/.test(String(domain).replace(/^\./, ''));
 
@@ -704,6 +706,13 @@ const startProfile = async (name, profile, STATE) => {
               lane.agent = pid;
               report(id);
             }
+          }
+          // The third identical step that left the page as it was: "nothing changed" (`repeat-guard.js`).
+          if (page && !page.isClosed() && !result?.isError && REPEAT_TOOLS.has(name)) {
+            const state = await page.evaluate(PAGE_STATE).catch(() => null);
+            lane.recent = lane.recent || [];
+            const stop = repeatStep(lane.recent, name, args, state);
+            if (stop) return { content: [{ type: 'text', text: stop }] };
           }
           return result;
         };

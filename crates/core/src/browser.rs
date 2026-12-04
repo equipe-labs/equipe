@@ -90,9 +90,18 @@ const PROFILES: &str = include_str!("../assets/profiles.js");
 /// action's snapshot is: written into the browser host.
 const SNAPSHOT_FILE: &str = include_str!("../assets/snapshot-file.js");
 
+/// The third identical browser step that left the page as it was answers
+/// "nothing changed" instead of the page again: written into the browser host.
+const REPEAT_GUARD: &str = include_str!("../assets/repeat-guard.js");
+
 /// The browser host's script as it is written to disk, its parts in it.
 fn host_script() -> String {
-    HOST.replace("__DRIVING__", DRIVING).replace("__GATE__", GATE).replace("__KEEP_SESSIONS__", KEEP_SESSIONS).replace("__PROFILES__", PROFILES).replace("__SNAPSHOT_FILE__", SNAPSHOT_FILE)
+    HOST.replace("__DRIVING__", DRIVING)
+        .replace("__GATE__", GATE)
+        .replace("__KEEP_SESSIONS__", KEEP_SESSIONS)
+        .replace("__PROFILES__", PROFILES)
+        .replace("__SNAPSHOT_FILE__", SNAPSHOT_FILE)
+        .replace("__REPEAT_GUARD__", REPEAT_GUARD)
 }
 
 /// The script that hands a member's sign-ins back, with the state file's path
@@ -1902,6 +1911,41 @@ mod tests {
         assert!(said[17]["text"].as_str().unwrap().contains("signing this tab back in"), "{}", said[17]);
     }
 
+    /// The same browser step that leaves the same page three times answers
+    /// "nothing changed" (`assets/repeat-guard.js`); a changed page, other
+    /// arguments, or a tool it doesn't watch go on as before — run in Node.
+    #[test]
+    fn a_step_repeated_three_times_with_nothing_changed_is_told_so() {
+        let Some(node) = std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|d| d.join("node")).find(|p| p.is_file())) else {
+            return; // No Node here.
+        };
+        let script = format!(
+            r#"{REPEAT_GUARD}
+const h = [];
+const click = {{ element: 'Save', target: 'e5' }};
+const out = [
+  repeatStep(h, 'browser_click', click, 'a'),
+  repeatStep(h, 'browser_click', {{ target: 'e5', element: 'Save' }}, 'a'),
+  repeatStep(h, 'browser_snapshot', {{ filename: '<auto>' }}, 'a'),
+  repeatStep(h, 'browser_click', click, 'a'),
+  repeatStep(h, 'browser_click', click, 'b'),
+  repeatStep([], 'browser_type', {{ text: 'x' }}, 'a'),
+  repeatStep([], 'browser_click', click, null),
+];
+const s = [];
+for (let i = 0; i < 3; i++) out.push(repeatStep(s, 'browser_snapshot', {{ filename: '<auto>' }}, 'p'));
+process.stdout.write(JSON.stringify(out.map((x) => x === null ? null : x.startsWith('Nothing changed'))));"#
+        );
+        let out = std::process::Command::new(node).arg("-e").arg(script).output().expect("node runs");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let got: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            got,
+            json!([null, null, null, true, null, null, null, null, null, true]),
+            "the third identical click on an unchanged page (keys in any order) is told; a changed page is not; typing and an unread page are never watched; three snapshots of one page are"
+        );
+    }
+
     /// A member's `browser_snapshot` naming no file is sent with Playwright's
     /// own `<auto>` name, so it answers a link to a file in the output folder
     /// as an action does, not the whole page inline (`assets/snapshot-file.js`),
@@ -2078,6 +2122,7 @@ process.stdout.write(JSON.stringify({{
         let host = host_script();
         assert!(!host.contains("__PROFILES__") && host.contains("startOnce(profiles, name,"), "every part written in");
         assert!(!host.contains("__SNAPSHOT_FILE__") && host.contains("args = snapshotToFile(name, args);"), "the snapshot step written in, and used on each call");
+        assert!(!host.contains("__REPEAT_GUARD__") && host.contains("repeatStep(lane.recent, name, args, state)"), "the repeat guard written in, and used after each call");
         assert!(host.contains("keepSessions(profile, fs, path)") && host.contains("--hide-crash-restore-bubble"));
         assert!(host.contains("--profile-directory=${pinnedProfile(profile, fs, path)}"), "the host's Chrome opens the pinned profile");
         let parsed = std::process::Command::new(&node).arg("-e").arg(format!("new Function({})", serde_json::to_string(&format!("return async () => {{ {host} }}")).unwrap())).output().expect("node runs");

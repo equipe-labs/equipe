@@ -1014,6 +1014,7 @@ pub fn start_with(config: Config, seams: Seams) -> (Handle, UnboundedReceiver<Ev
         merge_retries_seeded: false,
         accepting: std::collections::HashSet::new(),
         handed_in_files: HashMap::new(),
+        flows_seen: HashMap::new(),
         handed_in_left: HashMap::new(),
         handed_in_sql: HashMap::new(),
         closing: HashMap::new(),
@@ -1949,6 +1950,11 @@ struct Runtime {
     /// The files each ticket's branch changed when it was last handed in, by
     /// squad and ticket: what decides whether its member may land it (`runtime::flow`).
     handed_in_files: HashMap<(String, TicketId), Vec<String>>,
+    /// The last scripted flow run (`qa_check`'s `flows`) of a change, by its
+    /// squad and ticket: what lets a change skip QA's own run on a hosted
+    /// squad (`crate::review_gate::qa_reason`). Kept in memory: after a
+    /// restart QA runs, as it did before.
+    flows_seen: HashMap<(String, TicketId), crate::review_gate::FlowsSeen>,
     /// What a member said was left when it handed a ticket in (`submit_for_review`'s `left`), by squad and
     /// ticket: such work gets no design review and doesn't land by itself; the PM sees to its function first.
     handed_in_left: HashMap<(String, TicketId), String>,
@@ -14256,6 +14262,9 @@ fn evidence_in(internal: &UnboundedSender<Internal>, id: SessionId, activity: &A
             let _ = internal.send(Internal::Evidence { session: id, evidence });
         }
         if let Some(seen) = crate::review_gate::gate_seen(&done.name, done.ok, &done.output) {
+            let _ = internal.send(Internal::GateSeen { session: id, seen });
+        }
+        if let Some(seen) = crate::review_gate::flows_seen(&done.name, done.ok, &done.output) {
             let _ = internal.send(Internal::GateSeen { session: id, seen });
         }
     }
