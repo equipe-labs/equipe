@@ -146,9 +146,14 @@ don't ask them in words meanwhile."
             self.surface_uncovered(&squad).await;
             self.tell_decided(&squad);
             self.digest_landed(&squad);
-            self.ask_about_stale_waits(&squad).await;
-            if !self.wake_if_idle(&squad).await {
-                self.ask_about_ideas(&squad).await;
+            // A squad that builds directly spends no model turn the person didn't ask for on an empty board, old
+            // waits or kept ideas (`cost_levers::direct`): what waits on the person still reaches them through the
+            // escalations above, read with the PM's next turn, and a routine the person turned on still runs.
+            if !crate::cost_levers::direct() {
+                self.ask_about_stale_waits(&squad).await;
+                if !self.wake_if_idle(&squad).await {
+                    self.ask_about_ideas(&squad).await;
+                }
             }
         }
     }

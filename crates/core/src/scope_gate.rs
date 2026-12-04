@@ -73,6 +73,9 @@ pub struct Ask<'a> {
     pub severity: Option<&'a str>,
     /// Its estimated cost.
     pub estimate: f64,
+    /// The hosted squad builds directly (`crate::cost_levers::direct`): only a broken finding (S1/S2) made while
+    /// working the person's request goes on by itself; any other finding or follow-up waits for their yes.
+    pub direct: bool,
 }
 
 /// Whether a new ticket waits for the person's yes.
@@ -83,11 +86,14 @@ pub fn gated(a: &Ask<'_>) -> bool {
     // Made while working the person's request: its follow-ups and findings go on, but not a new feature of
     // its own (gogaegi, 2026-11-28: one line asked for a Korean booking page; its engineer opened "the page
     // in English too" from it and spent $7.17 of a first-version credit on it, never live).
+    let broken = matches!(a.severity.map(str::trim), Some("S1" | "S2"));
+    if a.direct {
+        return !broken;
+    }
     if a.of_requested_work && a.label != Some(TicketLabel::Feature) {
         return false;
     }
     let fix = a.label == Some(TicketLabel::Fix) || a.severity.is_some();
-    let broken = matches!(a.severity.map(str::trim), Some("S1" | "S2"));
     !(fix && (broken || a.estimate < TINY_USD))
 }
 
@@ -167,6 +173,18 @@ pub(crate) fn cost_talk(text: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_squad_that_builds_directly_starts_only_broken_findings_by_itself() {
+        let ask = |severity, label| Ask { hands_off: true, of_requested_work: true, label, severity, estimate: 0.1, direct: true, ..Ask::default() };
+        assert!(!gated(&ask(Some("S1"), Some(TicketLabel::Fix))), "a broken finding goes on");
+        assert!(!gated(&ask(Some("S2"), None)));
+        assert!(gated(&ask(Some("S3"), Some(TicketLabel::Fix))), "polish waits for a yes");
+        assert!(gated(&ask(None, Some(TicketLabel::Fix))), "a follow-up with no severity waits");
+        assert!(gated(&ask(None, Some(TicketLabel::Feature))));
+        assert!(!gated(&Ask { serves_request: true, ..ask(None, Some(TicketLabel::Feature)) }), "what serves the request goes on");
+        assert!(!gated(&Ask { direct: false, ..ask(None, Some(TicketLabel::Fix)) }), "as before off direct building");
+    }
     use super::*;
 
     #[test]

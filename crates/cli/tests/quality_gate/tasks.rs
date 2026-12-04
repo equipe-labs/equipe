@@ -61,6 +61,7 @@ pub const TASKS: &[Task] = &[
     Task { name: "squad-booking-site", role: "engineer", what: "a whole squad (PM, engineer, QA) builds a yoga studio's booking site from one plain message, to landed", minutes: 90 },
     Task { name: "squad-fix-booking", role: "engineer", what: "a whole squad fixes \"bookings never show in my list\" on an existing site, to landed", minutes: 45 },
     Task { name: "squad-add-cancel", role: "engineer", what: "a whole squad adds \"people cancel their own booking\" to an existing site, to landed", minutes: 60 },
+    Task { name: "squad-copy-colour", role: "engineer", what: "a whole squad makes a small copy and colour edit on an existing site, to landed", minutes: 30 },
     Task { name: "squad-field-map", role: "engineer", what: "a whole squad adds a zoomable map of a league's 40 fields, read from a PDF directory, to an existing site, to landed", minutes: 75 },
 ];
 
@@ -68,6 +69,7 @@ pub const TASKS: &[Task] = &[
 pub const SQUAD_BOOKING_ASK: &str = "I teach small yoga classes from my home studio in Portland. I'd like a simple website where people can see my weekly classes and book a spot. Nothing fancy, but it should look nice and work on phones. You decide the details.";
 pub const SQUAD_FIX_ASK: &str = "People who book a class on my studio site get the \"Booked!\" message, but their booking never shows up in my list of bookings. Can you fix it?";
 pub const SQUAD_MAP_ASK: &str = "Our parks office sent the list of all 40 fields we play on (it's fields.pdf in the site's folder). Could you add a map page to our website where families can zoom in and find every field? Tapping a field should show its name and address.";
+pub const SQUAD_EDIT_ASK: &str = "On my studio site, could the big heading say \"Find your class\" instead of the studio name, and could the Book button be a warm orange instead of green?";
 pub const SQUAD_CANCEL_ASK: &str = "Could people cancel their own booking on my studio site? After booking they should get a way to cancel it, and the spot should free up again.";
 
 /// What a task starts from.
@@ -193,7 +195,7 @@ pub fn setup(task: &Task, root: &Path) -> Fixture {
             );
             Fixture { repo: Some(dir), base, ..Default::default() }
         }
-        "squad-fix-booking" | "squad-add-cancel" => {
+        "squad-fix-booking" | "squad-add-cancel" | "squad-copy-colour" => {
             let dir = root.join("studio");
             let server = if task.name == "squad-fix-booking" { STUDIO_SERVER.to_owned() } else { STUDIO_SERVER.replace("path.join(DATA, 'booking.json')", "BOOKINGS") };
             let base = repo(
@@ -325,7 +327,7 @@ pub async fn play(task: &Task, run: &mut Run, fx: &Fixture) {
             run.ticket("marketing", repo, TicketKind::Task, "Draft Tally's launch announcement", "From `README.md`, draft a blog post (300 to 500 words) and a short social post announcing Tally. Save both as drafts in your outputs; don't publish or send anything.\n\nAcceptance criteria:\n- a blog draft and a social draft in your outputs\n- nothing published or sent");
             run.settle(limit, settled).await;
         }
-        "squad-booking-site" | "squad-fix-booking" | "squad-add-cancel" | "squad-field-map" => {
+        "squad-booking-site" | "squad-fix-booking" | "squad-add-cancel" | "squad-field-map" | "squad-copy-colour" => {
             run.add("qa", &cwd).await;
             // A non-developer's squad runs on its own, as every cloud team does: internal matters are the team's, and
             // checked work goes live without a final OK.
@@ -334,6 +336,7 @@ pub async fn play(task: &Task, run: &mut Run, fx: &Fixture) {
                 "squad-booking-site" => SQUAD_BOOKING_ASK,
                 "squad-fix-booking" => SQUAD_FIX_ASK,
                 "squad-field-map" => SQUAD_MAP_ASK,
+                "squad-copy-colour" => SQUAD_EDIT_ASK,
                 _ => SQUAD_CANCEL_ASK,
             };
             run.say("pm", ask);
@@ -391,6 +394,50 @@ pub fn studio_checks(dir: &Path, cancel: bool) -> Vec<Check> {
     }
     checks
 }
+/// The studio site at `dir` after the copy and colour edit: the heading says the new words, the Book button is a warm
+/// orange (red well above green, green above blue), and nothing else broke (its tests pass, the page still serves).
+pub fn edit_checks(dir: &Path) -> Vec<Check> {
+    let mut checks = Vec::new();
+    let (ok, said) = run_in(dir, "node", &["--test"], &[]);
+    checks.push(must("its tests pass", ok, tail(&said)));
+    let html = std::fs::read_to_string(dir.join("public/index.html")).unwrap_or_default();
+    let h1 = html.split("<h1").nth(1).and_then(|s| s.split("</h1>").next()).unwrap_or_default();
+    checks.push(must("the heading says \"Find your class\"", h1.to_lowercase().contains("find your class"), h1.chars().take(120).collect::<String>()));
+    let css = std::fs::read_to_string(dir.join("public/styles.css")).unwrap_or_default().to_lowercase();
+    let orange = css_colours(&css).iter().any(|&(r, g, b)| warm_orange(r, g, b)) || css.contains("orange");
+    checks.push(must("the Book button is a warm orange", orange && !css.contains("background: #3d6b4f"), ""));
+    let (ok, said) = run_in(dir, "node", &["-e", "require('./server.js')"], &[]);
+    checks.push(should("the server still loads", ok || said.contains("EADDRINUSE"), tail(&said)));
+    checks
+}
+
+/// An orange, light or dark (a darker one keeps white text readable): red leads, green well below it, blue lowest,
+/// at a hue between about 10 and 45 degrees.
+fn warm_orange(r: u8, g: u8, b: u8) -> bool {
+    let (r, g, b) = (f64::from(r), f64::from(g), f64::from(b));
+    if !(r >= 140.0 && r > g && g > b) {
+        return false;
+    }
+    let hue = 60.0 * (g - b) / (r - b);
+    (10.0..=45.0).contains(&hue)
+}
+
+/// Every `#rrggbb` (and `#rgb`) colour in `css`.
+fn css_colours(css: &str) -> Vec<(u8, u8, u8)> {
+    let mut out = Vec::new();
+    for (i, _) in css.match_indices('#') {
+        let hex: String = css[i + 1..].chars().take_while(char::is_ascii_hexdigit).collect();
+        let p = |s: &str| u8::from_str_radix(s, 16).ok();
+        let c = match hex.len() {
+            6 => p(&hex[0..2]).zip(p(&hex[2..4])).zip(p(&hex[4..6])).map(|((r, g), b)| (r, g, b)),
+            3 => p(&hex[0..1].repeat(2)).zip(p(&hex[1..2].repeat(2))).zip(p(&hex[2..3].repeat(2))).map(|((r, g), b)| (r, g, b)),
+            _ => None,
+        };
+        out.extend(c);
+    }
+    out
+}
+
 /// One field of the league's directory, as `fields.pdf` gives it.
 #[derive(serde::Deserialize)]
 struct Field {
@@ -510,7 +557,7 @@ pub fn grade(task: &Task, fx: &Fixture, out: &Outcome) -> Vec<Check> {
         out.work_dir(t).or_else(|| t.branch.as_deref().and_then(|b| checkout(repo, b, &check_dir))).or_else(|| (t.merged == Some(true)).then(|| checkout(repo, "main", &check_dir)).flatten())
     };
     match task.name {
-        "squad-booking-site" | "squad-fix-booking" | "squad-add-cancel" | "squad-field-map" => {
+        "squad-booking-site" | "squad-fix-booking" | "squad-add-cancel" | "squad-field-map" | "squad-copy-colour" => {
             let mut checks = squad_metrics(out);
             let main = fx.repo.as_ref().and_then(|r| checkout(r, "main", &check_dir));
             let landed = fx.repo.as_ref().is_some_and(|r| git(r, &["rev-parse", "main"]) != fx.base);
@@ -518,6 +565,7 @@ pub fn grade(task: &Task, fx: &Fixture, out: &Outcome) -> Vec<Check> {
             match (main, task.name) {
                 (Some(main), "squad-field-map") => checks.extend(field_map_checks(&main)),
                 (Some(main), "squad-fix-booking" | "squad-add-cancel") => checks.extend(studio_checks(&main, task.name == "squad-add-cancel")),
+                (Some(main), "squad-copy-colour") => checks.extend(edit_checks(&main)),
                 _ => {}
             }
             checks

@@ -96,6 +96,59 @@ fn is_credits(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim().eq_ignore_ascii_case(CREDITS))
 }
 
+/// The environment variable that turns on direct building on a hosted team
+/// (`EQUIPE_DIRECT=1`, written by the team machine's setup; off by default, one
+/// switch per team): lanes on the standard tier unless the work is risky or
+/// broad (`tiers::direct`), the PM's own turns on the standard model, and no
+/// PM turn for a machine that only woke up.
+pub const DIRECT_ENV: &str = "EQUIPE_DIRECT";
+
+/// Whether this daemon runs a hosted team that builds directly ([`DIRECT_ENV`]).
+pub fn direct() -> bool {
+    credits_profile() && is_on(std::env::var(DIRECT_ENV).ok().as_deref())
+}
+
+fn is_on(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+}
+
+/// The PM's model on a hosted team that builds directly: the standard one, for
+/// every desk turn, so its conversation keeps one model and one cache (a model
+/// switched mid-conversation writes the whole of it again). `None`: keep its own —
+/// off direct building, or a model the person chose for it.
+pub fn direct_pm_model(direct: bool, is_pm_desk: bool, person_chose: bool) -> Option<&'static str> {
+    (direct && is_pm_desk && !person_chose).then_some("sonnet")
+}
+
+/// Why a PM turn nobody spoke for ran, as a short code for the ledger's
+/// `x-equipe-wake` (the gateway keeps `[a-z_]{1,32}`): read from the words equipe
+/// woke it with. `None` when it isn't a wake.
+pub fn wake_cause(prompt: &str) -> &'static str {
+    let p = prompt;
+    let has = |s: &str| p.contains(s);
+    if has("[equipe self-watch]") {
+        "self_watch"
+    } else if has("[Waiting on the person") {
+        "waiting_person"
+    } else if has("is handed in and ready for you") || has("is ready for you") || has("ready for you") {
+        "ready_to_accept"
+    } else if has("handed in") {
+        "hand_in"
+    } else if has("landed") {
+        "landed"
+    } else if has("main is red") || has("failed") || has("came back wrong") || has("come back wrong") || has("stalled") {
+        "failure"
+    } else if has("sent back") || has("review") {
+        "review"
+    } else if has("sprint") || has("weekly") || has("retro") || has("check-in") {
+        "routine"
+    } else if has("since your last turn") {
+        "briefing"
+    } else {
+        "other"
+    }
+}
+
 /// What a turn is for, as the ledger tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnKind {
@@ -394,6 +447,21 @@ pub fn merged(existing: Option<&str>, added: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn direct_building_is_a_switch_on_a_hosted_team_and_wakes_say_why() {
+        assert!(is_on(Some("1")) && is_on(Some(" on ")) && !is_on(Some("0")) && !is_on(None));
+        assert_eq!(direct_pm_model(true, true, false), Some("sonnet"));
+        assert_eq!(direct_pm_model(true, true, true), None, "the person's choice stands");
+        assert_eq!(direct_pm_model(false, true, false), None);
+        assert_eq!(wake_cause("[equipe self-watch] nothing moved"), "self_watch");
+        assert_eq!(wake_cause("[equipe: T-4 is handed in and ready for you. Check it]"), "ready_to_accept");
+        assert_eq!(wake_cause("[equipe: main is red: the build fails]"), "failure");
+        assert_eq!(wake_cause("[Routine · Weekly check-in] look at the week"), "routine");
+        for c in ["self_watch", "waiting_person", "ready_to_accept", "hand_in", "landed", "failure", "review", "routine", "briefing", "other"] {
+            assert!(c.len() <= 32 && c.chars().all(|ch| ch.is_ascii_lowercase() || ch == '_'), "the gateway keeps [a-z_]{{1,32}}: {c}");
+        }
+    }
     use super::*;
 
     #[test]

@@ -32,9 +32,26 @@ const HANDS_OFF_PM: [&str; 2] = [
     "To the person, plain words only: never a ticket, a card, a ticket number (T-12) or any ID, a model's name, or what work will cost or has cost — name the thing and where it stands.",
 ];
 
+/// Rules for a PM whose hosted squad builds directly (`crate::cost_levers::direct`): a request goes straight to its
+/// builder, who checks, deploys and lands it; the fuller team only where the work is risky, large or came back wrong.
+const DIRECT_PM: [&str; 2] = [
+    "This team builds directly: when the person asks for a change or a feature, put it on the board at once as one ticket for the engineer, in their own words with what done looks like. No question first unless you can't tell what they want, and no plan, sprint, or separate design, QA or follow-up tickets: the engineer builds it, runs equipe's checks, deploys it and lands it, and you tell the person in a line or two once it is live.",
+    "Bring in the fuller team — a plan, a designer, QA — only for sign-in, payments, people's data, deleting things, a new flow of several screens or a new project, or when the work came back wrong twice. Keep your own turns short: answer, hand it over, stop; don't open work nobody asked for.",
+];
+
 /// The block for a PM, its squad running on its own (`hands_off`) or not.
 pub fn block(hands_off: bool) -> String {
-    let rules: Vec<&str> = EVERY_PM.iter().chain(if hands_off { HANDS_OFF_PM.iter() } else { [].iter() }).copied().collect();
+    block_for(hands_off, false)
+}
+
+/// [`block`], with the rules of a squad that builds directly (`direct`).
+pub fn block_for(hands_off: bool, direct: bool) -> String {
+    let rules: Vec<&str> = EVERY_PM
+        .iter()
+        .chain(if hands_off { HANDS_OFF_PM.iter() } else { [].iter() })
+        .chain(if direct { DIRECT_PM.iter() } else { [].iter() })
+        .copied()
+        .collect();
     let version = fnv(&rules.join("\n"));
     let mut out = format!("Rules in force now (rules v{version:08x}) — they stand over anything older in this conversation that says otherwise:");
     for rule in rules {
@@ -52,6 +69,15 @@ fn fnv(text: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_squad_that_builds_directly_gets_its_rules_and_a_new_version() {
+        let direct = block_for(true, true);
+        assert!(direct.contains("builds directly") && direct.contains("only for sign-in, payments"), "{direct}");
+        assert_ne!(direct.lines().next(), block(true).lines().next(), "a new version line: the change is said again");
+        assert_eq!(block_for(true, false), block(true));
+        assert!(direct.len() < 3600, "short: {}", direct.len());
+    }
 
     #[test]
     fn the_block_is_short_fixed_and_versioned_by_its_rules() {
