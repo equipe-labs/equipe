@@ -909,6 +909,7 @@ fn snapshot() -> Snapshot {
         stops: Vec::new(),
         decided: Vec::new(),
         returns: Vec::new(),
+        cancels: Vec::new(),
         sessions: vec![
             SessionInfo {
                 session: 1001,

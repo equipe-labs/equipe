@@ -632,6 +632,23 @@ pub fn return_key(kind: &str, by: &str) -> String {
     }
 }
 
+/// Who a cancelling line of a ticket's record names, as a short plain token (see [`crate::protocol::TicketCancel`]).
+pub fn cancel_actor(kind: &str, by: &str, text: &str) -> String {
+    let plain = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(24).collect::<String>().to_lowercase();
+    match (kind, by) {
+        ("set aside", _) => "credits".to_owned(),
+        ("cancelled", "you") => "you".to_owned(),
+        ("cancelled", _) => {
+            let who = plain(text.trim());
+            if who.is_empty() { "equipe".to_owned() } else { who }
+        }
+        _ => {
+            let role = by.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('-');
+            plain(if role.is_empty() { by } else { role })
+        }
+    }
+}
+
 impl Journal {
     /// Open (or create) the journal of `squad` under `home`.
     pub fn for_squad(home: &Path, squad: &str) -> Result<Self> {
@@ -3462,6 +3479,31 @@ impl Journal {
         Ok(out)
     }
 
+    /// Who cancelled each of `ids` that was cancelled ([`crate::protocol::TicketCancel`]), from the last cancelling line
+    /// of its record: the person's cancel, equipe's own (its `by`), a set-aside when credits ran out, or a member's
+    /// `update_ticket` to cancelled (its role, the number dropped).
+    pub fn ticket_cancels(&self, ids: &[TicketId]) -> Result<Vec<crate::protocol::TicketCancel>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let list = ids.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT ticket, kind, by, text FROM ticket_events WHERE ticket IN ({list}) AND (kind IN ('cancelled', 'set aside') \
+             OR (kind = 'updated' AND text LIKE '%\"status\":\"cancelled\"%')) ORDER BY ticket, rowid"
+        ))?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, TicketId>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))?;
+        let mut out: Vec<crate::protocol::TicketCancel> = Vec::new();
+        for row in rows {
+            let (ticket, kind, by, text) = row?;
+            let who = cancel_actor(&kind, &by, &text);
+            match out.last_mut() {
+                Some(c) if c.ticket == ticket => c.by = who,
+                _ => out.push(crate::protocol::TicketCancel { ticket, by: who }),
+            }
+        }
+        Ok(out)
+    }
+
     /// Every ticket's record since `since`, oldest first, each with its ticket.
     pub fn ticket_events_since(&self, since: u64) -> Result<Vec<(TicketId, TicketEntry)>> {
         let mut stmt = self.conn.prepare("SELECT ticket, at, by, kind, text FROM ticket_events WHERE at >= ?1 ORDER BY at, ticket, seq")?;
@@ -4045,6 +4087,11 @@ mod tests {
         assert_eq!(seven, [("design QA: changes", 2), ("guard", 1), ("reopened by you", 1), ("sent back by frontend", 1), ("sent back by pm", 1)]);
         assert_eq!(got[1].returns.get("review: changes"), Some(&1));
         assert!(j.ticket_returns(&[]).unwrap().is_empty());
+        assert_eq!(super::cancel_actor("cancelled", "you", ""), "you");
+        assert_eq!(super::cancel_actor("cancelled", "equipe", "equipe"), "equipe");
+        assert_eq!(super::cancel_actor("set aside", "equipe", "the team's credits ran out"), "credits");
+        assert_eq!(super::cancel_actor("updated", "pm", r#"{"status":"cancelled"}"#), "pm");
+        assert_eq!(super::cancel_actor("updated", "engineer-2", r#"{"status":"cancelled"}"#), "engineer");
     }
 
     #[test]

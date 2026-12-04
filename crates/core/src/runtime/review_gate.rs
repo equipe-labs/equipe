@@ -78,6 +78,14 @@ impl Runtime {
                         crate::daemon_log!("equipe: {squad}: T-{ticket}: {line}");
                     }
                 }
+            } else if who.contains(&Reviewer::Qa) && crate::cost_levers::direct() && !review_gate::risky_for_qa(&found.title, &found.body) {
+                // Building directly with no scripted flows to run: the change passed equipe's checks before its hand-in
+                // was taken, and QA's own run is for risky work only. Security's review of server and data changes stays.
+                who.retain(|r| *r != Reviewer::Qa);
+                if let Some(journal) = self.journal(squad) {
+                    let _ = journal.ticket_event(ticket, "equipe", "QA by checks", "not risky and passed equipe's checks: no separate QA run");
+                }
+                crate::daemon_log!("equipe: {squad}: T-{ticket}: building directly, not risky: no separate QA run");
             }
             who
         } else {

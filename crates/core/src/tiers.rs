@@ -433,7 +433,33 @@ pub fn risk_tags(text: &str) -> Vec<RiskTag> {
     if !tags.contains(&RiskTag::Auth) && has_word(text, &["auth"]) && !has_word(text, &["author"]) {
         tags.insert(0, RiskTag::Auth);
     }
+    // Who may see or change data is an access rule, whether or not the words say "sign-in" (2026-12-04: a squad fixing
+    // "bookings never show in my list" on the standard tier fixed the list and left it open to anyone; the deep tier
+    // and its QA made it the owner's alone).
+    if !tags.contains(&RiskTag::Auth) && access_rule(text) {
+        tags.insert(0, RiskTag::Auth);
+    }
     tags
+}
+
+/// Whether `text` is about who may see or change data: an access rule said outright, or an owner's or an admin's view
+/// of what other people send in (bookings, orders, sign-ups, messages…).
+fn access_rule(text: &str) -> bool {
+    has_word(
+        text,
+        &[
+            "access rule", "access control", "who can see", "who can view", "who can edit", "who can change", "only the owner", "owner only",
+            "owner-only", "only i can", "only me", "only admins", "admin only", "admin-only", "privacy", "private data", "personal data",
+            "visible to", "visible only", "ownership", "row-level", "row level", "someone else's", "other people's", "other users'",
+        ],
+    ) || (has_word(text, &["owner", "admin", "my list", "my dashboard", "my bookings", "my orders", "my customers", "the list of"])
+        && has_word(
+            text,
+            &[
+                "booking", "order", "customer", "sign-up", "signup", "submission", "message", "entries", "members", "subscriber", "registration",
+                "application", "leads", "emails",
+            ],
+        ))
 }
 
 /// Whether a ticket says how its work is checked: a test, a lint, a build or
@@ -1397,6 +1423,25 @@ mod tests {
     fn hosted_tier(role: &str, kind: TicketKind, title: &str, body: &str) -> (ModelTier, TierReason, bool) {
         let r = rule(&Work { hosted: true, ..work(role, kind, title, body) }).unwrap();
         (r.tier, r.reason, r.never_lower)
+    }
+
+    #[test]
+    fn who_may_see_or_change_data_is_an_access_rule_and_keeps_the_fuller_path() {
+        // The booking-fix scenario of the quality gate: the owner's list of other people's bookings.
+        let ask = "People who book a class on my studio site get the \"Booked!\" message, but their booking never shows up in my list of bookings. Can you fix it?";
+        let direct = |title: &str, body: &str| rule(&Work { hosted: true, direct: true, ..work("engineer", TicketKind::Code, title, body) }).unwrap();
+        let fix = direct("Bookings never show in the owner's list", ask);
+        assert!(fix.risk.contains(&RiskTag::Auth), "{:?}", fix.risk);
+        assert_eq!(fix.tier, ModelTier::Deep, "the fuller path: deep tier, and QA reads the risk");
+        for said in ["Make the admin page show every order", "Only the owner can see the sign-ups", "Keep customers' personal data private", "Decide who can edit the entries"] {
+            assert!(risk_tags(said).contains(&RiskTag::Auth), "{said}");
+        }
+        // A copy or colour edit, a page of classes: no access rule.
+        for said in ["Change the heading to Find your class and the Book button to orange", "Add a FAQ section under the classes", "Show the weekly classes on the home page"] {
+            assert!(!risk_tags(said).contains(&RiskTag::Auth), "{said}");
+        }
+        // QA of such a change reads the same risk and stays on the deep tier.
+        assert_eq!(hosted_tier("qa", TicketKind::Task, "Test run: Bookings never show in the owner's list", ask).0, ModelTier::Deep);
     }
 
     #[test]
