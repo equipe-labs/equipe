@@ -272,6 +272,7 @@
   "news.accepted_home": "你接受了 T-{id}；成果已在小隊資料夾中 · {title}。",
   "news.back_to_proposal": "你把 T-{id} 退回為提議 · {title}。",
   "news.cancelled": "你取消了 T-{id} · {title}。",
+  "news.cancelled_by": "{by} 取消了 T-{id} · {title}。",
   "news.cannot_start": "✗ {name} 無法開始 T-{id}：{reason}",
   "news.changes_declined": "你沒有退回 {tickets} — 仍在待審核",
   "news.commented": "你在 T-{id} 下留言：{text}",

@@ -272,6 +272,7 @@
   "news.accepted_home": "T-{id}을(를) 수락했어요. 결과는 스쿼드 폴더에 있어요 · {title}.",
   "news.back_to_proposal": "T-{id}을(를) 다시 제안으로 돌렸어요 · {title}.",
   "news.cancelled": "T-{id}을(를) 취소했어요 · {title}.",
+  "news.cancelled_by": "{by}이(가) T-{id}을(를) 취소했어요 · {title}.",
   "news.cannot_start": "✗ T-{id}을(를) {name}이(가) 시작하지 못했어요: {reason}",
   "news.changes_declined": "{tickets} 반려하지 않았어요 — 검토 대기로 그대로 둬요",
   "news.commented": "T-{id}에 댓글을 남겼어요: {text}",

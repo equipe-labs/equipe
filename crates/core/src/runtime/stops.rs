@@ -100,7 +100,7 @@ impl Runtime {
         let aside = by == rules::EQUIPE;
         self.setting_aside = aside;
         for t in &open {
-            self.cancel(squad, *t).await;
+            self.cancel(squad, *t, None).await;
         }
         self.setting_aside = false;
         stop.cancelled = open;
