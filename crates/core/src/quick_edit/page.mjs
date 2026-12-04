@@ -22,7 +22,8 @@ try {
 }
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
-  page.on('console', (m) => { if (m.type() === 'error' && seen.console.length < 20) seen.console.push(clip(m.text())); });
+  // "Failed to load resource" names no address: the failed request itself is kept below, with its address.
+  page.on('console', (m) => { if (m.type() === 'error' && !/^Failed to load resource/.test(m.text()) && seen.console.length < 20) seen.console.push(clip(m.text())); });
   page.on('pageerror', (e) => { if (seen.console.length < 20) seen.console.push(clip(`Uncaught ${e.message}`)); });
   page.on('requestfailed', (r) => { if (!/favicon/.test(r.url())) seen.failed.push(clip(`${r.url()} (${r.failure()?.errorText ?? 'failed'})`)); });
   page.on('response', (r) => { if (r.status() >= 400 && !/favicon/.test(r.url())) seen.failed.push(clip(`${r.url()} (${r.status()})`)); });

@@ -463,6 +463,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The whole check on the studio site, with equipe's design kit (`~/.equipe/design-kit`): run by hand.
+    #[test]
+    #[ignore]
+    fn the_studio_site_is_checked_and_its_page_photographed() {
+        let kit = equipe_providers::credentials::equipe_home().join("design-kit");
+        let dir = std::env::temp_dir().join(format!("qe-check-{}", std::process::id()));
+        crate::quick_edit::scenarios::setup(&dir).unwrap();
+        let shot = dir.join("shot.png");
+        let r = run(&dir, &shot, Some(&kit));
+        eprintln!("{r:#?}");
+        assert!(r.runs.iter().any(|x| x.name == "tests" && x.ok), "{r:?}");
+        assert!(r.picture.is_some() && r.skipped.is_empty(), "{r:?}");
+        assert!(r.passed(), "the site as it starts has nothing wrong: {r:?}");
+        // A broken picture and a script error are found.
+        let html = std::fs::read_to_string(dir.join("public/index.html")).unwrap().replace("</main>", "</main><img src=\"/img/nope.png\" alt=\"x\"><script>missingFn()</script>");
+        std::fs::write(dir.join("public/index.html"), html).unwrap();
+        let r = run(&dir, &shot, Some(&kit));
+        assert!(r.failed.iter().any(|f| f.contains("nope.png")) && r.console.iter().any(|c| c.contains("missingFn")), "{r:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_command_that_runs_too_long_is_stopped_and_said_so() {
         let r = run_cmd(Path::new("."), "sleep", &["5"], Duration::from_millis(300));
