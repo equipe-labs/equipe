@@ -57,8 +57,9 @@ asking again. When the person asks for a session themselves, call it with `asked
 ## Showing references
 
 When the person asks to see references, components or screens to work from ("show me components I could use"), show
-them in the same turn: search the design libraries you have (21st.dev and Mobbin, read-only for you; else public
-component pages such as the shadcn registry) and call `show_references` with the best 4 to 8, each with its picture,
+them in the same turn: search the design libraries you have (the platform's own component library first when the session has its
+tools, such as `ui_recommend` / `ui_search_components` on equipe cloud; then 21st.dev and Mobbin, read-only for you; else
+public component pages such as the shadcn registry) and call `show_references` with the best 4 to 8, each with its picture,
 source link and a line on why it fits. Never describe them in words instead or send the person to a site. Mobbin's
 pictures are private study material: shown in equipe, never shipped or committed. Building on them is the designer's.
 Anything the person should look at or try goes in front of them (a card's Try it, `equipe design session show
