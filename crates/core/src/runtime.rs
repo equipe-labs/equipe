@@ -149,6 +149,7 @@ mod withdraw;
 mod turn_budget;
 mod reply_guard;
 mod review_gate;
+mod self_check;
 pub use turn_end::turn_ending;
 use turn_end::{RunEnd, TurnEnds, TurnWatch};
 
@@ -970,6 +971,9 @@ pub fn start_with(config: Config, seams: Seams) -> (Handle, UnboundedReceiver<Ev
         codex_refused: HashMap::new(),
         model_refused_turns: HashSet::new(),
         count_checked: HashSet::new(),
+        self_check_through: HashSet::new(),
+        self_check_tries: HashMap::new(),
+        self_checked: HashMap::new(),
         engine_pages: HashMap::new(),
         tool_repeats: HashMap::new(),
         qa_budgets: HashMap::new(),
@@ -1423,6 +1427,8 @@ type MergeResult = Result<(String, Option<Result<(), String>>), String>;
 
 enum Internal {
     Event(Box<Event>),
+    /// The design precheck run before a `submit_for_review` was taken ended (`self_check`).
+    SelfChecked(Box<self_check::SelfChecked>),
     /// A member's finished tool call showed its work ([`crate::flow::evidences_of`]),
     /// read from its whole answer before the screens' copy is cut.
     Evidence { session: SessionId, evidence: crate::flow::Evidence },
@@ -1838,6 +1844,12 @@ struct Runtime {
     model_refused_turns: HashSet<SessionId>,
     /// Hand-ins told once that their summary claims more than they show (`visuals::claimed_count`).
     count_checked: HashSet<(String, TicketId)>,
+    /// A member whose `submit_for_review` passed its precheck before the hand-in: its call goes through as asked (`self_check`).
+    self_check_through: HashSet<SessionId>,
+    /// How many times in a row each ticket's hand-in was refused in its turn by its own precheck (`self_check`).
+    self_check_tries: HashMap<(String, TicketId), u32>,
+    /// The precheck before each ticket's hand-in that passed, for the precheck after it to reuse (`self_check`).
+    self_checked: HashMap<(String, TicketId), self_check::Kept>,
     /// Each engine's sign-in page under way, as its tool handed it back.
     engine_pages: HashMap<Engine, String>,
     /// For each run, its latest tool call and how many times in a row it
@@ -2256,6 +2268,7 @@ impl Wake {
             Wake::Internal(Internal::DesignRestore { .. }) => Borrowed("a design version to go back to"),
             Wake::Internal(Internal::Reviewed { .. }) => Borrowed("a Nemotron review"),
             Wake::Internal(Internal::Prechecked { .. }) => Borrowed("a design QA precheck"),
+            Wake::Internal(Internal::SelfChecked(_)) => Borrowed("a precheck before a hand-in"),
             Wake::Internal(Internal::ReviewPrechecked { .. }) => Borrowed("a daily design review's precheck of main"),
             Wake::Internal(Internal::SubagentHeard { .. }) => Borrowed("a subagent heard from"),
             Wake::Internal(Internal::Helper { .. }) => Borrowed("a helper's step"),
@@ -2628,6 +2641,7 @@ impl Runtime {
                 Internal::DesignRestore { squad, project, commit, version } => self.on_design_restore(squad, project, commit, version).await,
                 Internal::Reviewed { squad, ticket, member, result } => self.on_reviewed(&squad, ticket, member, result),
                 Internal::Prechecked { squad, qa, result, secs, loaded } => Box::pin(self.on_prechecked(&squad, qa, result, secs, loaded)).await,
+                Internal::SelfChecked(done) => Box::pin(self.on_self_checked(*done)).await,
                 Internal::ReviewPrechecked { squad, review, heads, secs } => Box::pin(self.on_review_prechecked(&squad, review, heads, secs)).await,
                 Internal::SubagentHeard { session, id } => {
                     self.engine_heard(session);
@@ -9819,6 +9833,10 @@ there, end your turn, and carry on when they say they're done."
             });
             return;
         }
+        // A screen-changing hand-in is prechecked before it is taken: its answer waits for that (`self_check`).
+        if let Some(plan) = self.self_check_plan(&call) {
+            return self.start_self_check(call, reply, plan);
+        }
         let caller = self.caller_id(&call);
         let result = self.run_tool(call);
         // A hand-in, a wait, a hand-back: the turn only winds down now.
@@ -11830,6 +11848,10 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                     && reply_guard::wrong_language(text, want)
                 {
                     return Err(format!("Not handed in: `for_person` is read by the person, in {lang}. Write it in {lang} and hand in again.", lang = want.english_name()));
+                }
+                // Everything its own checks refuse — pictures, the platform's checklist on deployed work, screen checks — said at once.
+                if let Some(why) = self.hand_in_refusals(&squad, id, &args) {
+                    return Err(why);
                 }
                 // Its pictures, found where it works; one that isn't there is said, to fix.
                 let (cwd, roots) = self.picture_places(&squad, id);

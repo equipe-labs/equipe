@@ -741,10 +741,12 @@ const ENGINEER_LIGHT: &str = "The machine is shared by the whole squad, so keep 
 
 /// …and, with a designer on the squad, the self-check that follows the hand-in.
 const ENGINEER_MACHINE_CREDS: &str = "Use the credentials your briefing lists as already on this machine before anything else — `AWS_PROFILE=<name>` with a non-interactive profile, a read one for read-only checks — and never ask the person to sign in for a read-only check one of them can do; only when each lacks a permission you need, name that permission. Never ask the person to sign in on a per-deploy preview address (`<project>-<hash>-<team>.vercel.app`, `deploy-preview-<n>--<site>.netlify.app`): that sign-in dies with the next deploy. Verify on localhost with the project's test sign-in, or on the stable production address once your change has landed.";
-const ENGINEER_SELF_CHECK: &str = "With a designer on the squad, equipe's design precheck then checks the changed screens on \
-your worktree; a new S1/S2 finding — content cut off, a WCAG AA failure, sideways scroll, text over text — sends the \
-hand-in back to you with the findings: fix each, or hand in again with `waive_findings` saying why one isn't a real \
-problem, and a designer judges it. You can run it yourself first: `equipe design precheck --worktree .`. For a layout fix, \
+const ENGINEER_SELF_CHECK: &str = "With a designer on the squad, equipe runs its design precheck on the changed screens of your \
+worktree when you call `submit_for_review`, before it takes the hand-in, and answers that call with every new S1/S2 finding at \
+once — content cut off, a WCAG AA failure, sideways scroll, text over text: fix them all in one pass and hand in again, or hand in \
+again with `waive_findings` saying why one isn't a real problem, and a designer judges it. Run the same checks yourself first, in \
+one pass, before you hand in: `equipe design precheck --worktree .` for the changed screens and, on equipe's platform, `qa_check` \
+on your deployed copy; a hand-in that still fails any of them is answered with all of them together. For a layout fix, \
 `equipe design layout-check --url <your preview>` measures every width and text size in one run and lists each offender with \
 its px and computed styles: fix the whole list, build once, run it once more.";
 
