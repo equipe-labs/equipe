@@ -209,6 +209,8 @@ fn a_new_conversations_turn_cut_off_by_a_daemon_stop_still_counts() {
         let (handle, mut events) = runtime::start_with(config(&home), Seams { launcher: Arc::new(fake.clone()), ..Seams::default() });
         handle.send(Command::Start { session: 1, spec: spec(&home) });
         say(&handle, &mut events, "three").await;
+        // The engine's name for that conversation is kept as its turn ends; the next turn resumes it only after.
+        named(&home, "sess-c").await;
         say(&handle, &mut events, "four").await;
         handle.shutdown().await;
     });
