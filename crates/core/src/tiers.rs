@@ -107,6 +107,10 @@ pub struct Work<'a> {
     /// ([`crate::cost_levers::credits_profile`]): every step is paid per
     /// call, so routine building runs on the standard tier ([`hosted`]).
     pub hosted: bool,
+    /// The hosted squad builds directly ([`crate::cost_levers::direct`]):
+    /// every lane at most on the standard tier unless its work carries a
+    /// real risk, a broad change or the starter brand ([`direct`]).
+    pub direct: bool,
 }
 
 /// The tier design QA's policy picked for a design QA ticket.
@@ -134,6 +138,26 @@ pub struct Rule {
 
 /// What the rules ask for `w`. `None` for the PM, whose work keeps its own model.
 pub fn rule(w: &Work<'_>) -> Option<Rule> {
+    let r = table_rule(w)?;
+    Some(if w.hosted && w.direct { direct(r) } else { r })
+}
+
+/// A hosted squad that builds directly (2026-12-04, the founder's "price at Lovable's level"): a lane runs on the
+/// standard tier at most, unless its work carries a risk beyond shipping it (sign-in, payments, data, security,
+/// concurrency), changes one thing everywhere, or is the starter brand. Escalation stays the safety net: work that
+/// comes back wrong, or fails its self-check twice, runs a tier up ([`lowered`]); and the cheapest cells (light for a
+/// few words) are kept.
+fn direct(mut r: Rule) -> Rule {
+    let risky = r.risk.iter().any(|t| *t != RiskTag::Release);
+    let kept = risky || r.reason == TierReason::Broad || (r.reason == TierReason::Design && r.never_lower);
+    if !kept && r.tier > ModelTier::Standard {
+        r.tier = ModelTier::Standard;
+        r.never_lower = false;
+    }
+    r
+}
+
+fn table_rule(w: &Work<'_>) -> Option<Rule> {
     if w.role == crate::roles::PM {
         return None;
     }
@@ -912,7 +936,7 @@ mod tests {
     use super::*;
 
     fn work<'a>(role: &'a str, kind: TicketKind, title: &'a str, body: &'a str) -> Work<'a> {
-        Work { role, kind, title, body, label: None, design_qa: false, qa_tier: None, edits: !matches!(role, "qa" | "security" | "data" | "pm"), hosted: false }
+        Work { role, kind, title, body, label: None, design_qa: false, qa_tier: None, edits: !matches!(role, "qa" | "security" | "data" | "pm"), hosted: false, direct: false }
     }
 
     fn tier(role: &str, kind: TicketKind, title: &str, body: &str) -> (ModelTier, TierReason, bool) {
@@ -1373,6 +1397,30 @@ mod tests {
     fn hosted_tier(role: &str, kind: TicketKind, title: &str, body: &str) -> (ModelTier, TierReason, bool) {
         let r = rule(&Work { hosted: true, ..work(role, kind, title, body) }).unwrap();
         (r.tier, r.reason, r.never_lower)
+    }
+
+    #[test]
+    fn a_squad_that_builds_directly_runs_on_standard_unless_the_work_is_risky_or_broad() {
+        let direct = |role: &str, kind: TicketKind, title: &str, body: &str| rule(&Work { hosted: true, direct: true, ..work(role, kind, title, body) }).unwrap().tier;
+        // A new page, a feature, a design: standard (the table had them on strong or deep).
+        assert_eq!(hosted_tier("engineer", TicketKind::Code, "Build the dog walking booking page and deploy it", "One page, a form that saves bookings.").0, ModelTier::Deep);
+        assert_eq!(direct("engineer", TicketKind::Code, "Build the dog walking booking page and deploy it", "One page, a form that saves bookings."), ModelTier::Standard);
+        assert_eq!(direct("engineer", TicketKind::Code, "Add a contact form to the site", ""), ModelTier::Standard);
+        assert_eq!(direct("designer", TicketKind::Code, "Design the pricing page", ""), ModelTier::Standard);
+        // A few words stay on the cheapest tier.
+        assert_eq!(direct("engineer", TicketKind::Code, "Fix a typo in the hero", ""), ModelTier::Light);
+        // Risk, a broad change and security keep the table.
+        assert_eq!(direct("engineer", TicketKind::Code, "Add sign-in with email", ""), ModelTier::Deep);
+        assert_eq!(direct("engineer", TicketKind::Code, "Take payments with Stripe and deploy", ""), ModelTier::Deep);
+        assert_eq!(direct("engineer", TicketKind::Code, "Refactor the layout across all pages", ""), ModelTier::Deep);
+        assert_eq!(direct("security", TicketKind::Task, "Review the session token storage", ""), ModelTier::Deep);
+        // Escalation still reaches Opus: lowered, raised on its first send-back.
+        let r = rule(&Work { hosted: true, direct: true, ..work("engineer", TicketKind::Code, "Add a contact form to the site", "") }).unwrap();
+        let c = choose(None, Some(&r), &CLAUDE, ModelChoice::QualityFirst);
+        assert_eq!(c.model.as_deref(), Some("sonnet"));
+        assert!(lowered(&c.ticket, true));
+        let up = step_up(&c.ticket).unwrap();
+        assert_eq!(choose(Some(&up), Some(&r), &CLAUDE, ModelChoice::QualityFirst).model.as_deref(), Some("opus"));
     }
 
     #[test]

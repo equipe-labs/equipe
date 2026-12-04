@@ -6291,7 +6291,7 @@ runbooks and reports live there, and work across the projects or on running them
         // rule a release added reaches it here too (`standing_rules`). Said once per conversation, then only as they change.
         if let Some(squad) = self.sessions.get(&id).filter(|s| s.is_pm() && s.work.is_none()).and_then(|s| s.squad.clone()) {
             let hands_off = self.autonomy_mode(&squad) == equipe_protocol::autonomy::Autonomy::Full;
-            parts.push(turn_context::Part::told(crate::standing_rules::KEY, Some(crate::standing_rules::block(hands_off))));
+            parts.push(turn_context::Part::told(crate::standing_rules::KEY, Some(crate::standing_rules::block_for(hands_off, cost_levers::direct()))));
         }
         // The blocks in front, as this conversation has been told them so far.
         let (prompt, mut context_parts) = if parts.is_empty() { (body.clone(), Vec::new()) } else { self.compose_turn(id, &parts, &body) };
@@ -6768,6 +6768,14 @@ runbooks and reports live there, and work across the projects or on running them
                 let binary = self.config.claude_binary.clone();
                 let lang = self.config.lang;
                 let mut model = session.model.clone();
+                // A hosted squad that builds directly: the PM's desk turns on the standard model, one model for the
+                // whole conversation so its cache holds, unless the person chose the PM's model (`cost_levers::direct`).
+                if let Some(m) = session.member.as_ref().filter(|_| session.is_pm() && session.work.is_none()) {
+                    let chose = session.squad.as_deref().and_then(|s| self.journals.get(s)).is_some_and(|j| j.person_models().contains(&m.name));
+                    if let Some(pick) = cost_levers::direct_pm_model(cost_levers::direct(), true, chose) {
+                        model = Some(pick.to_owned());
+                    }
+                }
                 // A model on an Anthropic-compatible provider: Claude Code runs on it
                 // with the provider's endpoint and key, for this turn's process only.
                 let on_provider = match self.claude_provider(model.as_deref()) {
@@ -6835,11 +6843,15 @@ runbooks and reports live there, and work across the projects or on running them
                         None => self.cache_short.remove(&id),
                     };
                     if let Some(m) = &session.member {
-                        let added = format!(
+                        let mut added = format!(
                             "{}\n{}",
                             cost_levers::headers(&m.name, &m.role, ticket.map(u64::from), kind),
                             cost_levers::cache_headers(resume.as_deref(), short)
                         );
+                        // Why a PM turn nobody spoke for ran: the ledger keeps it, so the next study can count wakes by cause.
+                        if kind == cost_levers::TurnKind::PmWake {
+                            added.push_str(&format!("\nx-equipe-wake: {}", cost_levers::wake_cause(&prompt)));
+                        }
                         let at = env.iter().position(|(k, _)| k == "ANTHROPIC_CUSTOM_HEADERS");
                         let existing = at.map(|i| env.remove(i).1).or_else(|| std::env::var("ANTHROPIC_CUSTOM_HEADERS").ok());
                         env.push(("ANTHROPIC_CUSTOM_HEADERS".to_owned(), cost_levers::merged(existing.as_deref(), &added)));
