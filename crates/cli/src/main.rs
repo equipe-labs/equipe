@@ -22,6 +22,7 @@ mod design_session;
 mod design_taste;
 mod layout_check;
 mod precheck_cache;
+mod quick_edit;
 mod design_system;
 mod desktop;
 mod disk;
@@ -450,6 +451,12 @@ enum Command {
     /// What an AWS CLI profile's credential_process runs (login autopilot sets it up)
     #[command(hide = true)]
     Credential { kind: String, name: String },
+    /// The quick-edit lane by hand: route a message, measure its prompt, run it on a project, run its graded scenarios
+    #[command(hide = true)]
+    QuickEdit {
+        #[command(subcommand)]
+        action: quick_edit::QuickEditAction,
+    },
     /// The PM's briefs: a second opinion on one from the other engine
     Brief {
         #[command(subcommand)]
@@ -932,6 +939,7 @@ async fn run(cli: Cli) -> ExitCode {
         Command::Mcp { .. } => Err(Failure::new(t!("mcp.usage"))),
         // Answered in `main`, before anything starts.
         Command::Hook { .. } => Ok(()),
+        Command::QuickEdit { action } => quick_edit::run(action).await.map_err(Failure::new),
         Command::Desktop { action } => desktop::run(action.map(|a| match a {
             DesktopAction::Setup { sign } => desktop::Action::Setup { sign },
             DesktopAction::Status => desktop::Action::Status,

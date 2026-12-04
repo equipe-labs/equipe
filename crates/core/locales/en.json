@@ -1081,5 +1081,8 @@
   "role_name.pm": "PM",
   "news.set_aside": "equipe set T-{id} aside while the team's credits ran out · {title}. It goes on when you're back.",
   "news.set_aside_stop": "Paused “{words}” because the team's credits ran out. It goes on when you're back.",
-  "news.set_aside_back": "Back on the board now that you're here: “{words}”."
+  "news.set_aside_back": "Back on the board now that you're here: “{words}”.",
+  "quick_edit.visible_words": "heading|headline|title|subtitle|text|copy|wording|word|words|sentence|tagline|label|button|colour|color|background|font|bold|italic|size|bigger|smaller|larger|spacing|space|padding|margin|gap|align|center|centre|image|photo|picture|logo|icon|banner|hero|footer|header|section|paragraph|typo|caption|border|rounded|corner|corners|shadow|darker|lighter",
+  "quick_edit.risky_words": "login|log in|sign in|sign-in|signup|sign up|password|account|payment|checkout|stripe|subscription|database|data|api|server|backend|auth|permission|admin|send email|send an email|notification|integration|webhook|bookings|cart|order|orders|inventory|users|security|delete|migrate|search|calendar|map",
+  "quick_edit.broad_words": "new page|another page|add a page|whole site|entire site|every page|all pages|redesign|rebuild|feature|dashboard|from scratch|doesn't work|does not work|not working|broken|bug|error|crash|slow|animation|translate|why|how do|how does|what is|what's"
 }

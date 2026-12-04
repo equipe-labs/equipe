@@ -1081,5 +1081,8 @@
   "role_name.pm": "PM",
   "news.set_aside": "equipe pausó T-{id} porque se acabaron los créditos del equipo · {title}. Sigue cuando vuelvas.",
   "news.set_aside_stop": "Pausado “{words}” porque se acabaron los créditos del equipo. Sigue cuando vuelvas.",
-  "news.set_aside_back": "De vuelta ahora que estás aquí: “{words}”."
+  "news.set_aside_back": "De vuelta ahora que estás aquí: “{words}”.",
+  "quick_edit.visible_words": "título|encabezado|subtítulo|texto|frase|palabra|palabras|eslogan|etiqueta|botón|color|fondo|fuente|letra|negrita|tamaño|más grande|más pequeño|espacio|espaciado|margen|alinear|centrar|imagen|foto|logo|logotipo|icono|banner|pie de página|cabecera|sección|párrafo|errata|borde|redondeado|esquinas|sombra|más oscuro|más claro",
+  "quick_edit.risky_words": "iniciar sesión|registro|registrarse|contraseña|cuenta|pago|pagos|suscripción|base de datos|datos|servidor|backend|permiso|administrador|enviar correo|notificación|integración|reservas|carrito|pedido|pedidos|inventario|usuarios|seguridad|borrar|eliminar|buscar|búsqueda|calendario|mapa",
+  "quick_edit.broad_words": "nueva página|otra página|añadir una página|todo el sitio|todas las páginas|rediseño|rediseñar|función|funcionalidad|panel|desde cero|no funciona|roto|error|fallo|lento|animación|traducir|por qué|cómo funciona|qué es"
 }

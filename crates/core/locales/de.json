@@ -1081,5 +1081,8 @@
   "role_name.pm": "PM",
   "news.set_aside": "equipe hat T-{id} pausiert, weil das Guthaben des Teams aufgebraucht war · {title}. Es geht weiter, wenn du zurück bist.",
   "news.set_aside_stop": "„{words}“ pausiert, weil das Guthaben des Teams aufgebraucht war. Es geht weiter, wenn du zurück bist.",
-  "news.set_aside_back": "Wieder dran, jetzt wo du da bist: „{words}“."
+  "news.set_aside_back": "Wieder dran, jetzt wo du da bist: „{words}“.",
+  "quick_edit.visible_words": "überschrift|titel|untertitel|text|wortlaut|wort|satz|slogan|beschriftung|button|schaltfläche|knopf|farbe|hintergrund|schrift|schriftart|fett|größe|größer|kleiner|abstand|innenabstand|rand|ausrichten|zentrieren|bild|foto|logo|symbol|banner|fußzeile|kopfzeile|abschnitt|absatz|tippfehler|rahmen|abgerundet|ecken|schatten|dunkler|heller",
+  "quick_edit.risky_words": "anmeldung|anmelden|einloggen|registrierung|passwort|konto|zahlung|bezahlung|kasse|abonnement|datenbank|daten|server|backend|berechtigung|admin|e-mail senden|benachrichtigung|integration|buchungen|warenkorb|bestellung|lager|benutzer|sicherheit|löschen|suche|kalender|karte",
+  "quick_edit.broad_words": "neue seite|seite hinzufügen|ganze website|alle seiten|neu gestalten|redesign|funktion|dashboard|von grund auf|funktioniert nicht|kaputt|fehler|absturz|langsam|animation|übersetzen|warum|wie funktioniert|was ist"
 }
