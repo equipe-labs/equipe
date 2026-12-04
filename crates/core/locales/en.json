@@ -275,6 +275,7 @@
   "news.accepted_home": "You accepted T-{id}; its work is in the squad's folder · {title}.",
   "news.back_to_proposal": "You put T-{id} back to a proposal · {title}.",
   "news.cancelled": "You cancelled T-{id} · {title}.",
+  "news.cancelled_by": "{by} cancelled T-{id} · {title}.",
   "news.cannot_start": "✗ T-{id} couldn't start for {name}: {reason}",
   "news.changes_declined": "You didn't send {tickets} back — it stays in review",
   "news.commented": "You commented on T-{id}: {text}",

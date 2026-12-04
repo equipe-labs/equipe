@@ -1810,8 +1810,8 @@ mod tests {
     fn an_action_waits_five_seconds_and_can_be_taken_back() {
         let t0 = Instant::now();
         let mut undo = Undo::default();
-        undo.push(1, "T-1".into(), vec![Command::Cancel { squad: "s".into(), ticket: 1 }], t0);
-        undo.push(2, "T-2".into(), vec![Command::Cancel { squad: "s".into(), ticket: 2 }], t0 + Duration::from_secs(2));
+        undo.push(1, "T-1".into(), vec![Command::Cancel { squad: "s".into(), ticket: 1, by: None }], t0);
+        undo.push(2, "T-2".into(), vec![Command::Cancel { squad: "s".into(), ticket: 2, by: None }], t0 + Duration::from_secs(2));
         assert_eq!(Undo::seconds_left(undo.latest().unwrap(), t0 + Duration::from_secs(2)), 5);
         assert_eq!(Undo::seconds_left(undo.latest().unwrap(), t0 + Duration::from_millis(2500)), 5, "rounded up");
         // The toast counts down at each whole second, and only then.

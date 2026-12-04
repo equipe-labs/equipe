@@ -1405,7 +1405,7 @@ impl Shell {
                 }
             },
             Act::Drop if self.can_act() => {
-                let command = equipe_core::protocol::Command::Cancel { squad: self.model.squad.clone(), ticket: id };
+                let command = equipe_core::protocol::Command::Cancel { squad: self.model.squad.clone(), ticket: id, by: None };
                 self.hold(id, t!("board.toast_drop", id = id), vec![command], cx);
                 done_words(act, merges, None).map(str::to_owned)
             }

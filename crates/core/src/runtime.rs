@@ -1018,6 +1018,7 @@ pub fn start_with(config: Config, seams: Seams) -> (Handle, UnboundedReceiver<Ev
         handed_in_sql: HashMap::new(),
         closing: HashMap::new(),
         closing_git: HashSet::new(),
+        cancel_by: HashMap::new(),
         gates: HashMap::new(),
         prechecks: HashMap::new(),
         disk: Default::default(),
@@ -1959,6 +1960,9 @@ struct Runtime {
     closing: HashMap<(String, TicketId), Closed>,
     /// Tickets the person closed whose git work runs off the loop now ([`Runtime::close_ticket`]).
     closing_git: HashSet<(String, TicketId)>,
+    /// Tickets being cancelled by someone other than the person
+    /// (`Command::Cancel`'s `by`): the closing line names them.
+    cancel_by: HashMap<(String, TicketId), String>,
     /// Accepted work whose project's checks run on its merge before it lands,
     /// by repository: the first of each runs off the loop, the rest wait
     /// their turn (`gate.rs`).
@@ -3393,7 +3397,7 @@ impl Runtime {
                 self.person_acted(&squad);
                 self.requeue(&squad, ticket, &operation, how).await
             }
-            Command::Cancel { squad, ticket } => self.cancel(&squad, ticket).await,
+            Command::Cancel { squad, ticket, by } => self.cancel(&squad, ticket, by).await,
             Command::CreateTicket { squad, draft } => self.person_creates(&squad, draft).await,
             Command::StopWork { squad, request, ticket, words, by } => self.person_stops(&squad, request, ticket, &words, crate::stops::by_equipe(by.as_deref())).await,
             Command::LiftStop { squad, stop, by } => self.lift_stop(&squad, stop, crate::stops::by_equipe(by.as_deref())),
@@ -8500,6 +8504,7 @@ todo); or drop it if it's no longer wanted.]"
         // Handed back: why, and what the PM is told to do about it.
         let mut handed_back: Option<(turn_end::Reason, String)> = None;
         // What the PM is told, in English, and what the person reads (`news`).
+        let mut cancelled_by: Option<String> = None;
         let (by, event, line, news) = match how {
             WorkEnd::HandedIn => {
                 self.tell(&squad, crate::telemetry::Happened::WorkHandedIn { kind: ticket.kind });
@@ -8593,7 +8598,13 @@ todo); or drop it if it's no longer wanted.]"
             }
             WorkEnd::Cancelled => {
                 ticket.status = TicketStatus::Cancelled;
-                ("you", "cancelled", format!("You cancelled T-{}", ticket.id), "news.cancelled")
+                match self.cancel_by.remove(&(squad.clone(), ticket.id)) {
+                    Some(who) => {
+                        cancelled_by = Some(who.clone());
+                        ("equipe", "cancelled", format!("{who} cancelled T-{}", ticket.id), "news.cancelled_by")
+                    }
+                    None => ("you", "cancelled", format!("You cancelled T-{}", ticket.id), "news.cancelled"),
+                }
             }
             WorkEnd::Left => {
                 ticket.status = TicketStatus::Todo;
@@ -8675,7 +8686,7 @@ todo); or drop it if it's no longer wanted.]"
         let ticket_id = ticket.id;
         let (about_id, about_title) = about.unwrap_or_else(|| (ticket.id, ticket.title.clone()));
         let to = to.or_else(|| ticket.owner.clone()).unwrap_or_default();
-        let shown = self.said(news, &[("id", about_id.to_string()), ("name", name.clone()), ("title", about_title), ("to", to)]);
+        let shown = self.said(news, &[("id", about_id.to_string()), ("name", name.clone()), ("title", about_title), ("to", to), ("by", cancelled_by.unwrap_or_default())]);
         self.publish(Event::TicketChanged { squad: squad.clone(), ticket });
         let of = self.sessions.get(&id).and_then(|s| s.run_of);
         self.publish(Event::WorkEnded { session: id, ticket: ticket_id, of });
@@ -8997,15 +9008,25 @@ with what else waits.]"
         let verb = if status == TicketStatus::Done { "accepted" } else { "cancelled" };
         // equipe's own stop while credits ran out: equipe set it aside, the person did nothing.
         let aside = self.setting_aside && status != TicketStatus::Done;
+        // Cancelled by someone other than the person (`Command::Cancel`'s `by`): named, never "You".
+        let by = if status == TicketStatus::Done { None } else { self.cancel_by.remove(&(squad.to_owned(), ticket.id)) };
         if let Some(journal) = self.journal(squad) {
             let _ = journal.save_ticket(&ticket);
             let _ = journal.set_ticket_work(ticket.id, &TicketWork { worktree: None, ..saved });
-            let _ = if aside { journal.ticket_event(ticket.id, "equipe", "set aside", "the team's credits ran out") } else { journal.ticket_event(ticket.id, "you", verb, "") };
+            let _ = if aside {
+                journal.ticket_event(ticket.id, "equipe", "set aside", "the team's credits ran out")
+            } else if let Some(who) = &by {
+                journal.ticket_event(ticket.id, "equipe", verb, who)
+            } else {
+                journal.ticket_event(ticket.id, "you", verb, "")
+            };
         }
         let in_home = status == TicketStatus::Done && ticket.kind.in_home();
         let landed = if in_home { "; its work is in the squad's folder" } else { "" };
         let line = if aside {
             format!("equipe set T-{} aside: the team's credits ran out · {}.", ticket.id, ticket.title)
+        } else if let Some(who) = &by {
+            format!("{who} {verb} T-{}{landed} · {}.", ticket.id, ticket.title)
         } else {
             format!("You {verb} T-{}{landed} · {}.", ticket.id, ticket.title)
         };
@@ -9013,9 +9034,10 @@ with what else waits.]"
             TicketStatus::Done if in_home => "news.accepted_home",
             TicketStatus::Done => "news.accepted",
             _ if aside => "news.set_aside",
+            _ if by.is_some() => "news.cancelled_by",
             _ => "news.cancelled",
         };
-        let shown = self.said(news, &[("id", ticket.id.to_string()), ("title", ticket.title.clone())]);
+        let shown = self.said(news, &[("id", ticket.id.to_string()), ("title", ticket.title.clone()), ("by", by.unwrap_or_default())]);
         // Its lane has ended: publishing it closed clears the temporary folder it worked in, not the merge.
         self.publish(Event::TicketChanged { squad: squad.to_owned(), ticket });
         self.brief_pm(squad, line, Some(shown));
@@ -9558,8 +9580,9 @@ It starts when {owner} is free."
         ticket
     }
 
-    async fn cancel(&mut self, squad: &str, ticket: TicketId) {
+    async fn cancel(&mut self, squad: &str, ticket: TicketId, by: Option<String>) {
         self.drop_design_qa(squad, ticket);
+        let by = by.map(|b| b.trim().chars().take(40).collect::<String>()).filter(|b| !b.is_empty());
         let Some(found) = self.find_ticket(squad, ticket) else {
             return;
         };
@@ -9569,6 +9592,9 @@ It starts when {owner} is free."
         if found.status.is_closed() {
             let message = say!(self, "error.already_closed", id = ticket, status = crate::i18n::label::status(self.config.lang, found.status));
             return self.squad_error(squad, message);
+        }
+        if let Some(by) = by {
+            self.cancel_by.insert((squad.to_owned(), ticket), by);
         }
         match self.worker_on(squad, ticket) {
             Some(id) => {
