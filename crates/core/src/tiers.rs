@@ -24,7 +24,7 @@
 //! | Risk tag (auth, payments, migration, security, concurrency, release) | deep | Opus · high | Sol · high |
 //! | Broad: a refactor, one change in many places | deep | Opus · high | Sol · high |
 //! | Design QA (squad policy `economy`, the default; `crate::design_qa::tier_for`) | standard; deep for a redesign, round 2+, or a precheck that needs judgment | Sonnet · medium (Opus · high) | Sol · low (Sol · high) |
-//! | QA, security review | standard for a narrow checklist or small diff (QA); else strong; deep with a risk tag (hosted QA: always standard) | Sonnet · medium / Opus · medium | Sol · low / Sol · medium |
+//! | QA, security review | standard for a narrow checklist or small diff (QA); else strong; deep with a risk tag | Sonnet · medium / Opus · medium | Sol · low / Sol · medium |
 //! | Design work | strong (the starter brand included, `crate::design_tier`, never lowered); standard for a small one | Opus · medium | Sol · medium |
 //! | A logo round (`crate::design_tier::logo_work`: the platform's `logo_round` does the work) | standard; a tier up after the person turns down two rounds | Sonnet · medium | Sol · low |
 //! | Code: a feature, an unclear spec, or several areas | strong | Opus · medium | Sol · medium |
@@ -38,7 +38,7 @@
 //! A hosted squad (on equipe credits, [`Work::hosted`]) differs in a few
 //! cells ([`hosted`]): a faithful copy (an imported site) and server-side
 //! work that is not a foundation run standard, deployed or not; a few words
-//! or a link run light; QA runs standard (risky work included). Screens a person sees keep the table's tiers. Its role defaults are
+//! or a link run light; QA without a risk tag but a release, and work labeled a fix, a chore or a check, run standard. Screens a person sees keep the table's tiers. Its role defaults are
 //! equipe's, not the person's, so they are no floor.
 //!
 //! The squad's choice [`ModelChoice::Best`] puts every lane on strong at
@@ -66,6 +66,7 @@
 
 use equipe_protocol::Engine;
 use equipe_protocol::TicketKind;
+use equipe_protocol::title::TicketLabel;
 use equipe_protocol::tiers::{ModelChoice, ModelTier, RiskTag, SendBackReason, TicketModel, TierBy, TierReason};
 
 /// The roles whose work is reviewing someone else's.
@@ -92,6 +93,9 @@ pub struct Work<'a> {
     pub kind: TicketKind,
     pub title: &'a str,
     pub body: &'a str,
+    /// What kind of work the ticket says it is: a fix, a chore, a check.
+    /// Read on hosted squads only ([`hosted`]); `None`: no label.
+    pub label: Option<TicketLabel>,
     /// It is a design QA ticket: a designer checks an engineer's screens.
     pub design_qa: bool,
     /// A design QA ticket's own tier, as the squad's policy reads it
@@ -212,10 +216,15 @@ pub fn rule(w: &Work<'_>) -> Option<Rule> {
 /// - shipping a copy or server work through the platform's deploy tool is a
 ///   step, not a release engineering job: standard, never lower;
 /// - a few words, a link, a status check run light, checked or not;
-/// - QA runs standard: it checks work against its
+/// - QA without a risk tag runs standard: it checks work against its
 ///   ticket's criteria (A/B of 2026-12-01, the squad tasks and
-///   `qa-planted-bug`), and risky QA too (QA runs only for risky changes there,
-///   2026-12-03); security keeps the table;
+///   `qa-planted-bug`), and so does QA whose only tag is a release (the
+///   builder's ticket it carries ends in the deploy tool); security and
+///   QA with any other risk keep the table;
+/// - work its ticket labels a fix, a chore or a check runs standard (a fix
+///   shipped live included; a chore or a check only with no risk tag):
+///   polish, a new screen, a refactor, a foundation or a broad change keeps
+///   the table;
 /// - a fix to screens that exist, or a designer's finished asset (a logo,
 ///   icons) put on them, runs standard, deployed or not: the look is
 ///   decided already (A/B of 2026-11-25: the same fixes for a fraction of
@@ -228,19 +237,16 @@ pub fn rule(w: &Work<'_>) -> Option<Rule> {
 /// tier, and escalation stays the safety net: work that comes back wrong
 /// runs one tier up.
 fn hosted(w: &Work<'_>, text: &str, risk: &[RiskTag]) -> Option<(ModelTier, TierReason)> {
-    // QA checks work against its ticket's criteria — it runs the flows (scripted, `qa_flow`), reads what they show, and
-    // reports — so the standard tier does it on a hosted squad, risky work included: on a hosted squad QA only runs at
-    // all for the risky changes (`crate::review_gate::qa_reason`), and a risk tag read from a review's own words
-    // ("deployed copy" reads as a release) put most of them on the deep tier for no gain (2026-11-26 – 12-02: 37 of
-    // 59 QA tickets on the deep or strong tier, at about six times the standard tier's cost per ticket, and the
-    // standard tier found real defects too). Security keeps the table: the deep tier with a risk.
-    if !w.design_qa && crate::roles::canonical(w.role) == "qa" {
+    let release_only = !risk.is_empty() && risk.iter().all(|r| *r == RiskTag::Release);
+    // QA checks work against its ticket's criteria — it runs the flows, reads what they show, and reports — so the
+    // standard tier does it on a hosted squad. A release alone doesn't change that: the builder's ticket a QA ticket
+    // carries ends in the platform's deploy tool. Every other risk tag keeps the deep tier; security keeps the table.
+    if !w.design_qa && crate::roles::canonical(w.role) == "qa" && (risk.is_empty() || release_only) {
         return Some((ModelTier::Standard, TierReason::Review));
     }
     if w.design_qa || REVIEWERS.contains(&w.role) || w.role == "designer" || w.kind == TicketKind::Action {
         return None;
     }
-    let release_only = !risk.is_empty() && risk.iter().all(|r| *r == RiskTag::Release);
     if !risk.is_empty() && !release_only {
         return None;
     }
@@ -258,11 +264,21 @@ fn hosted(w: &Work<'_>, text: &str, risk: &[RiskTag]) -> Option<(ModelTier, Tier
         && !refactor(text)
         && !polish(w.title)
         && (fix_of_screens(w.title) || applies_asset(w.title) || small_screen_edit(w.title));
+    // Labeled routine work: a fix (shipped live included), a chore or a check (with no risk at all), as its ticket says.
+    // Polish, a new screen, a refactor, a foundation or a broad change keeps the table's tier.
+    let labeled = match w.label {
+        Some(TicketLabel::Fix) => !polish(w.title),
+        Some(TicketLabel::Chore | TicketLabel::Check) => risk.is_empty(),
+        _ => false,
+    } && !foundation(text)
+        && !refactor(text)
+        && !wide_scope(text)
+        && !(feature(w.title) && on_screen(text));
     if wide_scope(text) && !settled {
         return None;
     }
     // Work a cheaper tier does as well: copying what exists, or the server side of a known stack.
-    let standard = settled || (code && !foundation(text) && (faithful_copy(text) || (server_side(w.role, text) && !on_screen(text))));
+    let standard = settled || labeled || (code && !foundation(text) && (faithful_copy(text) || (server_side(w.role, text) && !on_screen(text))));
     if release_only {
         // A new screen shipped live keeps the table's deep tier: on strong or standard the first versions came out plainer.
         return standard.then_some((ModelTier::Standard, TierReason::Risk));
@@ -870,7 +886,7 @@ mod tests {
     use super::*;
 
     fn work<'a>(role: &'a str, kind: TicketKind, title: &'a str, body: &'a str) -> Work<'a> {
-        Work { role, kind, title, body, design_qa: false, qa_tier: None, edits: !matches!(role, "qa" | "security" | "data" | "pm"), hosted: false }
+        Work { role, kind, title, body, label: None, design_qa: false, qa_tier: None, edits: !matches!(role, "qa" | "security" | "data" | "pm"), hosted: false }
     }
 
     fn tier(role: &str, kind: TicketKind, title: &str, body: &str) -> (ModelTier, TierReason, bool) {
@@ -1352,13 +1368,10 @@ mod tests {
         assert_eq!(hosted_tier("backend", TicketKind::Code, "Add sign-in with email", "").0, ModelTier::Deep);
         assert_eq!(hosted_tier("backend", TicketKind::Code, "Take payments with Stripe and deploy", "").0, ModelTier::Deep);
         assert_eq!(hosted_tier("designer", TicketKind::Code, "Create the design system", "").0, ModelTier::Strong);
-        // QA checks on the standard tier, risky work included; security keeps the table.
+        // QA checks on the standard tier; a risk keeps the deep one, and security keeps the table.
         assert_eq!(hosted_tier("qa", TicketKind::Task, "QA the booking flow", "").0, ModelTier::Standard);
         assert_eq!(tier("qa", TicketKind::Task, "QA the booking flow", "").0, ModelTier::Strong, "self-hosted squads keep the table");
-        assert_eq!(hosted_tier("qa", TicketKind::Task, "Test the checkout with Stripe payments", "").0, ModelTier::Standard);
-        assert_eq!(hosted_tier("qa", TicketKind::Task, "Test run: Parents can sign in", "Check it on the deployed copy").0, ModelTier::Standard);
-        assert_eq!(tier("qa", TicketKind::Task, "Test the checkout with Stripe payments", "").0, ModelTier::Deep, "self-hosted risky QA keeps the deep tier");
-        assert_eq!(hosted_tier("security", TicketKind::Task, "Review the session token storage", "").0, ModelTier::Deep, "security keeps the deep tier on a risk");
+        assert_eq!(hosted_tier("qa", TicketKind::Task, "Test the checkout with Stripe payments", "").0, ModelTier::Deep);
         assert_eq!(hosted_tier("security", TicketKind::Task, "Review the booking flow", "").0, tier("security", TicketKind::Task, "Review the booking flow", "").0);
         assert_eq!(hosted_tier("frontend", TicketKind::Code, "Refactor the layout across all pages", "").0, ModelTier::Deep);
         assert_eq!(hosted_tier("marketing", TicketKind::Action, "Reply on the forum", "").0, ModelTier::Strong);
@@ -1431,6 +1444,66 @@ mod tests {
         let up = step_up(&c.ticket).unwrap();
         let again = choose(Some(&up), Some(&api), &CLAUDE, ModelChoice::QualityFirst);
         assert_eq!(again.model.as_deref(), Some("opus"));
+    }
+
+    fn labeled_tier(hosted: bool, label: TicketLabel, role: &str, kind: TicketKind, title: &str, body: &str) -> ModelTier {
+        rule(&Work { hosted, label: Some(label), ..work(role, kind, title, body) }).unwrap().tier
+    }
+
+    #[test]
+    fn a_hosted_fix_chore_or_check_label_runs_standard_unless_risk_polish_or_a_new_screen() {
+        use TicketLabel::{Check, Chore, Fix};
+        // Routine labeled work that no title word catches: standard on a hosted squad, strong without its label.
+        for (label, kind, title) in [
+            (Fix, TicketKind::Code, "Handle empty rows in the CSV importer"),
+            (Chore, TicketKind::Code, "Update the build scripts"),
+            (Check, TicketKind::Task, "Confirm the booking emails go out"),
+        ] {
+            assert_eq!(labeled_tier(true, label, "engineer", kind, title, ""), ModelTier::Standard, "{title}");
+            assert_eq!(hosted_tier("engineer", kind, title, "").0, ModelTier::Strong, "{title}: unlabeled keeps the table");
+            assert_eq!(labeled_tier(false, label, "engineer", kind, title, ""), ModelTier::Strong, "{title}: self-hosted keeps the table");
+        }
+        // A fix shipped live is a step: standard; a chore or a check that releases keeps the table.
+        assert_eq!(labeled_tier(true, Fix, "engineer", TicketKind::Code, "Handle empty rows in the CSV importer and deploy", ""), ModelTier::Standard);
+        assert_eq!(labeled_tier(true, Chore, "engineer", TicketKind::Code, "Bump the version and deploy", ""), ModelTier::Deep);
+        // Every other risk keeps the deep tier, whatever the label.
+        assert_eq!(labeled_tier(true, Fix, "engineer", TicketKind::Code, "Handle the sign-in redirect", ""), ModelTier::Deep);
+        assert_eq!(labeled_tier(true, Chore, "engineer", TicketKind::Code, "Rotate the webhook secret", ""), ModelTier::Deep);
+        assert_eq!(labeled_tier(true, Fix, "engineer", TicketKind::Code, "Handle failed Stripe payments", ""), ModelTier::Deep);
+        assert_eq!(labeled_tier(true, Check, "engineer", TicketKind::Task, "Confirm the orders migration ran", ""), ModelTier::Deep);
+        // Polish, a new screen, a refactor or a foundation keeps the table; light stays light.
+        assert_eq!(labeled_tier(true, Fix, "frontend", TicketKind::Code, "Polish the description panel's fade", ""), ModelTier::Strong);
+        assert_eq!(labeled_tier(true, Fix, "frontend", TicketKind::Code, "Add a pricing section", ""), ModelTier::Strong);
+        assert_eq!(labeled_tier(true, Chore, "engineer", TicketKind::Code, "Refactor the job queue", ""), ModelTier::Deep);
+        assert_eq!(labeled_tier(true, Chore, "engineer", TicketKind::Code, "Set up the data model for bookings", ""), ModelTier::Strong);
+        assert_eq!(labeled_tier(true, Fix, "frontend", TicketKind::Code, "Fix a typo in the hero", ""), ModelTier::Light);
+        // Designers, reviews and actions never move for a label.
+        assert_eq!(labeled_tier(true, Fix, "designer", TicketKind::Code, "New empty states", ""), ModelTier::Strong);
+        assert_eq!(labeled_tier(true, Check, "security", TicketKind::Task, "Review T-5", TESTED), tier("security", TicketKind::Task, "Review T-5", TESTED).0);
+        assert_eq!(labeled_tier(true, Chore, "marketing", TicketKind::Action, "Reply on the forum", ""), ModelTier::Strong);
+        // On Sonnet first, and raised to Opus on a measured signal.
+        let chore = rule(&Work { hosted: true, label: Some(Chore), ..work("engineer", TicketKind::Code, "Update the build scripts", "") }).unwrap();
+        let c = choose(None, Some(&chore), &CLAUDE, ModelChoice::QualityFirst);
+        assert_eq!(c.model.as_deref(), Some("sonnet"));
+        assert_eq!(choose(Some(&step_up(&c.ticket).unwrap()), Some(&chore), &CLAUDE, ModelChoice::QualityFirst).model.as_deref(), Some("opus"));
+    }
+
+    #[test]
+    fn hosted_qa_of_work_that_ships_runs_standard_and_other_risk_stays_deep() {
+        // A QA ticket carries its builder's ticket, and building on a hosted squad ends in the deploy tool.
+        let body = "What it must do (its ticket):\nThe booking button works on phones. Once it lands, run deploy_site to put the release live.";
+        let qa = rule(&Work { hosted: true, ..work("qa", TicketKind::Task, "Review T-12 \"Fix the booking button\"", body) }).unwrap();
+        assert_eq!((qa.tier, qa.reason, qa.risk.as_slice()), (ModelTier::Standard, TierReason::Review, &[RiskTag::Release][..]), "the release is still read and shown");
+        assert_eq!(tier("qa", TicketKind::Task, "Review T-12 \"Fix the booking button\"", body).0, ModelTier::Deep, "self-hosted squads keep the table");
+        // Security, money, sign-in and data loss keep the deep tier, a release beside them or not.
+        for title in ["QA the Stripe checkout and deploy", "QA the sign-in flow", "Review the secrets storage", "Verify the orders migration"] {
+            assert_eq!(hosted_tier("qa", TicketKind::Task, title, body).0, ModelTier::Deep, "{title}");
+        }
+        assert_eq!(hosted_tier("security", TicketKind::Task, "Review T-12", body).0, tier("security", TicketKind::Task, "Review T-12", body).0, "security keeps the table");
+        // On Sonnet first, and raised to Opus on a measured signal.
+        let c = choose(None, Some(&qa), &CLAUDE, ModelChoice::QualityFirst);
+        assert_eq!(c.model.as_deref(), Some("sonnet"));
+        assert_eq!(choose(Some(&step_up(&c.ticket).unwrap()), Some(&qa), &CLAUDE, ModelChoice::QualityFirst).model.as_deref(), Some("opus"));
     }
 
     #[test]

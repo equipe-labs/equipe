@@ -102,10 +102,11 @@ impl SeenTurn {
     }
 }
 
-/// A turn a [`FakeLauncher`] answers: what it shows, in order, then how it ends.
+/// A turn a [`FakeLauncher`] answers: what it shows, in order, then how it
+/// ends (`None`: never — [`FakeLauncher::hold`]).
 struct Scripted {
     activity: Vec<Activity>,
-    outcome: equipe_providers::Result<claude_code::Turn>,
+    outcome: Option<equipe_providers::Result<claude_code::Turn>>,
 }
 
 #[derive(Default)]
@@ -137,7 +138,12 @@ impl FakeLauncher {
 
     /// Queue the next turn: it shows `activity` in order, then ends with `outcome`.
     pub fn answer(&self, activity: Vec<Activity>, outcome: equipe_providers::Result<claude_code::Turn>) {
-        self.script().next.push_back(Scripted { activity, outcome });
+        self.script().next.push_back(Scripted { activity, outcome: Some(outcome) });
+    }
+
+    /// Queue a turn that never ends: as one a daemon stopped mid-way leaves.
+    pub fn hold(&self) {
+        self.script().next.push_back(Scripted { activity: Vec::new(), outcome: None });
     }
 
     /// Every turn asked so far, oldest first.
@@ -176,7 +182,10 @@ impl EngineLauncher for FakeLauncher {
             for one in activity {
                 on_activity(one);
             }
-            outcome
+            match outcome {
+                Some(outcome) => outcome,
+                None => std::future::pending().await,
+            }
         })
     }
 }

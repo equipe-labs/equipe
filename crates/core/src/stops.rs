@@ -17,8 +17,11 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 /// The board tool a member stops a kind of work with, when the person said so.
 pub const STOP_WORK: &str = "stop_work";
 
-/// The platform's tools that put work on the live site: refused while all work is paused.
-pub const GOES_LIVE: [&str; 2] = ["deploy_site", "promote_version"];
+/// The platform's tools that put work on the live site: refused while all
+/// work is paused, or the person was promised a look first. `deploy_main`
+/// puts landed main live. A rollback (`rollback_site`) isn't one: it puts a
+/// version back that was live already, so under a pause it asks the person.
+pub const GOES_LIVE: [&str; 3] = ["deploy_site", "promote_version", "deploy_main"];
 
 /// At most this many terms are taken from a chain's titles.
 const TERMS_TAKEN: usize = 2;

@@ -147,6 +147,32 @@ async fn tool(handle: &Handle, member: &str, name: &str, arguments: serde_json::
     handle.tool(ToolCall { run: None, squad: "acme".into(), member: member.into(), name: name.into(), arguments }).await
 }
 
+/// What a member's permission request comes to: the verdict it got at once
+/// (`allow` or `deny`, with its message), or `asked` — a card put to the
+/// person, answered no here.
+async fn permission(handle: &Handle, events: &mut UnboundedReceiver<Event>, member: &str, tool_name: &str, input: serde_json::Value) -> (String, String) {
+    let (asker, member) = (handle.clone(), member.to_owned());
+    let arguments = json!({ "tool_name": tool_name, "input": input, "tool_use_id": "t" });
+    let mut call = tokio::spawn(async move { tool(&asker, &member, "approve", arguments).await });
+    let said = |result: ToolResult| {
+        let verdict: serde_json::Value = serde_json::from_str(&result.text).unwrap();
+        (verdict["behavior"].as_str().unwrap_or_default().to_owned(), verdict["message"].as_str().unwrap_or_default().to_owned())
+    };
+    let wait = async {
+        loop {
+            tokio::select! {
+                done = &mut call => return said(done.unwrap()),
+                Some(event) = events.recv() => if let Event::ApprovalRequested { squad, approval } = event {
+                    handle.send(Command::Decide { squad, approval: approval.id, decision: equipe_core::protocol::Decision::Deny, words: None, said: None });
+                    let _ = (&mut call).await;
+                    return ("asked".to_owned(), String::new());
+                },
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), wait).await.expect("the request was answered or put to the person")
+}
+
 /// A tool call from the run of `ticket`, as its board server makes it.
 async fn tool_on(handle: &Handle, member: &str, ticket: u32, name: &str, arguments: serde_json::Value) -> ToolResult {
     let snapshot = handle.snapshot("acme").await;
@@ -771,5 +797,106 @@ async fn a_qa_review_of_work_asked_after_a_pause_starts_while_the_pause_holds_th
         })
         .expect("a QA review ticket");
     until(&mut events, |e| matches!(e, Event::WorkStarted { ticket, .. } if *ticket == review)).await;
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_pause_of_all_work_keeps_the_site_off_live_but_lets_a_preview_be_made() {
+    // SAFETY: as above.
+    unsafe { std::env::set_var("EQUIPE_REQUEST_SETTLE", "0") };
+    let repo = repo();
+    let home = scratch("home");
+    squads::create(&home, "acme", &repo).unwrap();
+    let (claude, _calls) = recording_claude();
+    let (handle, mut events) = runtime::start(config(&claude, &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+    handle.send(Command::Submit { session: 1, text: "Please pause all work right now and don't start anything new.\n(LONG)".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::UserMessage { session: 1, .. })).await;
+    let paused = tool(&handle, "pm", "stop_work", json!({ "words": "pause everything", "scope": "all" })).await;
+    assert!(!paused.is_error && paused.text.contains("Paused all work as S-1"), "{paused:?}");
+
+    // Nothing goes live until they say go: landed main (`deploy_main`) included.
+    for tool_name in ["mcp__equipe-platform__deploy_site", "mcp__equipe-platform__promote_version", "mcp__equipe-platform__deploy_main"] {
+        let (behavior, message) = permission(&handle, &mut events, "frontend", tool_name, json!({})).await;
+        assert_eq!(behavior, "deny", "{tool_name}");
+        assert!(message.contains("paused all the team's work (S-1)"), "{message}");
+    }
+    // A preview and a rollback aren't refused: each is the person's card (tests/hosted_deploys.rs: on a hosted machine too).
+    for (tool_name, input) in [("mcp__equipe-platform__deploy_site", json!({ "preview": true })), ("mcp__equipe-platform__rollback_site", json!({}))] {
+        let (behavior, message) = permission(&handle, &mut events, "frontend", tool_name, input).await;
+        assert_eq!(behavior, "asked", "{tool_name}: {message}");
+    }
+    handle.shutdown().await;
+}
+
+/// A member's `ask_person`: answered at once, or put to the person as a card
+/// of its kind (answered no here).
+async fn person_asked(handle: &Handle, events: &mut UnboundedReceiver<Event>, arguments: serde_json::Value) -> Result<ToolResult, equipe_core::protocol::autonomy::Kind> {
+    let asker = handle.clone();
+    let mut call = tokio::spawn(async move { tool(&asker, "frontend", "ask_person", arguments).await });
+    let wait = async {
+        loop {
+            tokio::select! {
+                done = &mut call => return Ok(done.unwrap()),
+                Some(event) = events.recv() => if let Event::ApprovalRequested { squad, approval } = event {
+                    let kind = approval.ask.as_ref().expect("a kind").kind;
+                    handle.send(Command::Decide { squad, approval: approval.id, decision: equipe_core::protocol::Decision::Deny, words: None, said: None });
+                    let _ = (&mut call).await;
+                    return Err(kind);
+                },
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), wait).await.expect("answered or put to the person")
+}
+
+#[tokio::test]
+async fn on_a_squad_running_on_its_own_a_platform_deploy_its_policy_lets_go_ahead_is_never_put_to_the_person() {
+    use equipe_core::protocol::autonomy::{Autonomy, Kind, Level};
+    let repo = repo();
+    let home = scratch("home");
+    squads::create(&home, "acme", &repo).unwrap();
+    let (claude, _calls) = recording_claude();
+    let (handle, mut events) = runtime::start(config(&claude, &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+    let deploy = json!({ "action": "Deploy the new home page to the live site", "why": "it is checked", "kind": "deploy", "system": "equipe-platform" });
+    let by_tool = json!({ "action": "Put the new home page live with deploy_site", "why": "it is checked", "kind": "deploy" });
+
+    // A developer's squad: put to the person, as ever.
+    assert_eq!(person_asked(&handle, &mut events, deploy.clone()).await.err(), Some(Kind::Deploy), "standard autonomy asks");
+
+    // On its own, platform deploys just done by its policy (the default): not asked.
+    handle.send(Command::SetAutonomyMode { squad: "acme".into(), mode: Autonomy::Full });
+    until(&mut events, |e| matches!(e, Event::AutonomyChanged { state, .. } if state.mode == Autonomy::Full)).await;
+    for request in [&deploy, &by_tool] {
+        let said = person_asked(&handle, &mut events, request.clone()).await.expect("not put to the person");
+        assert!(!said.is_error && said.text.starts_with("Not asked") && said.text.contains("deploy_site"), "{said:?}");
+        assert!(said.text.contains("only the squad's managed platform deploys") && said.text.contains("NOT approved"), "says it covers nothing else: {said:?}");
+    }
+    // A deploy anywhere else — a store, another host — is the person's card, however it is worded.
+    for (action, system) in [
+        ("Deploy the build to Steam", None),
+        ("Submit to Google Play", None),
+        ("Deploy to Cloudflare Pages", None),
+        ("Deploy the new home page to the live site", None),
+        ("Deploy the site with deploy_site", Some("cloudflare")),
+    ] {
+        let mut request = json!({ "action": action, "why": "it is checked", "kind": "deploy" });
+        if let Some(system) = system {
+            request["system"] = json!(system);
+        }
+        assert!(person_asked(&handle, &mut events, request).await.is_err(), "{action} ({system:?}): a card");
+    }
+    // What else it does on the floor still asks.
+    let with_money = json!({ "action": "Deploy the site and buy the domain for it", "why": "-", "kind": "deploy", "system": "equipe-platform" });
+    assert_eq!(person_asked(&handle, &mut events, with_money).await.err(), Some(Kind::Money), "money named: asked");
+
+    // The person keeps deploys for themselves: asked again.
+    handle.send(Command::SetAutonomy { squad: "acme".into(), kind: Kind::Deploy, level: Level::Ask });
+    until(&mut events, |e| matches!(e, Event::AutonomyChanged { state, .. } if state.policy.deploy == Level::Ask)).await;
+    assert_eq!(person_asked(&handle, &mut events, deploy).await.err(), Some(Kind::Deploy), "deploys ask the person");
+    assert_eq!(person_asked(&handle, &mut events, by_tool).await.err(), Some(Kind::Deploy), "deploys ask the person");
     handle.shutdown().await;
 }

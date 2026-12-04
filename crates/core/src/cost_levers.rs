@@ -61,7 +61,13 @@
 //!   the member's latest turn may be another conversation's, or a turn a
 //!   daemon swap cut off before it was counted, and an hour's request right
 //!   after a 5-minute one rewrote the whole conversation (hosted PMs, a week
-//!   to 2026-12-01: four of them, all on waking into an engine update). The
+//!   to 2026-12-01: four of them, all on waking into an engine update). A
+//!   conversation equipe starts over (the PM's desk after an hour away), or
+//!   any new one after more than an hour, keeps the hour: kept 5 minutes for
+//!   the quiet or for another conversation's 5-minute turn, the next wake 6
+//!   to 59 minutes on found it gone and wrote it all again. A new
+//!   conversation's turn is kept as it begins ([`fresh_turn_key`]), so one a
+//!   daemon swap cut off before the engine named it still counts. The
 //!   ledger is told which conversation a call is on and the lifetime asked
 //!   ([`cache_headers`]), so a cold call's cause can be read from it.
 //! - **Claude Code's small model named** ([`small_model`]): behind the
@@ -250,13 +256,76 @@ pub fn subagent_model(kind: TurnKind, role: &str, lane_model: Option<&str>, pers
 /// Claude Code's model for subagents that name none.
 pub const SUBAGENT_MODEL_ENV: &str = "CLAUDE_CODE_SUBAGENT_MODEL";
 
-/// [`short_cache`] for a turn that goes on an engine conversation whose own
-/// last turn is known (`conversation`: its cache was 5 minutes, how long ago
-/// that turn ended — or began, if it never ended — and whether it never
-/// ended). A conversation's cache is its own: the member's other
-/// conversations (the PM has one per project and one for the team) say
-/// nothing of it, so the member's last turn (`idle`, `last_short`) is only
-/// the fallback for a conversation with no turn kept yet.
+/// The engine conversation a turn goes on, as its cache lifetime is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Conversation {
+    /// None to resume: a new engine conversation, with nothing of it in the
+    /// cache. `refreshed`: equipe started this desk's conversation over —
+    /// gone cold, full or asked (`refresh_desk`), or at its context budget
+    /// (`rotate_context`) — and no turn has begun on it yet, a daemon stop
+    /// between included ([`fresh_turn_key`]). `cut`: a new conversation's
+    /// turn begun earlier at this desk with no turn since in a conversation
+    /// of its own name — one the daemon stopped before the engine named it —
+    /// its cache was 5 minutes, and how long ago it began.
+    Fresh { refreshed: bool, cut: Option<(bool, u64)> },
+    /// One resumed, and how its own last turn kept the cache when known: its
+    /// cache was 5 minutes, how long ago that turn ended — or began, if it
+    /// never ended — and whether it never ended.
+    Resumed(Option<(bool, u64, bool)>),
+}
+
+/// Desk `session`'s marker in the journal's cache rows, for a conversation
+/// the engine hasn't named yet: written closed as equipe starts the desk over
+/// (`Journal::start_desk_over`), open as a new conversation's turn begins
+/// (`Journal::cache_turn_began`); dropped as that turn ends ([`FreshMarks`]
+/// says whether the marker is still that turn's) or as a turn goes on in a
+/// conversation of its own name.
+pub fn fresh_turn_key(session: impl std::fmt::Display) -> String {
+    format!("fresh:{session}")
+}
+
+/// Which turn wrote each desk's open [`fresh_turn_key`] marker, so a turn's
+/// end drops the marker only while it is still that turn's: an earlier
+/// turn's end, handled after a later turn began on the same desk, leaves the
+/// later one's in place for a daemon stop to find.
+#[derive(Debug, Default)]
+pub struct FreshMarks {
+    last: u64,
+    owner: std::collections::HashMap<u64, u64>,
+}
+
+impl FreshMarks {
+    /// A new conversation's turn began on desk `session`, writing its
+    /// marker: the turn's mark, to hand back as it ends.
+    pub fn began(&mut self, session: u64) -> u64 {
+        self.last += 1;
+        self.owner.insert(session, self.last);
+        self.last
+    }
+
+    /// The turn marked `mark` on desk `session` ended: whether the marker is
+    /// still its own, to drop.
+    pub fn ended(&mut self, session: u64, mark: u64) -> bool {
+        let own = self.owner.get(&session) == Some(&mark);
+        if own {
+            self.owner.remove(&session);
+        }
+        own
+    }
+
+    /// Desk `session` went on in a conversation of its own name: its marker
+    /// is dropped, no turn's any more.
+    pub fn resumed(&mut self, session: u64) {
+        self.owner.remove(&session);
+    }
+}
+
+/// [`short_cache`] for a turn on `conversation`. A conversation's cache is
+/// its own: the member's other conversations (the PM has one per project and
+/// one for the team) say nothing of it, so the member's last turn (`idle`,
+/// `last_short`) is only the fallback for a resumed conversation with no turn
+/// kept yet, and for a new one within the hour that equipe didn't just start
+/// over. A conversation equipe started over keeps the hour.
 ///
 /// An hour's request doesn't read what was written for 5 minutes, so while a
 /// 5-minute write may still be there the turn keeps 5 minutes. A turn that
@@ -264,15 +333,25 @@ pub const SUBAGENT_MODEL_ENV: &str = "CLAUDE_CODE_SUBAGENT_MODEL";
 /// waking does) may have called the model until moments ago: after it, 5
 /// minutes too, up to an hour — a 5-minute write that turns out to be gone
 /// costs less than an hour's, so nothing is lost either way.
-pub fn conversation_short_cache(kind: TurnKind, conversation: Option<(bool, u64, bool)>, idle: Option<u64>, last_short: bool) -> Option<bool> {
+pub fn conversation_short_cache(kind: TurnKind, conversation: Conversation, idle: Option<u64>, last_short: bool) -> Option<bool> {
     match conversation {
-        Some((short, since, open)) => {
+        Conversation::Resumed(Some((short, since, open))) => {
             if short && (since <= CACHE_SHORT || (open && since <= CACHE_HOUR)) && short_cache(kind, Some(since), true).is_some() {
                 return Some(true);
             }
             short_cache(kind, Some(since), short)
         }
-        None => short_cache(kind, idle, last_short),
+        Conversation::Resumed(None) => short_cache(kind, idle, last_short),
+        // A turn at this desk cut off within the hour: what it asked for, as after any turn that never ended.
+        Conversation::Fresh { cut: Some((short, since)), .. } if since <= CACHE_HOUR => conversation_short_cache(kind, Conversation::Resumed(Some((short, since, true))), idle, last_short),
+        // Started over: whatever the member's other conversations wrote moments ago, this one is
+        // written whole now, and its next turn reads it within the hour. On 5 minutes, a wake 6 to
+        // 59 minutes on found it gone and wrote it all again.
+        Conversation::Fresh { refreshed: true, .. } => short_cache(kind, None, false),
+        // Right after the member's 5-minute turn, 5 minutes still: an hour's request wouldn't
+        // read what that turn left. Past the hour nothing is left to read, and how long the
+        // member was away says nothing of when this conversation's next turn comes: the hour.
+        Conversation::Fresh { .. } => short_cache(kind, idle.filter(|&s| s <= CACHE_HOUR), last_short),
     }
 }
 
@@ -406,7 +485,7 @@ mod tests {
 
     #[test]
     fn a_conversation_keeps_the_lifetime_its_own_cache_was_written_for() {
-        let short = |conv, idle, last_short| conversation_short_cache(TurnKind::PmWake, conv, idle, last_short);
+        let short = |conv, idle, last_short| conversation_short_cache(TurnKind::PmWake, Conversation::Resumed(conv), idle, last_short);
         // Seconds after its own 5-minute turn: 5 minutes, whatever the member's other conversation did last.
         assert_eq!(short(Some((true, 25, false)), Some(5), false), Some(true));
         // A turn cut by a daemon swap 20 minutes after it began, 5 minutes: it may have called until just now.
@@ -421,7 +500,104 @@ mod tests {
         assert_eq!(short(None, Some(30), true), Some(true));
         assert_eq!(short(None, Some(30), false), Some(false));
         // Lanes keep Claude Code's own, whatever is known.
-        assert_eq!(conversation_short_cache(TurnKind::Ticket, Some((true, 25, true)), Some(5), true), None);
+        assert_eq!(conversation_short_cache(TurnKind::Ticket, Conversation::Resumed(Some((true, 25, true))), Some(5), true), None);
+    }
+
+    /// Whether a turn `gap` seconds after one that kept `before` (5 minutes:
+    /// `true`) and asking `now` writes the whole conversation again: the
+    /// earlier write is gone, or an hour's request can't read a 5-minute one.
+    fn cold(before: bool, gap: u64, now: bool) -> bool {
+        gap > if before { CACHE_SHORT } else { CACHE_HOUR } || (before && !now)
+    }
+
+    /// A PM back after more than an hour away has its desk conversation
+    /// started over (`refresh_desk`): nothing of it is cached, and its turn
+    /// writes it all whatever lifetime it asks. Kept 5 minutes because the
+    /// member's last turn was long ago, the next wake 6 to 59 minutes later
+    /// found it gone and wrote it all again, at the hour's price.
+    #[test]
+    fn a_fresh_conversation_after_a_long_quiet_is_written_once_not_twice() {
+        for kind in [TurnKind::Pm, TurnKind::PmWake, TurnKind::Desk] {
+            for (idle, last_short) in [(Some(CACHE_HOUR + 1), false), (Some(3 * CACHE_HOUR), true), (Some(30 * CACHE_HOUR), false)] {
+                let first = conversation_short_cache(kind, FRESH, idle, last_short).unwrap();
+                assert!(!first, "{kind:?} after {idle:?}: a new conversation keeps the hour, so the next wake reads it");
+                for gap in [6 * 60, 20 * 60, 59 * 60] {
+                    // The next wake goes by what the fresh turn kept, as the runtime records it at its end.
+                    let next = conversation_short_cache(kind, Conversation::Resumed(Some((first, gap, false))), Some(gap), false).unwrap();
+                    assert!(!cold(first, gap, next), "{kind:?}: the wake {gap}s after a fresh turn reads its cache");
+                }
+            }
+            // Within the hour it goes by the member's last turn, as before: right after a 5-minute
+            // write, 5 minutes, so as to read it; otherwise the hour.
+            assert_eq!(conversation_short_cache(kind, FRESH, Some(30), true), Some(true), "{kind:?}");
+            assert_eq!(conversation_short_cache(kind, FRESH, Some(20 * 60), true), Some(false), "{kind:?}");
+            assert_eq!(conversation_short_cache(kind, FRESH, None, false), Some(false), "{kind:?}");
+        }
+        // A resumed conversation back after its own cache is gone still writes at the 5-minute price,
+        // and one with nothing kept yet still goes by the member's last turn.
+        assert_eq!(conversation_short_cache(TurnKind::PmWake, Conversation::Resumed(Some((false, 2 * CACHE_HOUR, false))), None, false), Some(true));
+        assert_eq!(conversation_short_cache(TurnKind::PmWake, Conversation::Resumed(None), Some(2 * CACHE_HOUR), false), Some(true));
+        // Lanes keep Claude Code's own.
+        assert_eq!(conversation_short_cache(TurnKind::Ticket, FRESH, Some(2 * CACHE_HOUR), false), None);
+        assert_eq!(conversation_short_cache(TurnKind::Ticket, Conversation::Fresh { refreshed: true, cut: Some((true, 30)) }, Some(30), true), None);
+    }
+
+    /// A new conversation that equipe didn't start over and no turn of it was cut.
+    const FRESH: Conversation = Conversation::Fresh { refreshed: false, cut: None };
+
+    /// The PM's desk A, two hours quiet, is started over as it wakes; its
+    /// conversation B with the person wrote for 5 minutes 30 seconds before.
+    /// Going by the PM's latest turn — B's — A's new conversation kept 5
+    /// minutes, and its next wake ten minutes on found it gone and wrote it
+    /// all again at the hour's price.
+    #[test]
+    fn a_desk_started_over_keeps_the_hour_whatever_another_conversation_just_wrote() {
+        for kind in [TurnKind::Pm, TurnKind::PmWake, TurnKind::Desk] {
+            let refreshed = Conversation::Fresh { refreshed: true, cut: None };
+            let first = conversation_short_cache(kind, refreshed, Some(30), true).unwrap();
+            assert!(!first, "{kind:?}: started over, the hour");
+            let next = conversation_short_cache(kind, Conversation::Resumed(Some((first, 10 * 60, false))), Some(10 * 60), false).unwrap();
+            assert!(!cold(first, 10 * 60, next), "{kind:?}: the wake ten minutes on reads it");
+            assert_eq!(conversation_short_cache(kind, refreshed, Some(2 * CACHE_HOUR), false), Some(false), "{kind:?}");
+            // A desk opened anew, not started over, still reads what the member's 5-minute turn just left.
+            assert_eq!(conversation_short_cache(kind, FRESH, Some(30), true), Some(true), "{kind:?}");
+        }
+    }
+
+    /// A new conversation's turn that began and never ended — the daemon
+    /// stopped before the engine named the conversation — is kept as it began
+    /// ([`fresh_turn_key`]): the desk's next turn, a new conversation again,
+    /// asks for what that one wrote while it may still be there.
+    #[test]
+    fn a_new_conversations_turn_cut_off_before_it_was_named_still_counts() {
+        let after_cut = |cut, idle, last_short| conversation_short_cache(TurnKind::PmWake, Conversation::Fresh { refreshed: false, cut: Some(cut) }, idle, last_short);
+        // It kept the hour (started over): the hour, though another conversation just wrote for 5 minutes.
+        assert_eq!(after_cut((false, 90), Some(30), true), Some(false));
+        assert_eq!(after_cut((false, 50 * 60), Some(30), true), Some(false));
+        // It kept 5 minutes: 5 minutes, up to an hour on, as after any turn cut off.
+        assert_eq!(after_cut((true, 20 * 60), Some(20 * 60), false), Some(true));
+        // Over an hour ago: nothing of it is left, and the turn goes as any new conversation's.
+        assert_eq!(after_cut((true, 2 * CACHE_HOUR), Some(2 * CACHE_HOUR), true), Some(false));
+        assert_eq!(after_cut((false, 2 * CACHE_HOUR), Some(30), true), Some(true));
+        assert_eq!(fresh_turn_key(7), "fresh:7");
+    }
+
+    /// Turn A on desk 7 ends; before its end is handled, turn B begins there,
+    /// a new conversation's again, writing the desk's marker. A's end must
+    /// leave B's marker: a daemon stop while B runs would find nothing of it.
+    #[test]
+    fn a_turns_end_drops_the_desks_marker_only_while_it_is_its_own() {
+        let mut marks = FreshMarks::default();
+        let a = marks.began(7);
+        let b = marks.began(7);
+        let other = marks.began(8);
+        assert!(!marks.ended(7, a), "B's now");
+        assert!(marks.ended(7, b));
+        assert!(!marks.ended(7, b), "dropped once");
+        assert!(marks.ended(8, other), "each desk its own");
+        let c = marks.began(7);
+        marks.resumed(7);
+        assert!(!marks.ended(7, c), "dropped as the desk went on in a named conversation");
     }
 
     #[test]

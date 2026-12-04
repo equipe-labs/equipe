@@ -363,13 +363,13 @@ impl Runtime {
                 }
                 return;
             }
-            GateSeen::Deployed(verdict) => {
+            GateSeen::Deployed(to, verdict) => {
                 // A scripted run before this deploy was of another version.
                 if let Some(squad) = squad.as_deref() {
                     self.flows_seen.remove(&(squad.to_owned(), on));
                 }
                 let Some(work) = self.sessions.get_mut(&id).and_then(|s| s.work.as_mut()) else { return };
-                work.deployed = true;
+                work.deployed = Some(to);
                 work.qa = None;
                 let Some(seen) = verdict else { return };
                 seen
