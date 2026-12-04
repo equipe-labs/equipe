@@ -660,6 +660,12 @@ fn the_copy_and_colour_edit_is_graded_on_the_heading_and_the_button() {
     let css = std::fs::read_to_string(dir.join("public/styles.css")).unwrap().replace("background: #3d6b4f", "background: #e8742a");
     std::fs::write(dir.join("public/styles.css"), css).unwrap();
     let checks = tasks::edit_checks(dir);
+    for dark in ["#c2410c", "#c2541a"] {
+        let css = std::fs::read_to_string(dir.join("public/styles.css")).unwrap().replace("#e8742a", dark);
+        std::fs::write(dir.join("public/styles.css"), &css).unwrap();
+        assert!(tasks::edit_checks(dir).iter().any(|c| c.name.contains("orange") && c.ok), "a darker orange for white text counts: {dark}");
+        std::fs::write(dir.join("public/styles.css"), css.replace(dark, "#e8742a")).unwrap();
+    }
     assert!(checks.iter().filter(|c| c.name.contains("heading") || c.name.contains("orange")).all(|c| c.ok), "{:?}", checks.iter().map(|c| (c.name, c.ok)).collect::<Vec<_>>());
     let _ = std::fs::remove_dir_all(&root);
 }

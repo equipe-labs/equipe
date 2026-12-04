@@ -404,11 +404,22 @@ pub fn edit_checks(dir: &Path) -> Vec<Check> {
     let h1 = html.split("<h1").nth(1).and_then(|s| s.split("</h1>").next()).unwrap_or_default();
     checks.push(must("the heading says \"Find your class\"", h1.to_lowercase().contains("find your class"), h1.chars().take(120).collect::<String>()));
     let css = std::fs::read_to_string(dir.join("public/styles.css")).unwrap_or_default().to_lowercase();
-    let orange = css_colours(&css).iter().any(|&(r, g, b)| r >= 200 && g >= 80 && g <= 180 && b <= 90) || css.contains("orange");
+    let orange = css_colours(&css).iter().any(|&(r, g, b)| warm_orange(r, g, b)) || css.contains("orange");
     checks.push(must("the Book button is a warm orange", orange && !css.contains("background: #3d6b4f"), ""));
     let (ok, said) = run_in(dir, "node", &["-e", "require('./server.js')"], &[]);
     checks.push(should("the server still loads", ok || said.contains("EADDRINUSE"), tail(&said)));
     checks
+}
+
+/// An orange, light or dark (a darker one keeps white text readable): red leads, green well below it, blue lowest,
+/// at a hue between about 10 and 45 degrees.
+fn warm_orange(r: u8, g: u8, b: u8) -> bool {
+    let (r, g, b) = (f64::from(r), f64::from(g), f64::from(b));
+    if !(r >= 140.0 && r > g && g > b) {
+        return false;
+    }
+    let hue = 60.0 * (g - b) / (r - b);
+    (10.0..=45.0).contains(&hue)
 }
 
 /// Every `#rrggbb` (and `#rgb`) colour in `css`.
