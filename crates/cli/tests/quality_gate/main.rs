@@ -645,13 +645,32 @@ fn scratch(name: &str) -> PathBuf {
     dir.canonicalize().unwrap()
 }
 
+#[test]
+fn the_copy_and_colour_edit_is_graded_on_the_heading_and_the_button() {
+    if !have("node") {
+        return;
+    }
+    let root = scratch("edit");
+    let fx = tasks::setup(&task("squad-copy-colour"), &root);
+    let dir = fx.repo.as_ref().unwrap();
+    let failing: Vec<&str> = tasks::edit_checks(dir).into_iter().filter(|c| c.required && !c.ok).map(|c| c.name).collect();
+    assert!(failing.iter().any(|n| n.contains("heading")) && failing.iter().any(|n| n.contains("orange")), "as given, neither: {failing:?}");
+    let html = std::fs::read_to_string(dir.join("public/index.html")).unwrap().replace("<h1>Willow Yoga Studio</h1>", "<h1>Find your class</h1>");
+    std::fs::write(dir.join("public/index.html"), html).unwrap();
+    let css = std::fs::read_to_string(dir.join("public/styles.css")).unwrap().replace("background: #3d6b4f", "background: #e8742a");
+    std::fs::write(dir.join("public/styles.css"), css).unwrap();
+    let checks = tasks::edit_checks(dir);
+    assert!(checks.iter().filter(|c| c.name.contains("heading") || c.name.contains("orange")).all(|c| c.ok), "{:?}", checks.iter().map(|c| (c.name, c.ok)).collect::<Vec<_>>());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 fn task(name: &str) -> Task {
     *TASKS.iter().find(|t| t.name == name).unwrap()
 }
 
 #[test]
-fn there_are_twenty_tasks_across_the_roles_with_names_of_their_own() {
-    assert_eq!(TASKS.len(), 20);
+fn there_are_twenty_one_tasks_across_the_roles_with_names_of_their_own() {
+    assert_eq!(TASKS.len(), 21);
     let mut names: Vec<&str> = TASKS.iter().map(|t| t.name).collect();
     names.sort();
     names.dedup();
