@@ -149,6 +149,7 @@ mod withdraw;
 mod turn_budget;
 mod reply_guard;
 mod review_gate;
+mod self_check;
 pub use turn_end::turn_ending;
 use turn_end::{RunEnd, TurnEnds, TurnWatch};
 
@@ -970,6 +971,9 @@ pub fn start_with(config: Config, seams: Seams) -> (Handle, UnboundedReceiver<Ev
         codex_refused: HashMap::new(),
         model_refused_turns: HashSet::new(),
         count_checked: HashSet::new(),
+        self_check_through: HashSet::new(),
+        self_check_tries: HashMap::new(),
+        self_checked: HashMap::new(),
         engine_pages: HashMap::new(),
         tool_repeats: HashMap::new(),
         qa_budgets: HashMap::new(),
@@ -1010,10 +1014,12 @@ pub fn start_with(config: Config, seams: Seams) -> (Handle, UnboundedReceiver<Ev
         merge_retries_seeded: false,
         accepting: std::collections::HashSet::new(),
         handed_in_files: HashMap::new(),
+        flows_seen: HashMap::new(),
         handed_in_left: HashMap::new(),
         handed_in_sql: HashMap::new(),
         closing: HashMap::new(),
         closing_git: HashSet::new(),
+        cancel_by: HashMap::new(),
         gates: HashMap::new(),
         prechecks: HashMap::new(),
         disk: Default::default(),
@@ -1423,6 +1429,8 @@ type MergeResult = Result<(String, Option<Result<(), String>>), String>;
 
 enum Internal {
     Event(Box<Event>),
+    /// The design precheck run before a `submit_for_review` was taken ended (`self_check`).
+    SelfChecked(Box<self_check::SelfChecked>),
     /// A member's finished tool call showed its work ([`crate::flow::evidences_of`]),
     /// read from its whole answer before the screens' copy is cut.
     Evidence { session: SessionId, evidence: crate::flow::Evidence },
@@ -1838,6 +1846,12 @@ struct Runtime {
     model_refused_turns: HashSet<SessionId>,
     /// Hand-ins told once that their summary claims more than they show (`visuals::claimed_count`).
     count_checked: HashSet<(String, TicketId)>,
+    /// A member whose `submit_for_review` passed its precheck before the hand-in: its call goes through as asked (`self_check`).
+    self_check_through: HashSet<SessionId>,
+    /// How many times in a row each ticket's hand-in was refused in its turn by its own precheck (`self_check`).
+    self_check_tries: HashMap<(String, TicketId), u32>,
+    /// The precheck before each ticket's hand-in that passed, for the precheck after it to reuse (`self_check`).
+    self_checked: HashMap<(String, TicketId), self_check::Kept>,
     /// Each engine's sign-in page under way, as its tool handed it back.
     engine_pages: HashMap<Engine, String>,
     /// For each run, its latest tool call and how many times in a row it
@@ -1936,6 +1950,11 @@ struct Runtime {
     /// The files each ticket's branch changed when it was last handed in, by
     /// squad and ticket: what decides whether its member may land it (`runtime::flow`).
     handed_in_files: HashMap<(String, TicketId), Vec<String>>,
+    /// The last scripted flow run (`qa_check`'s `flows`) of a change, by its
+    /// squad and ticket: what lets a change skip QA's own run on a hosted
+    /// squad (`crate::review_gate::qa_reason`). Kept in memory: after a
+    /// restart QA runs, as it did before.
+    flows_seen: HashMap<(String, TicketId), crate::review_gate::FlowsSeen>,
     /// What a member said was left when it handed a ticket in (`submit_for_review`'s `left`), by squad and
     /// ticket: such work gets no design review and doesn't land by itself; the PM sees to its function first.
     handed_in_left: HashMap<(String, TicketId), String>,
@@ -1947,6 +1966,9 @@ struct Runtime {
     closing: HashMap<(String, TicketId), Closed>,
     /// Tickets the person closed whose git work runs off the loop now ([`Runtime::close_ticket`]).
     closing_git: HashSet<(String, TicketId)>,
+    /// Tickets being cancelled by someone other than the person
+    /// (`Command::Cancel`'s `by`): the closing line names them.
+    cancel_by: HashMap<(String, TicketId), String>,
     /// Accepted work whose project's checks run on its merge before it lands,
     /// by repository: the first of each runs off the loop, the rest wait
     /// their turn (`gate.rs`).
@@ -2256,6 +2278,7 @@ impl Wake {
             Wake::Internal(Internal::DesignRestore { .. }) => Borrowed("a design version to go back to"),
             Wake::Internal(Internal::Reviewed { .. }) => Borrowed("a Nemotron review"),
             Wake::Internal(Internal::Prechecked { .. }) => Borrowed("a design QA precheck"),
+            Wake::Internal(Internal::SelfChecked(_)) => Borrowed("a precheck before a hand-in"),
             Wake::Internal(Internal::ReviewPrechecked { .. }) => Borrowed("a daily design review's precheck of main"),
             Wake::Internal(Internal::SubagentHeard { .. }) => Borrowed("a subagent heard from"),
             Wake::Internal(Internal::Helper { .. }) => Borrowed("a helper's step"),
@@ -2628,6 +2651,7 @@ impl Runtime {
                 Internal::DesignRestore { squad, project, commit, version } => self.on_design_restore(squad, project, commit, version).await,
                 Internal::Reviewed { squad, ticket, member, result } => self.on_reviewed(&squad, ticket, member, result),
                 Internal::Prechecked { squad, qa, result, secs, loaded } => Box::pin(self.on_prechecked(&squad, qa, result, secs, loaded)).await,
+                Internal::SelfChecked(done) => Box::pin(self.on_self_checked(*done)).await,
                 Internal::ReviewPrechecked { squad, review, heads, secs } => Box::pin(self.on_review_prechecked(&squad, review, heads, secs)).await,
                 Internal::SubagentHeard { session, id } => {
                     self.engine_heard(session);
@@ -3379,7 +3403,7 @@ impl Runtime {
                 self.person_acted(&squad);
                 self.requeue(&squad, ticket, &operation, how).await
             }
-            Command::Cancel { squad, ticket } => self.cancel(&squad, ticket).await,
+            Command::Cancel { squad, ticket, by } => self.cancel(&squad, ticket, by).await,
             Command::CreateTicket { squad, draft } => self.person_creates(&squad, draft).await,
             Command::StopWork { squad, request, ticket, words, by } => self.person_stops(&squad, request, ticket, &words, crate::stops::by_equipe(by.as_deref())).await,
             Command::LiftStop { squad, stop, by } => self.lift_stop(&squad, stop, crate::stops::by_equipe(by.as_deref())),
@@ -8474,6 +8498,7 @@ todo); or drop it if it's no longer wanted.]"
         // Handed back: why, and what the PM is told to do about it.
         let mut handed_back: Option<(turn_end::Reason, String)> = None;
         // What the PM is told, in English, and what the person reads (`news`).
+        let mut cancelled_by: Option<String> = None;
         let (by, event, line, news) = match how {
             WorkEnd::HandedIn => {
                 self.tell(&squad, crate::telemetry::Happened::WorkHandedIn { kind: ticket.kind });
@@ -8567,7 +8592,13 @@ todo); or drop it if it's no longer wanted.]"
             }
             WorkEnd::Cancelled => {
                 ticket.status = TicketStatus::Cancelled;
-                ("you", "cancelled", format!("You cancelled T-{}", ticket.id), "news.cancelled")
+                match self.cancel_by.remove(&(squad.clone(), ticket.id)) {
+                    Some(who) => {
+                        cancelled_by = Some(who.clone());
+                        ("equipe", "cancelled", format!("{who} cancelled T-{}", ticket.id), "news.cancelled_by")
+                    }
+                    None => ("you", "cancelled", format!("You cancelled T-{}", ticket.id), "news.cancelled"),
+                }
             }
             WorkEnd::Left => {
                 ticket.status = TicketStatus::Todo;
@@ -8649,7 +8680,7 @@ todo); or drop it if it's no longer wanted.]"
         let ticket_id = ticket.id;
         let (about_id, about_title) = about.unwrap_or_else(|| (ticket.id, ticket.title.clone()));
         let to = to.or_else(|| ticket.owner.clone()).unwrap_or_default();
-        let shown = self.said(news, &[("id", about_id.to_string()), ("name", name.clone()), ("title", about_title), ("to", to)]);
+        let shown = self.said(news, &[("id", about_id.to_string()), ("name", name.clone()), ("title", about_title), ("to", to), ("by", cancelled_by.unwrap_or_default())]);
         self.publish(Event::TicketChanged { squad: squad.clone(), ticket });
         let of = self.sessions.get(&id).and_then(|s| s.run_of);
         self.publish(Event::WorkEnded { session: id, ticket: ticket_id, of });
@@ -8971,15 +9002,25 @@ with what else waits.]"
         let verb = if status == TicketStatus::Done { "accepted" } else { "cancelled" };
         // equipe's own stop while credits ran out: equipe set it aside, the person did nothing.
         let aside = self.setting_aside && status != TicketStatus::Done;
+        // Cancelled by someone other than the person (`Command::Cancel`'s `by`): named, never "You".
+        let by = if status == TicketStatus::Done { None } else { self.cancel_by.remove(&(squad.to_owned(), ticket.id)) };
         if let Some(journal) = self.journal(squad) {
             let _ = journal.save_ticket(&ticket);
             let _ = journal.set_ticket_work(ticket.id, &TicketWork { worktree: None, ..saved });
-            let _ = if aside { journal.ticket_event(ticket.id, "equipe", "set aside", "the team's credits ran out") } else { journal.ticket_event(ticket.id, "you", verb, "") };
+            let _ = if aside {
+                journal.ticket_event(ticket.id, "equipe", "set aside", "the team's credits ran out")
+            } else if let Some(who) = &by {
+                journal.ticket_event(ticket.id, "equipe", verb, who)
+            } else {
+                journal.ticket_event(ticket.id, "you", verb, "")
+            };
         }
         let in_home = status == TicketStatus::Done && ticket.kind.in_home();
         let landed = if in_home { "; its work is in the squad's folder" } else { "" };
         let line = if aside {
             format!("equipe set T-{} aside: the team's credits ran out · {}.", ticket.id, ticket.title)
+        } else if let Some(who) = &by {
+            format!("{who} {verb} T-{}{landed} · {}.", ticket.id, ticket.title)
         } else {
             format!("You {verb} T-{}{landed} · {}.", ticket.id, ticket.title)
         };
@@ -8987,9 +9028,10 @@ with what else waits.]"
             TicketStatus::Done if in_home => "news.accepted_home",
             TicketStatus::Done => "news.accepted",
             _ if aside => "news.set_aside",
+            _ if by.is_some() => "news.cancelled_by",
             _ => "news.cancelled",
         };
-        let shown = self.said(news, &[("id", ticket.id.to_string()), ("title", ticket.title.clone())]);
+        let shown = self.said(news, &[("id", ticket.id.to_string()), ("title", ticket.title.clone()), ("by", by.unwrap_or_default())]);
         // Its lane has ended: publishing it closed clears the temporary folder it worked in, not the merge.
         self.publish(Event::TicketChanged { squad: squad.to_owned(), ticket });
         self.brief_pm(squad, line, Some(shown));
@@ -9532,8 +9574,9 @@ It starts when {owner} is free."
         ticket
     }
 
-    async fn cancel(&mut self, squad: &str, ticket: TicketId) {
+    async fn cancel(&mut self, squad: &str, ticket: TicketId, by: Option<String>) {
         self.drop_design_qa(squad, ticket);
+        let by = by.map(|b| b.trim().chars().take(40).collect::<String>()).filter(|b| !b.is_empty());
         let Some(found) = self.find_ticket(squad, ticket) else {
             return;
         };
@@ -9543,6 +9586,9 @@ It starts when {owner} is free."
         if found.status.is_closed() {
             let message = say!(self, "error.already_closed", id = ticket, status = crate::i18n::label::status(self.config.lang, found.status));
             return self.squad_error(squad, message);
+        }
+        if let Some(by) = by {
+            self.cancel_by.insert((squad.to_owned(), ticket), by);
         }
         match self.worker_on(squad, ticket) {
             Some(id) => {
@@ -9818,6 +9864,10 @@ there, end your turn, and carry on when they say they're done."
                 Err(text) => ToolResult { text, is_error: true, image: None },
             });
             return;
+        }
+        // A screen-changing hand-in is prechecked before it is taken: its answer waits for that (`self_check`).
+        if let Some(plan) = self.self_check_plan(&call) {
+            return self.start_self_check(call, reply, plan);
         }
         let caller = self.caller_id(&call);
         let result = self.run_tool(call);
@@ -11830,6 +11880,10 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                     && reply_guard::wrong_language(text, want)
                 {
                     return Err(format!("Not handed in: `for_person` is read by the person, in {lang}. Write it in {lang} and hand in again.", lang = want.english_name()));
+                }
+                // Everything its own checks refuse — pictures, the platform's checklist on deployed work, screen checks — said at once.
+                if let Some(why) = self.hand_in_refusals(&squad, id, &args) {
+                    return Err(why);
                 }
                 // Its pictures, found where it works; one that isn't there is said, to fix.
                 let (cwd, roots) = self.picture_places(&squad, id);
@@ -14208,6 +14262,9 @@ fn evidence_in(internal: &UnboundedSender<Internal>, id: SessionId, activity: &A
             let _ = internal.send(Internal::Evidence { session: id, evidence });
         }
         if let Some(seen) = crate::review_gate::gate_seen(&done.name, done.ok, &done.output) {
+            let _ = internal.send(Internal::GateSeen { session: id, seen });
+        }
+        if let Some(seen) = crate::review_gate::flows_seen(&done.name, done.ok, &done.output) {
             let _ = internal.send(Internal::GateSeen { session: id, seen });
         }
     }

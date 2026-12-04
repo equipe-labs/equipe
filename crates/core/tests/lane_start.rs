@@ -310,7 +310,7 @@ async fn a_worktree_that_comes_after_its_ticket_was_cancelled_starts_nothing_and
     slow(&repo, 3);
     ticket_for(&handle, "frontend", "Hero").await;
     git_asked(&repo, "worktree add", 1).await;
-    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1 });
+    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1, by: None });
     let mut seen = until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::Cancelled)).await;
     // The worktree comes, too late: it goes with its branch.
     git_asked(&repo, "worktree remove", 1).await;

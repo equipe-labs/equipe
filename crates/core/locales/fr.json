@@ -275,6 +275,7 @@
   "news.accepted_home": "Vous avez accepté T-{id} ; son travail est dans le dossier de l'équipe · {title}.",
   "news.back_to_proposal": "Vous avez remis T-{id} en proposition · {title}.",
   "news.cancelled": "Vous avez annulé T-{id} · {title}.",
+  "news.cancelled_by": "{by} a annulé T-{id} · {title}.",
   "news.cannot_start": "✗ T-{id} n'a pas pu démarrer pour {name} : {reason}",
   "news.changes_declined": "Vous n’avez pas renvoyé {tickets} : reste en revue",
   "news.commented": "Vous avez commenté T-{id} : {text}",

@@ -1735,7 +1735,7 @@ impl App {
                 if matches!(ticket.status, TicketStatus::Proposed | TicketStatus::Idea) {
                     self.flash = Some(t!("app.dropped", id = ticket.id));
                     self.next_after(ticket.id);
-                    return Some(vec![Command::Cancel { squad: self.squad.clone(), ticket: ticket.id }]);
+                    return Some(vec![Command::Cancel { squad: self.squad.clone(), ticket: ticket.id, by: None }]);
                 }
                 self.ask(Question::Cancel(ticket.id));
             }
@@ -3491,7 +3491,7 @@ what to do with each — close, merge into another, or keep, and why. Don't canc
             (Question::Cancel(ticket), KeyCode::Char('y') | KeyCode::Enter, _) => {
                 self.flash = Some(t!("app.cancelled", id = ticket));
                 self.next_after(ticket);
-                vec![Command::Cancel { squad: self.squad.clone(), ticket }]
+                vec![Command::Cancel { squad: self.squad.clone(), ticket, by: None }]
             }
             (Question::Recover(id, how, card), KeyCode::Char('y') | KeyCode::Enter, _) if how != RecoverHow::Reassign => {
                 let t = self.tickets.iter().find(|t| t.id == id).cloned()?;
@@ -3573,7 +3573,7 @@ what to do with each — close, merge into another, or keep, and why. Don't canc
             }
             "reopen" => vec![Command::Reopen { squad, ticket, note: note.trim().to_owned() }],
             "resume" => vec![Command::Resume { squad, ticket, note: note.trim().to_owned() }],
-            _ => vec![Command::Cancel { squad, ticket }],
+            _ => vec![Command::Cancel { squad, ticket, by: None }],
         }
     }
 
@@ -5310,7 +5310,7 @@ mod tests {
         assert_eq!(app.composer.text(), "/reopen T-4 ");
         app.composer.clear();
         type_text(&mut app, "/cancel t4");
-        assert_eq!(enter(&mut app), vec![Command::Cancel { squad: "acme".into(), ticket: 4 }]);
+        assert_eq!(enter(&mut app), vec![Command::Cancel { squad: "acme".into(), ticket: 4, by: None }]);
         app.on_event(Event::TicketChanged { squad: "acme".into(), ticket: ticket(5, TicketStatus::Review) });
         type_text(&mut app, "/accept");
         assert!(enter(&mut app).is_empty());

@@ -6786,25 +6786,49 @@ async fn with_the_gate_on_a_definite_failure_goes_back_to_its_engineer_without_a
     handle.shutdown().await;
 }
 
+/// The squad in `mode` with `report` standing in for the precheck, T-1 started on the frontend, and its
+/// `submit_for_review` answer — before any assertion on it.
+async fn submit_in_mode(mode: equipe_core::design_qa::Mode, gate: equipe_core::design_qa::GateMode, report: serde_json::Value) -> (Handle, UnboundedReceiver<Event>, PathBuf, PathBuf, ToolResult) {
+    let site = repo();
+    let (claude, recorded) = recording_claude(&screenshot_turn());
+    let home = squad_home(&[&site]);
+    let bin = precheck_stand_in_for(&home, mode, gate, report);
+    let (handle, mut events) = runtime::start(Config { equipe_binary: Some(bin), ..config(&claude, &home, false) });
+    add(&handle, &mut events, 1, member(&site, "pm")).await;
+    add(&handle, &mut events, 2, member(&site, "frontend")).await;
+    add(&handle, &mut events, 3, member(&site, "designer")).await;
+    tool(&handle, "pm", "create_ticket", serde_json::json!({ "title": "Settings screen", "body": SPEC_BODY, "owner": "frontend" })).await;
+    let started = until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
+    let Some(Event::WorkStarted { workspace: Some(ws), .. }) = started.last() else { panic!("{started:#?}") };
+    exists(&ws.path.join("shot.png")).await;
+    let handed = tool(&handle, "frontend", "submit_for_review", serde_json::json!({
+        "summary": "Settings built.",
+        "changes_screens": true,
+        "images": ["shot.png"],
+        "screen_checks": ["languages", "widths", "light_dark", "large_text"],
+    })).await;
+    (handle, events, recorded, home, handed)
+}
+
 #[tokio::test]
-async fn in_risk_batch_a_definite_failure_is_refused_to_its_engineer_and_a_waiver_takes_it_to_a_light_designer_session() {
+async fn in_risk_batch_a_definite_failure_is_refused_in_the_engineers_own_turn_and_a_waiver_takes_it_to_a_light_designer_session() {
     use equipe_core::design_qa::{GateMode, Mode};
     let blocker = serde_json::json!([{ "rule": "text-clipped", "severity": "blocker", "class": "content", "key": "settings/main/default",
         "conditions": ["390.light.text-200"], "selector": "button.save", "text": "Save", "evidence": "cut short with an ellipsis (a control's label)", "new": true }]);
-    let (handle, mut events, recorded, home) = hand_in_in_mode(Mode::RiskBatch, GateMode::Shadow, precheck_report(true, blocker), SPEC_BODY, |_| {}).await;
-    // Refused by its self-check: straight back to the engineer, no designer turn, even in shadow.
-    let again = until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
-    assert!(!again.iter().any(|e| matches!(e, Event::WorkStarted { ticket: 2, .. })), "no designer turn");
-    let call = latest_call(&recorded, |p| p.contains("button.save")).await;
-    let prompt = arg(&call, "-p").unwrap();
-    assert!(prompt.contains("text-clipped") && prompt.contains("waive_findings"), "the engineer gets what failed and how to waive it: {prompt}");
-    // No design QA ticket was made for it: its precheck ran held on the change itself.
+    let (handle, mut events, recorded, home, handed) = submit_in_mode(Mode::RiskBatch, GateMode::Shadow, precheck_report(true, blocker)).await;
+    // Refused by its self-check before it was taken: answered in the same call, every finding at once, no rerun.
+    assert!(handed.is_error, "{handed:?}");
+    assert!(handed.text.contains("Not handed in yet") && handed.text.contains("text-clipped") && handed.text.contains("button.save") && handed.text.contains("waive_findings"), "{}", handed.text);
     let journal = Journal::for_squad(&home, "acme").unwrap();
-    assert!(journal.ticket(2).unwrap().is_none(), "no standalone design QA ticket");
-    let run = journal.design_qa_run(1).unwrap();
-    assert_eq!((run.checked, run.mode.as_deref(), run.route.as_deref(), run.verdict.as_deref(), run.verdict_by.as_deref()), (1, Some("risk_batch"), Some("refused"), Some("refused"), Some("equipe")));
+    assert!(journal.ticket(2).unwrap().is_none(), "no design QA ticket, no designer turn");
+    let t1 = journal.ticket(1).unwrap().unwrap();
+    assert_eq!(t1.status, TicketStatus::InProgress, "still the engineer's, in its own turn");
+    assert!(journal.design_qa_run(1).is_none(), "nothing was handed in, so no run after a hand-in");
+    let history = journal.ticket_history(1).unwrap();
+    assert!(history.iter().any(|(by, kind, _)| by == "equipe" && kind == "self-check"), "the refusal is kept on the record: {history:?}");
+    assert!(!history.iter().any(|(_, kind, _)| kind == "precheck" || kind == "handed in"), "no hand-in, no bounce: {history:?}");
+    assert_eq!(journal.send_backs(1, equipe_core::protocol::tiers::SendBackReason::Correctness).unwrap(), 0, "a lint, not a send-back: no model escalation");
     drop(journal);
-    assert_eq!(Journal::for_squad(&home, "acme").unwrap().send_backs(1, equipe_core::protocol::tiers::SendBackReason::Correctness).unwrap(), 0, "a lint, not a send-back: no model escalation");
 
     // Handed in again with the findings waived: a designer judges them, in a light session.
     let instructions = journal::member_instructions_dir(&home, "acme", "designer");
@@ -6823,7 +6847,7 @@ async fn in_risk_batch_a_definite_failure_is_refused_to_its_engineer_and_a_waive
     assert!(matches!(qa.last(), Some(Event::WorkStarted { of: Some(3), .. })), "{qa:#?}");
     let journal = Journal::for_squad(&home, "acme").unwrap();
     let run = journal.design_qa_run(2).unwrap();
-    assert_eq!((run.checked, run.round, run.route.as_deref(), run.risk.as_deref(), run.lite), (1, 2, Some("per_ticket"), Some("waived"), true));
+    assert_eq!((run.checked, run.round, run.route.as_deref(), run.risk.as_deref(), run.lite), (1, 1, Some("per_ticket"), Some("waived"), true));
     assert!(journal.design_qa_run(1).is_none(), "moved, not copied");
     assert!(run.report.as_deref().is_some_and(|r| r.ends_with("T-2") && Path::new(r).join("report.json").is_file()), "{run:?}");
     assert_eq!(journal.ticket(1).unwrap().unwrap().design_qa, Some(2));
@@ -6839,6 +6863,29 @@ async fn in_risk_batch_a_definite_failure_is_refused_to_its_engineer_and_a_waive
     assert!(arg(&call, "--mcp-config").is_some_and(|c| c.contains("--qa-lite")), "only the light session's board tools");
     assert!(!call.iter().any(|a| a.contains("--plugin-dir")), "no skills");
     assert!(!call.iter().any(|a| a.contains(instructions.to_str().unwrap())), "nor its role's standing instructions: {call:?}");
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn in_risk_batch_a_clean_precheck_before_the_hand_in_is_reused_after_it() {
+    use equipe_core::design_qa::{GateMode, Mode};
+    let (handle, mut events, _recorded, home, handed) = submit_in_mode(Mode::RiskBatch, GateMode::Shadow, precheck_report(true, serde_json::json!([]))).await;
+    assert!(!handed.is_error && handed.text.contains("Handed in T-1"), "{handed:?}");
+    // Its precheck after the hand-in ran on the tree its commit holds: the run before it is reused, nothing rendered twice.
+    until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::Review)).await;
+    let mut run = None;
+    for _ in 0..100 {
+        run = Journal::for_squad(&home, "acme").unwrap().design_qa_run(1).filter(|r| r.precheck == "done");
+        if run.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let run = run.expect("its precheck ran after the hand-in");
+    assert_eq!((run.mode.as_deref(), run.precheck_secs), (Some("risk_batch"), Some(0)), "reused: {run:?}");
+    assert!(run.report.as_deref().is_some_and(|r| Path::new(r).join("report.json").is_file()), "{run:?}");
+    let before = Path::new(run.report.as_deref().unwrap()).with_file_name("T-1-before");
+    assert!(!before.exists(), "the run before the hand-in was moved into place, not rendered again: {}", before.display());
     handle.shutdown().await;
 }
 
@@ -8094,7 +8141,7 @@ async fn a_run_whose_ticket_is_cancelled_by_any_path_is_stopped_and_its_session_
     let run = run_in(&until(&mut events, |e| matches!(e, Event::WorkStarted { .. })).await, 2);
 
     // The person's cancel stops it at once.
-    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1 });
+    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1, by: None });
     let seen = until(&mut events, |e| matches!(e, Event::SessionClosed { session } if *session == run)).await;
     assert!(seen.iter().any(|e| matches!(e, Event::WorkEnded { ticket: 1, .. })), "{seen:#?}");
 
@@ -8110,6 +8157,29 @@ async fn a_run_whose_ticket_is_cancelled_by_any_path_is_stopped_and_its_session_
     let seen = until(&mut events, |e| matches!(e, Event::SessionClosed { session } if *session == run)).await;
     assert!(seen.iter().any(|e| matches!(e, Event::WorkEnded { ticket: 2, .. })), "{seen:#?}");
     assert!(journal.ticket_history(2).unwrap().iter().any(|(_, kind, _)| kind == "stopped early"));
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_cancel_by_equipe_is_never_said_as_the_persons() {
+    let repo = repo();
+    let home = squad_home(&[&repo]);
+    let (claude, _recorded) = recording_claude(&format!("case \"$*\" in *\"You're on T-\"*) exec sleep 30;; esac\n{}", answering("ok")));
+    let (handle, mut events) = runtime::start(Config { persist: true, ..with_tools(&claude, &home) });
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+    put_on_board(&handle, "Hero", "frontend", &[]).await;
+    until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
+
+    // A host's operator cancels a ticket under way: the line names equipe, never "You".
+    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1, by: Some("equipe".into()) });
+    let seen = until(&mut events, |e| matches!(e, Event::WorkEnded { ticket: 1, .. })).await;
+    let seen = [seen, within(&mut events, 300).await].concat();
+    let notices: Vec<&String> = seen.iter().filter_map(|e| if let Event::Notice { text, .. } = e { Some(text) } else { None }).collect();
+    assert!(notices.iter().any(|t| t.contains("equipe cancelled T-1")), "{notices:#?}");
+    assert!(!notices.iter().any(|t| t.contains("You cancelled")), "{notices:#?}");
+    let journal = Journal::for_squad(&home, "acme").unwrap();
+    assert!(journal.ticket_history(1).unwrap().iter().any(|(by, kind, _)| by == "equipe" && kind == "cancelled"), "{:#?}", journal.ticket_history(1).unwrap());
     handle.shutdown().await;
 }
 

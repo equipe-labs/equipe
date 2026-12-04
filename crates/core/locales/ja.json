@@ -272,6 +272,7 @@
   "news.accepted_home": "T-{id} を承認しました。成果はスクワッドのフォルダにあります · {title}。",
   "news.back_to_proposal": "T-{id} を提案に戻しました · {title}。",
   "news.cancelled": "T-{id} をキャンセルしました · {title}。",
+  "news.cancelled_by": "{by} が T-{id} をキャンセルしました · {title}。",
   "news.cannot_start": "✗ T-{id} を {name} が開始できませんでした: {reason}",
   "news.changes_declined": "{tickets} は差し戻しませんでした — レビュー待ちのままです",
   "news.commented": "T-{id} にコメントしました: {text}",

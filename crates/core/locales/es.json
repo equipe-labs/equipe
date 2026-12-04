@@ -275,6 +275,7 @@
   "news.accepted_home": "Aceptaste T-{id}; su trabajo está en la carpeta del equipo · {title}.",
   "news.back_to_proposal": "Devolviste T-{id} a propuesta · {title}.",
   "news.cancelled": "Cancelaste T-{id} · {title}.",
+  "news.cancelled_by": "{by} canceló T-{id} · {title}.",
   "news.cannot_start": "✗ T-{id} no pudo empezar para {name}: {reason}",
   "news.changes_declined": "No devolviste {tickets}: sigue en revisión",
   "news.commented": "Comentaste en T-{id}: {text}",

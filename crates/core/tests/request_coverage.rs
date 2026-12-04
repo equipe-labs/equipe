@@ -258,7 +258,7 @@ async fn three_requests_in_a_row_each_get_their_own_work_none_is_dropped_nor_clo
     assert!(!request(&requests(&handle).await, 3).status.uncovered);
 
     // The dark theme lands: its request is all done and closes — the others don't, on its tickets.
-    handle.send(Command::Cancel { squad: "acme".into(), ticket: 5 });
+    handle.send(Command::Cancel { squad: "acme".into(), ticket: 5, by: None });
     until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 5 && ticket.status == TicketStatus::Cancelled)).await;
     let handed = tool_on(&handle, "frontend", 2, "submit_for_review", json!({ "summary": "Dark theme applied.", "changes_screens": false })).await;
     assert!(!handed.is_error, "{handed:?}");

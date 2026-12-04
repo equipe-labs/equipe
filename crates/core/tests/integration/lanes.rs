@@ -310,7 +310,7 @@ async fn how_many_run_at_once_follows_the_plan_not_the_number_of_members() {
     let window = PlanWindow { used_percent: 95, resets_at: 4_000_000_000 };
     handle.usage_read(Engine::Claude, PlanUsage { five_hour: Some(window), seven_day: None });
     until(&mut events, |e| matches!(e, Event::PlanUsage { .. })).await;
-    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1 });
+    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1, by: None });
     until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::Cancelled)).await;
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(runs(&handle.snapshot("acme").await).iter().map(|r| r.1).collect::<Vec<_>>(), [2, 3], "over the limit: nothing more starts");
@@ -318,7 +318,7 @@ async fn how_many_run_at_once_follows_the_plan_not_the_number_of_members() {
     let window = PlanWindow { used_percent: 40, resets_at: 4_000_000_000 };
     handle.usage_read(Engine::Claude, PlanUsage { five_hour: Some(window), seven_day: None });
     until(&mut events, |e| matches!(e, Event::PlanUsage { .. })).await;
-    handle.send(Command::Cancel { squad: "acme".into(), ticket: 2 });
+    handle.send(Command::Cancel { squad: "acme".into(), ticket: 2, by: None });
     assert_eq!(started(&mut events, 2).await, [(2, 4), (2, 5)]);
     handle.shutdown().await;
 }
@@ -360,7 +360,7 @@ async fn on_max_the_persons_caps_hold_whatever_the_plan_and_auto_brings_the_plan
     let auto = Parallel { mode: ParallelMode::Auto, ..Parallel::max(4, 16) };
     handle.send(Command::SetParallel { squad: "acme".into(), parallel: auto });
     until(&mut events, |e| matches!(e, Event::ParallelChanged { parallel, .. } if !parallel.is_max())).await;
-    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1 });
+    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1, by: None });
     until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::Cancelled)).await;
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(runs(&handle.snapshot("acme").await).iter().map(|r| r.1).collect::<Vec<_>>(), [2, 3, 4], "over auto's limit: nothing more starts");

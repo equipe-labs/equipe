@@ -263,7 +263,7 @@ fn hosted(w: &Work<'_>, text: &str, risk: &[RiskTag]) -> Option<(ModelTier, Tier
         && !foundation(text)
         && !refactor(text)
         && !polish(w.title)
-        && (fix_of_screens(w.title) || applies_asset(w.title) || small_screen_edit(w.title));
+        && (fix_of_screens(w.title) || applies_asset(w.title) || small_screen_edit(w.title) || (small_style_edit(w.title) && !feature(w.title)));
     // Labeled routine work: a fix (shipped live included), a chore or a check (with no risk at all), as its ticket says.
     // Polish, a new screen, a refactor, a foundation or a broad change keeps the table's tier.
     let labeled = match w.label {
@@ -305,6 +305,22 @@ fn small_screen_edit(title: &str) -> bool {
         &[
             "spacing", "padding", "margin", "margins", "alignment", "align", "aligned", "misaligned", "overflow", "overflows",
             "overlap", "overlaps", "wraps", "line break", "cut off", "does nothing", "says nothing", "doesn't respond", "tweak", "nudge",
+        ],
+    )
+}
+
+/// A small edit of how something that exists looks or reads, as the title says: a colour, a size, a
+/// weight, a radius, a line of copy, a one-line change. Settled like a fix of screens on a hosted squad
+/// (2026-12-03, owner-approved): the look is decided already; a new thing ("add a colour picker") is a
+/// feature and keeps the table, and a send-back or a second failed self-check raises it (`lowered`).
+fn small_style_edit(title: &str) -> bool {
+    has_word(
+        title,
+        &[
+            "colour", "colours", "color", "colors", "font size", "font-size", "font weight", "text size", "text colour", "text color",
+            "bolder", "smaller", "bigger", "larger", "darker", "lighter", "darken", "lighten", "border", "radius", "rounded",
+            "shadow", "opacity", "hover", "copy", "heading text", "headline", "the text", "one-line", "one line", "single line",
+            "icon size", "button style",
         ],
     )
 }
@@ -846,6 +862,16 @@ pub fn step_up(t: &TicketModel) -> Option<TicketModel> {
     Some(TicketModel { tier, by: if tier.is_some() { TierBy::Escalation } else { t.by }, reason: TierReason::Escalated, escalations: t.escalations + 1, fresh: true, ..t.clone() })
 }
 
+/// Whether `t` is a tier equipe's hosted rules put below the table's for
+/// being small or settled (standard or light, by the rules, not pinned):
+/// such work is raised on its first correctness send-back, or on a second
+/// failed self-check, rather than waiting for the same failure twice — the
+/// cheaper tier is a bet on the work being small, and coming back wrong says
+/// it wasn't (2026-12-03).
+pub fn lowered(t: &TicketModel, hosted: bool) -> bool {
+    hosted && !t.pinned && t.by == TierBy::Rule && t.escalations < AUTO_ESCALATIONS && t.tier.is_some_and(|tier| tier <= ModelTier::Standard)
+}
+
 /// `t` as the person sets it: `tier` for its next lanes, `pinned` against
 /// escalation; no tier and not pinned gives it back to the rules.
 pub fn set_by_person(t: Option<&TicketModel>, tier: Option<ModelTier>, pinned: bool) -> TicketModel {
@@ -1347,6 +1373,38 @@ mod tests {
     fn hosted_tier(role: &str, kind: TicketKind, title: &str, body: &str) -> (ModelTier, TierReason, bool) {
         let r = rule(&Work { hosted: true, ..work(role, kind, title, body) }).unwrap();
         (r.tier, r.reason, r.never_lower)
+    }
+
+    #[test]
+    fn a_hosted_squads_small_style_edits_run_standard_and_new_things_keep_the_table() {
+        // Copy, colour, size and one-line edits of what exists: standard for the engineer too, labeled or not (2026-12-03).
+        for title in ["Change the primary button colour to brand blue", "Make the hero heading text smaller", "Darken the footer background", "One-line change: show the price with two decimals", "Round the card corners (radius 12)"] {
+            assert_eq!(hosted_tier("engineer", TicketKind::Code, title, "").0, ModelTier::Standard, "{title}");
+            assert_ne!(tier("engineer", TicketKind::Code, title, "").0, ModelTier::Light, "self-hosted squads keep the table: {title}");
+        }
+        // A new thing, polish, a broad change or a risk keeps the table's tier.
+        for title in ["Add a colour picker to the editor", "Polish the landing page colours", "Refactor the colour tokens", "Change the checkout button colour and the Stripe payment flow"] {
+            assert_ne!(hosted_tier("engineer", TicketKind::Code, title, "").0, ModelTier::Standard, "{title}");
+        }
+    }
+
+    #[test]
+    fn work_put_on_a_cheaper_tier_for_being_small_is_raised_when_it_comes_back() {
+        let small = rule(&Work { hosted: true, ..work("engineer", TicketKind::Code, "Make the hero heading text smaller", "") }).unwrap();
+        let c = choose(None, Some(&small), &CLAUDE, ModelChoice::QualityFirst);
+        assert_eq!(c.ticket.tier, Some(ModelTier::Standard));
+        assert!(lowered(&c.ticket, true), "lowered by the hosted rules");
+        assert!(!lowered(&c.ticket, false), "not on a self-hosted squad");
+        // Raised once, to a deeper tier, and then no longer "lowered".
+        let up = step_up(&c.ticket).unwrap();
+        assert!(up.tier > Some(ModelTier::Standard));
+        assert!(!lowered(&up, true));
+        assert_eq!(choose(Some(&up), Some(&small), &CLAUDE, ModelChoice::QualityFirst).model.as_deref(), Some("opus"), "escalation still reaches Opus");
+        // The person's pick and a feature's strong tier are never "lowered".
+        let pinned = set_by_person(Some(&c.ticket), Some(ModelTier::Standard), true);
+        assert!(!lowered(&pinned, true));
+        let feature = rule(&Work { hosted: true, ..work("engineer", TicketKind::Code, "Build the booking page", "A new page with a form") }).unwrap();
+        assert!(!lowered(&choose(None, Some(&feature), &CLAUDE, ModelChoice::QualityFirst).ticket, true));
     }
 
     #[test]

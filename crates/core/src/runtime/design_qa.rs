@@ -725,10 +725,21 @@ screen_checks value; missing: {}. Once your screenshots cover them: {}.",
     fn start_precheck(&mut self, squad: &str, qa: TicketId, checked: &Ticket, after: Duration) {
         let (Some(bin), Some(worktree), Some(project)) = (self.config.equipe_binary.clone(), checked.worktree.clone(), checked.project.clone()) else { return };
         let dir = precheck_dir(&self.config.home, squad, qa);
+        // The precheck before its hand-in, kept: reused when it checked this very tree (`self_check`).
+        let kept = if after.is_zero() { self.self_checked.remove(&(squad.to_owned(), checked.id)) } else { None };
         self.prechecks.insert((squad.to_owned(), qa), std::time::Instant::now());
         let (internal, squad, id, busy) = (self.internal.clone(), squad.to_owned(), checked.id, self.machine.busy.clone());
         crate::daemon_log!("equipe: {squad}: prechecking T-{id}'s screens for design QA T-{qa}{}", if after.is_zero() { String::new() } else { format!(" in {} min", after.as_secs() / 60) });
         tokio::spawn(async move {
+            if let Some(kept) = kept {
+                let (at, to) = (worktree.clone(), dir.clone());
+                let reused = tokio::task::spawn_blocking(move || super::self_check::reuse(&kept, &at, &to)).await.unwrap_or(false);
+                if reused {
+                    crate::daemon_log!("equipe: {squad}: T-{id}'s precheck reuses the one run before its hand-in (the same tree)");
+                    let _ = internal.send(Internal::Prechecked { squad, qa, result: Ok(()), secs: 0, loaded: false });
+                    return;
+                }
+            }
             tokio::time::sleep(after).await;
             // Its browsers wait a while for an overloaded machine to calm down — not long: the change
             // waits on it, and a precheck that can't render under load lands it for the daily review.
@@ -1016,8 +1027,12 @@ truncation with the whole text available), hand in again with `waive_findings` s
         if !held {
             self.publish(Event::TicketChanged { squad: squad.to_owned(), ticket: qa.clone() });
         }
-        // A self-check refusal is a lint, not a send-back: it never raises the engineer's model.
+        // A self-check refusal is a lint, not a send-back: it never raises the engineer's model — except work a hosted
+        // squad's rules put on the tier kept for small work, refused a second time: the small bet didn't hold.
         let Some((checked, engineer)) = self.design_qa_checked(squad, &qa, PRECHECK_BY, &verdict, how != GateEnd::Refused) else { return };
+        if how == GateEnd::Refused {
+            self.self_check_failed(squad, checked.id);
+        }
         let first = verdict.findings.lines().next().unwrap_or_default();
         let on = if held { "its own precheck".to_owned() } else { format!("T-{}", qa.id) };
         let (line, shown) = match how {
@@ -1245,7 +1260,7 @@ fn builder_changed_signature(checked: &equipe_protocol::Ticket) -> bool {
 
 /// A precheck's folder moved from `from` to `to`, the paths its report
 /// names moved with it.
-fn move_precheck(from: &Path, to: &Path) {
+pub(super) fn move_precheck(from: &Path, to: &Path) {
     if !from.is_dir() {
         return;
     }
@@ -1272,7 +1287,7 @@ fn move_precheck(from: &Path, to: &Path) {
 /// `equipe design precheck` for the ticket `id` checked out at `worktree`
 /// (of the repository `project`), writing into `dir`; what it says goes to
 /// `dir/precheck.log`. `Ok` once its report is there.
-async fn run_precheck(bin: &Path, worktree: &Path, project: &Path, dir: &Path, id: TicketId) -> Result<(), String> {
+pub(super) async fn run_precheck(bin: &Path, worktree: &Path, project: &Path, dir: &Path, id: TicketId) -> Result<(), String> {
     let (repo, parent) = (project.to_path_buf(), dir.parent().map(Path::to_path_buf));
     let main = tokio::task::spawn_blocking(move || {
         // Old reports go after a month.
