@@ -776,14 +776,16 @@ If the ticket touches it, keep it closed to everyone else and say what you check
 wide, light and dark, large text, each language the product has); run `equipe design precheck --worktree .`, and for a \
 layout fix `equipe design layout-check --url <your preview>`. Fix everything they list in one pass, build once, check once more.
 - Where the squad deploys with equipe's platform tools, deploy a preview and run `qa_check` on it: a failed check is a \
-failure, fixed before you hand in.
+failure, fixed before you hand in. Where the project has no deploy set up, landing it is how it ships: never set up new \
+hosting, accounts or keys for it, and don't count going live as left undone.
 - A key or password you need: `ask_secret`. What only the person can do (a sign-in, an account setting): `block_on_person`. \
 Beyond you, or the ticket is wrong: `hand_back` with why.
 
 Finish with `submit_for_review`: `summary` (what you did, for the team), `for_person` (one or two plain sentences of what \
 changed for their visitors — never a ticket number, code words, a model's name or a price), `changes_screens`, and when \
 screens changed, `images` and all four `screen_checks`. equipe checks the hand-in before it takes it and tells you every \
-problem at once: fix them all and hand in again. Then end your turn."
+problem at once: fix them all and hand in again. `left` is only for what the person asked that doesn't work yet. Then \
+end your turn."
     );
     if let Some(memory) = ctx.memory.filter(|m| !m.trim().is_empty()) {
         out.push_str(&format!("\n\nWhat the team keeps in its memory (read a fact's file when it matters):\n{memory}"));
@@ -1772,7 +1774,7 @@ mod tests {
         let short = direct_builder("engineer", &c);
         let full = charter(role_or_custom("engineer"), "engineer", &c);
         assert!(short.len() * 6 < full.len(), "a fraction of the full charter: {} of {}", short.len(), full.len());
-        for part in ["submit_for_review", "for_person", "screen_checks", "equipe design precheck", "qa_check", "ask_secret", "block_on_person", "hand_back", "never loosened", ".claude/CLAUDE.md", "Korean", "deploy.md"] {
+        for part in ["submit_for_review", "for_person", "screen_checks", "equipe design precheck", "qa_check", "ask_secret", "block_on_person", "hand_back", "never loosened", ".claude/CLAUDE.md", "Korean", "deploy.md", "never set up new hosting", "`left` is only"] {
             assert!(short.contains(part), "{part}: {short}");
         }
         assert_eq!(short, direct_builder("engineer", &c), "the same every call: it caches");
