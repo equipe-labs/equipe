@@ -282,12 +282,7 @@ the person plainly it is not published yet and what is being fixed, never that i
                         if refused.is_empty() { "none".to_owned() } else { said(&refused) }
                     )
                 } else {
-                    format!(
-                        "{name} is NOT live yet: `{command}` on {short} skipped {} — never live, so there is no live version to update. \
-A new product's first version goes out public at once: have its member deploy it now from main with the platform's deploy \
-(`deploy_site`, `go_live: true`) and give the person its address once that deploy says it is live.",
-                        first.join(", ")
-                    )
+                    first_version_brief(&name, &command, &short, &first)
                 };
                 self.brief_pm(squad, line, None);
             }
@@ -511,10 +506,35 @@ together) and tells you and the person how it went. A {} on main wins over it.",
     }
 }
 
+/// The PM's brief when a project's go-live skipped apps that were never live:
+/// a first version goes out public at once, through the platform's live
+/// deploy (`deploy_site` without `preview` — it has no other switch).
+fn first_version_brief(name: &str, command: &str, short: &str, first: &[&str]) -> String {
+    format!(
+        "{name} is NOT live yet: `{command}` on {short} skipped {} — never live, so there is no live version to update. \
+A new product's first version goes out public at once: have its member deploy it now from main with the platform's deploy \
+(`deploy_site`, without `preview`) and give the person its address once that deploy says it is live.",
+        first.join(", ")
+    )
+}
+
 /// What a go was run for, for a line: `after T-3, T-4 landed`, or the PM's word.
 fn after_words(tickets: &[TicketId]) -> String {
     match tickets {
         [] => "on your word".into(),
         _ => format!("after {} landed", tickets.iter().map(|t| format!("T-{t}")).collect::<Vec<_>>().join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_first_version_is_deployed_live_by_leaving_out_preview_never_by_a_switch_deploy_site_lacks() {
+        let line = first_version_brief("shop", "equipe deploy", "abc1234", &["shop"]);
+        assert!(line.contains("(`deploy_site`, without `preview`)"), "{line}");
+        assert!(!line.contains("go_live"), "`deploy_site` has no `go_live` parameter: {line}");
+        assert!(line.starts_with("shop is NOT live yet: `equipe deploy` on abc1234 skipped shop"), "{line}");
     }
 }

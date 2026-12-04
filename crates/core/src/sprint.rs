@@ -1277,7 +1277,16 @@ set. {ASK}",
 pub fn context(store: &Store, done: u32, now: u64) -> Option<String> {
     let mut lines = Vec::new();
     if let Some(s) = store.current() {
-        let left = s.ends_at.map(|e| if e > now { format!("review in {}", crate::retro::span(e - now)) } else { "in review".into() }).unwrap_or_default();
+        // Said again each turn while the board stands: under a day by `steady_left`'s steps, not by the
+        // minute, so an unchanged sprint isn't resent as changed every turn; past a day it moves by the hour.
+        let left = s
+            .ends_at
+            .map(|e| match e.saturating_sub(now) {
+                0 => "in review".into(),
+                secs if secs < 86_400 => format!("review in {}", crate::turn_context::steady_left(secs)),
+                secs => format!("review in {}", crate::retro::span(secs)),
+            })
+            .unwrap_or_default();
         lines.push(format!("S-{} ({left}): {}", s.id, s.goal));
         lines.push(format!("Done when: {} · {} of {} tickets done · {} of {} tokens", s.done_when, done, s.tickets.len(), tokens(s.spent_tokens), tokens(s.budget_tokens)));
         for x in store.experiments.iter().filter(|x| s.experiments.contains(&x.id) && x.status != ExperimentStatus::Dropped) {

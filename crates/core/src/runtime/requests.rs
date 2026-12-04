@@ -395,7 +395,11 @@ impl Runtime {
             .iter()
             .filter_map(|r| {
                 let tokens: u64 = r.tickets.iter().filter_map(|l| spent.get(&l.ticket)).map(|(_, t)| *t).sum();
-                (tokens > 0).then(|| format!("R-{} “{}”: about {}{}", r.id, r.title, crate::scope_gate::said(crate::scope_gate::usd(tokens)), if r.closed_at.is_some() { "" } else { " so far" }))
+                if tokens == 0 {
+                    return None;
+                }
+                let settled = rules::cost_settled(r.closed_at.is_some(), r.tickets.iter().map(|l| journal.ticket(l.ticket).ok().flatten().map(|t| t.status)));
+                Some(rules::cost_line(r.id, &r.title, tokens, settled))
             })
             .take(12)
             .collect();

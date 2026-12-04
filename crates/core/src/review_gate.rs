@@ -240,12 +240,30 @@ pub fn read_deploy_qa(ok_call: bool, output: &str) -> Option<QaSeen> {
     }
 }
 
+/// Where a `deploy_site` put the build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeployTo {
+    /// The live address (a product's first version always goes there).
+    Live,
+    /// The product's private preview (`preview: true`): never live, so it
+    /// carries no passing verdict ([`read_deploy_qa`]), and a plain
+    /// `qa_check` checks the live copy, which lacks this change.
+    Preview,
+}
+
+/// Where a successful `deploy_site` answer says the build went: a preview
+/// only when it says `preview: true` and wasn't put live as a first version.
+pub fn deploy_to(output: &str) -> DeployTo {
+    let preview = answer_object(output).is_some_and(|v| v.get("preview").and_then(Value::as_bool) == Some(true) && v.get("first_public").is_none());
+    if preview { DeployTo::Preview } else { DeployTo::Live }
+}
+
 /// What the review gate reads in a member's finished platform call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GateSeen {
-    /// A `deploy_site` that went up, with the checklist verdict it carries
-    /// for its version ([`read_deploy_qa`]), if any.
-    Deployed(Option<QaSeen>),
+    /// A `deploy_site` that went up, where it went, and the checklist verdict
+    /// it carries for its version ([`read_deploy_qa`]), if any.
+    Deployed(DeployTo, Option<QaSeen>),
     /// A `qa_check`'s word ([`read_qa_check`]).
     Checked(QaSeen),
 }
@@ -256,28 +274,39 @@ pub enum GateSeen {
 /// tool, or a deploy that failed and changed nothing).
 pub fn gate_seen(tool: &str, ok_call: bool, output: &str) -> Option<GateSeen> {
     if is_deploy(tool) {
-        return ok_call.then(|| GateSeen::Deployed(read_deploy_qa(ok_call, output)));
+        return ok_call.then(|| GateSeen::Deployed(deploy_to(output), read_deploy_qa(ok_call, output)));
     }
     is_qa_check(tool).then(|| GateSeen::Checked(read_qa_check(ok_call, output)))
 }
 
 /// Why a builder's hand-in can't go in yet for want of evidence: it put the
-/// app on the platform in this work, and the platform's checklist hasn't
-/// passed on it since. `None`: nothing holds it.
-pub fn hand_in_refused(deployed: bool, qa: Option<&QaSeen>) -> Option<String> {
-    if !deployed {
-        return None;
-    }
-    match qa {
-        Some(QaSeen::Passed) | Some(QaSeen::Unavailable(_)) => None,
-        Some(QaSeen::Failed(failed)) => Some(format!(
+/// app on the platform in this work (`deployed`: where its last deploy went),
+/// and the platform's checklist hasn't passed on it since. After a preview,
+/// it says to check the preview: a plain `qa_check` checks the live copy.
+/// `None`: nothing holds it.
+pub fn hand_in_refused(deployed: Option<DeployTo>, qa: Option<&QaSeen>) -> Option<String> {
+    let to = deployed?;
+    match (qa, to) {
+        (Some(QaSeen::Passed) | Some(QaSeen::Unavailable(_)), _) => None,
+        (Some(QaSeen::Failed(failed)), DeployTo::Live) => Some(format!(
             "Not handed in: the app's last `qa_check` failed — {}. Fix each, deploy again and run `qa_check` again; the work is \
 done only when it passes.",
             failed.join("; ")
         )),
-        None => Some(
+        (Some(QaSeen::Failed(failed)), DeployTo::Preview) => Some(format!(
+            "Not handed in: the app's last `qa_check` failed — {}. Fix each, deploy the preview again and run `qa_check` with \
+`where: \"preview\"` again; the work is done only when it passes.",
+            failed.join("; ")
+        )),
+        (None, DeployTo::Live) => Some(
             "Not handed in: you deployed this work, and \"done\" needs evidence from the deployed copy. Run `qa_check` on the app \
 (with `rename_to`/`rename_from` when this renames it), fix what fails, then hand in again."
+                .to_owned(),
+        ),
+        (None, DeployTo::Preview) => Some(
+            "Not handed in: you deployed this work to its preview, and \"done\" needs evidence from that copy; a preview deploy \
+carries no passing checklist. Run `qa_check` on the app with `where: \"preview\"` (a plain `qa_check` checks the live copy, \
+which doesn't have this change; add `rename_to`/`rename_from` when this renames it), fix what fails, then hand in again."
                 .to_owned(),
         ),
     }
@@ -430,8 +459,8 @@ pub fn copy_dir(squad_dir: &std::path::Path, review: crate::protocol::TicketId) 
 /// copy, its notes and its pictures.
 pub fn reviewer_blocked(engine_server: &str) -> Vec<String> {
     let platform = |t: &str| format!("mcp__{}__{t}", crate::build_ahead::PLATFORM_SERVER);
-    let mut out: Vec<String> = crate::stops::GOES_LIVE.iter().map(|t| platform(t)).collect();
-    out.push(platform("rollback_site"));
+    // Its own list, not `stops::GOES_LIVE`: `deploy_main` there isn't one a reviewer's turn names yet.
+    let mut out: Vec<String> = ["deploy_site", "promote_version", "rollback_site"].iter().map(|t| platform(t)).collect();
     out.extend(["Bash(git push:*)", "Bash(git commit:*)"].map(str::to_owned));
     out.extend([crate::squad_secrets::SAVE, crate::squad_secrets::USE, crate::squad_secrets::WRITE, crate::secrets::ASK_SECRET].map(|t| format!("mcp__{engine_server}__{t}")));
     out
@@ -470,12 +499,12 @@ mod tests {
         };
 
         let passed = deployed(serde_json::json!({ "ok": true, "live": true, "checks": [{ "key": "legal_pages", "ok": true }] }));
-        assert_eq!(gate_seen(deploy, true, &passed), Some(GateSeen::Deployed(Some(QaSeen::Passed))));
+        assert_eq!(gate_seen(deploy, true, &passed), Some(GateSeen::Deployed(DeployTo::Live, Some(QaSeen::Passed))));
         assert_eq!(evidences_of(deploy, true, &passed), [Evidence::Live, Evidence::Passed], "flow reads the same answer alike");
-        assert_eq!(gate_seen(deploy, true, &tail(&passed)), Some(GateSeen::Deployed(None)), "its tail: the verdict lost");
+        assert_eq!(gate_seen(deploy, true, &tail(&passed)), Some(GateSeen::Deployed(DeployTo::Live, None)), "its tail: the verdict lost");
 
         let failed = deployed(serde_json::json!({ "ok": false, "live": true, "checks": [{ "key": "legal_pages", "ok": false, "detail": "no /privacy" }] }));
-        assert_eq!(gate_seen(deploy, true, &failed), Some(GateSeen::Deployed(Some(QaSeen::Failed(vec!["legal_pages: no /privacy".into()])))));
+        assert_eq!(gate_seen(deploy, true, &failed), Some(GateSeen::Deployed(DeployTo::Live, Some(QaSeen::Failed(vec!["legal_pages: no /privacy".into()])))));
         assert_eq!(evidences_of(deploy, true, &failed), [Evidence::Live]);
 
         let mut checks = vec![serde_json::json!({ "key": "legal_pages", "ok": false, "detail": "no /privacy" })];
@@ -551,11 +580,38 @@ mod tests {
 
     #[test]
     fn a_deployed_change_hands_in_only_after_its_checklist_passed() {
-        assert!(hand_in_refused(false, None).is_none(), "nothing deployed in this work: the reviewers check it");
-        assert!(hand_in_refused(true, None).unwrap().contains("Run `qa_check`"));
-        assert!(hand_in_refused(true, Some(&QaSeen::Failed(vec!["rename: \"Settle\" still shows".into()]))).unwrap().contains("Settle"));
-        assert!(hand_in_refused(true, Some(&QaSeen::Passed)).is_none());
-        assert!(hand_in_refused(true, Some(&QaSeen::Unavailable("no deployed copy".into()))).is_none());
+        let live = Some(DeployTo::Live);
+        assert!(hand_in_refused(None, None).is_none(), "nothing deployed in this work: the reviewers check it");
+        assert!(hand_in_refused(live, None).unwrap().contains("Run `qa_check`"));
+        assert!(!hand_in_refused(live, None).unwrap().contains("preview"), "a live deploy's plain qa_check checks it");
+        assert!(hand_in_refused(live, Some(&QaSeen::Failed(vec!["rename: \"Settle\" still shows".into()]))).unwrap().contains("Settle"));
+        assert!(hand_in_refused(live, Some(&QaSeen::Passed)).is_none());
+        assert!(hand_in_refused(live, Some(&QaSeen::Unavailable("no deployed copy".into()))).is_none());
+    }
+
+    #[test]
+    fn a_preview_deploy_is_never_its_own_evidence_and_the_hand_in_says_to_check_the_preview() {
+        let deploy = "mcp__equipe-platform__deploy_site";
+        // The platform's preview answer: no live address checked, so no bound pass, whatever its qa says.
+        let preview = r#"{"app":"hero","preview":true,"version_id":null,"preview_url":"https://review--hero.example.app","production_url":"https://hero.example.app"}"#;
+        assert_eq!(gate_seen(deploy, true, preview), Some(GateSeen::Deployed(DeployTo::Preview, None)));
+        let files_pass = r#"{"app":"hero","preview":true,"preview_url":"https://review--hero.example.app","qa":{"ok":true,"live":false,"version_id":"v8","checks":[{"key":"past_dates","ok":false,"review":true}]}}"#;
+        assert_eq!(gate_seen(deploy, true, files_pass), Some(GateSeen::Deployed(DeployTo::Preview, None)), "a files-only pass on a preview is no evidence");
+        let files_fail = r#"{"app":"hero","preview":true,"qa":{"ok":false,"live":false,"checks":[{"key":"legal_pages","ok":false,"detail":"no /privacy"}]}}"#;
+        assert_eq!(gate_seen(deploy, true, files_fail), Some(GateSeen::Deployed(DeployTo::Preview, Some(QaSeen::Failed(vec!["legal_pages: no /privacy".into()])))), "a failure counts wherever it was found");
+        // A first version always goes live, preview asked for or not.
+        let first = r#"{"url":"https://hero.example.app","preview":true,"first_public":"First version: public.","version_id":"v1"}"#;
+        assert_eq!(deploy_to(first), DeployTo::Live);
+        assert_eq!(deploy_to(r#"{"url":"https://hero.example.app","version_id":"v7"}"#), DeployTo::Live);
+        assert_eq!(deploy_to("Deployed, no json"), DeployTo::Live);
+
+        let preview = Some(DeployTo::Preview);
+        let why = hand_in_refused(preview, None).unwrap();
+        assert!(why.contains("`qa_check`") && why.contains(r#"`where: "preview"`"#), "{why}");
+        let why = hand_in_refused(preview, Some(&QaSeen::Failed(vec!["legal_pages: no /privacy".into()]))).unwrap();
+        assert!(why.contains("legal_pages: no /privacy") && why.contains(r#"`where: "preview"`"#), "{why}");
+        assert!(hand_in_refused(preview, Some(&QaSeen::Passed)).is_none(), "a qa_check that passed after the preview lets it in");
+        assert!(hand_in_refused(preview, Some(&QaSeen::Unavailable("platform down".into()))).is_none());
     }
 
     #[test]

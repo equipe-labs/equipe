@@ -568,6 +568,27 @@ tickets serving it are done.",
     Some(text)
 }
 
+/// What request `id` (`title`) has cost, in the PM's line of what the
+/// person's requests cost, from the tokens of the work on it: about the
+/// amount once `settled` ([`cost_settled`]); while work on it can still add
+/// to it, the step it has passed (`turn_context::steady_usd`), so the line,
+/// told with every PM turn, doesn't change by the cent.
+pub fn cost_line(id: RequestId, title: &str, tokens: u64, settled: bool) -> String {
+    let usd = crate::scope_gate::usd(tokens);
+    if settled {
+        format!("R-{id} “{title}”: about {}", crate::scope_gate::said(usd))
+    } else {
+        format!("R-{id} “{title}”: {} so far", crate::turn_context::steady_usd(usd))
+    }
+}
+
+/// Whether what a request cost is settled: it is `closed`, and none of its
+/// tickets (their `statuses`) is still open to add to it. A request closed
+/// by hand leaves its tickets on the board, and their work goes on.
+pub fn cost_settled(closed: bool, statuses: impl IntoIterator<Item = Option<TicketStatus>>) -> bool {
+    closed && statuses.into_iter().all(|s| s.is_none_or(|s| matches!(s, TicketStatus::Done | TicketStatus::Cancelled)))
+}
+
 /// What a member is told when it puts a ticket on the board without saying
 /// which of the person's open requests it serves, and more than one could
 /// be it: each in one line (English, for the member).
