@@ -272,11 +272,14 @@ impl Runtime {
     }
 
     /// Whether `ticket`'s judgment was asked for and what it decided is not all on record: the daemon restarted while
-    /// it waited (its wait known only in memory), or before every review it decided was made. Then the reviews it
+    /// it waited (its wait known only in memory), or before every review it decided was made, or one could not be
+    /// made. Then the reviews it
     /// gets with no judgment, as kept with the ask (every reviewer where the ask kept none), are made where missing;
     /// only once all are on record is it recorded unjudged and decided. Until then every acceptance tries again.
     fn judgment_lost(&mut self, squad: &str, ticket: TicketId) -> bool {
-        if self.review_judgments.contains_key(&(squad.to_owned(), ticket)) {
+        // Waiting is answered by `not_yet_acceptable` itself. A judgment that came back counts here too: if a review
+        // it decided could not be made (a write that failed), nothing is decided on record and it is made up now.
+        if matches!(self.review_judgments.get(&(squad.to_owned(), ticket)), Some(JudgeState::Pending { .. })) {
             return false;
         }
         let Some(journal) = self.journal(squad) else { return false };
@@ -285,7 +288,9 @@ impl Runtime {
         if history[at + 1..].iter().any(|(_, kind, _)| kind == JUDGMENT_DECIDED) {
             return false;
         }
-        let Some(found) = self.find_ticket(squad, ticket).filter(|t| t.status == TicketStatus::Review) else { return false };
+        // Only a change at the gate: one still in its design review comes to the gate on its own.
+        let Some(found) = self.find_ticket(squad, ticket).filter(|t| t.status == TicketStatus::Review && t.ready_for_review()) else { return false };
+        let came_back = self.review_judgments.contains_key(&(squad.to_owned(), ticket));
         let kept = history[at].2.split_once(FALLBACK).map(|(_, roles)| roles.to_owned());
         let wanted = |r: Reviewer| kept.as_deref().is_none_or(|k| k.split(", ").any(|k| k == r.role()));
         let who: Vec<Reviewer> = Reviewer::ALL.into_iter().filter(|r| wanted(*r) && self.has_reviewer(squad, *r)).collect();
@@ -301,7 +306,9 @@ impl Runtime {
             crate::daemon_log!("equipe: {squad}: T-{ticket}: its review judgment was lost and its reviews could not all be made yet");
             return true;
         }
-        self.note_judgment(squad, ticket, &crate::review_judge::Judgment::Unjudged("lost on a restart".into()));
+        if !came_back {
+            self.note_judgment(squad, ticket, &crate::review_judge::Judgment::Unjudged("lost on a restart".into()));
+        }
         let roles: Vec<&str> = who.iter().map(|r| r.role()).collect();
         if let Some(journal) = self.journal(squad) {
             let _ = journal.ticket_event(ticket, "equipe", JUDGMENT_DECIDED, &roles.join(", "));
@@ -677,7 +684,7 @@ the link, and that the team is still finishing and checking it. Don't accept or 
             if judging.contains(&t) {
                 why.push(format!("T-{t} waits for the judgment of which reviews it needs — it comes to you after them"));
             } else if lost.contains(&t) {
-                why.push(format!("T-{t}'s review judgment was lost on a restart, so its security review starts now — it comes to you on its verdict"));
+                why.push(format!("T-{t}'s reviews were not all made (its review judgment lost on a restart, or a review that could not be made), so they start now — it comes to you on their verdicts"));
             } else if journal.independent_reviews(t).iter().any(|r| r.verdict.is_none()) {
                 why.push(format!("T-{t}'s independent review is still running — it comes to you on its verdict"));
             } else if let Some((false, detail)) = journal.last_qa_check(t) {
