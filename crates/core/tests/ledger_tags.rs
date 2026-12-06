@@ -253,7 +253,7 @@ async fn a_tier_set_while_a_lane_runs_is_for_the_next_lane_and_this_lanes_turns_
     turn_ended(&mut events, run).await;
     let first = fake.turns().len();
     // The person sets the ticket's tier while its lane is open: for its next lane.
-    handle.send(Command::SetTicketTier { squad: "acme".into(), ticket: 1u32.into(), tier: Some(equipe_core::protocol::tiers::ModelTier::Light), pinned: false });
+    handle.send(Command::SetTicketTier { squad: "acme".into(), ticket: 1, tier: Some(equipe_core::protocol::tiers::ModelTier::Light), pinned: false });
     // And speaks to the lane: another turn of the same lane, on the model it opened with.
     handle.send(Command::Submit { session: run, text: "Keep going.".into(), about: None });
     let wait = async {
@@ -267,6 +267,9 @@ async fn a_tier_set_while_a_lane_runs_is_for_the_next_lane_and_this_lanes_turns_
     let (a, b) = (headers(&turns[0]), headers(turns.last().unwrap()));
     assert_eq!(a.get("x-equipe-tier").map(String::as_str), Some("deep"), "{a:?}");
     assert_eq!(turns.last().unwrap().model, turns[0].model, "the lane keeps its model");
+    // The same lane's turn, not another session's.
+    assert_eq!((b.get("x-equipe-turn"), b.get("x-equipe-ticket"), b.get("x-equipe-member")), (a.get("x-equipe-turn"), a.get("x-equipe-ticket"), a.get("x-equipe-member")), "{b:?}");
+    assert_eq!(b.get("x-equipe-turn").map(String::as_str), Some("ticket"));
     for k in ["x-equipe-tier", "x-equipe-tierby", "x-equipe-reason", "x-equipe-classified", "x-equipe-risk"] {
         assert_eq!(b.get(k), a.get(k), "{k}: {b:?}");
     }
