@@ -81,6 +81,7 @@
 //!   (Haiku, Claude Code's own small model on Anthropic's API) the same calls
 //!   cost a fifth. The turn's own model and its subagents are unchanged.
 use crate::roles;
+use equipe_protocol::tiers::{ModelTier, TicketModel};
 
 /// The environment variable that turns the profile on.
 pub const PROFILE_ENV: &str = "EQUIPE_AI";
@@ -239,6 +240,14 @@ impl TurnKind {
         }
     }
 
+    /// The `x-equipe-turn` value: [`TurnKind::label`], except a PM turn a
+    /// platform note started (a monitor's notice, an operator's note, the
+    /// weekly ask) reads `pm_note`, so the ledger tells it from the person
+    /// talking to the PM. Only the label: the turn runs as any PM turn.
+    pub fn ledger_label(self, platform_note: bool) -> &'static str {
+        if self == TurnKind::Pm && platform_note { "pm_note" } else { self.label() }
+    }
+
     /// The kind of a turn by who runs it and where.
     pub fn of(role: &str, on_ticket: bool, light_review: bool, woken: bool) -> TurnKind {
         if role == roles::PM {
@@ -259,13 +268,39 @@ fn plain(value: &str) -> String {
     if kept.is_empty() { "x".to_owned() } else { kept }
 }
 
-/// The `ANTHROPIC_CUSTOM_HEADERS` text for a turn: one `Name: Value` line per header.
-pub fn headers(member: &str, role: &str, ticket: Option<u64>, kind: TurnKind) -> String {
+/// The `ANTHROPIC_CUSTOM_HEADERS` text for a turn: one `Name: Value` line per
+/// header. `turn` is its [`TurnKind::ledger_label`].
+pub fn headers(member: &str, role: &str, ticket: Option<u64>, turn: &str) -> String {
     let mut lines = vec![format!("x-equipe-member: {}", plain(member)), format!("x-equipe-role: {}", plain(role))];
     if let Some(ticket) = ticket {
         lines.push(format!("x-equipe-ticket: T-{ticket}"));
     }
-    lines.push(format!("x-equipe-turn: {}", kind.label()));
+    lines.push(format!("x-equipe-turn: {}", plain(turn)));
+    lines.join("\n")
+}
+
+/// The header lines that say why a ticket's lane runs on its model, as the
+/// ticket keeps it ([`TicketModel`], also logged per lane in the journal's
+/// `model_choices`): its tier (`own`: its member's own model), who set it,
+/// the reason shown, what the rules made of the ticket by itself, and the
+/// names of its risk tags. Codes only — never the ticket's words or the
+/// words that matched — so the ledger can split a tier's spend by cause.
+pub fn tier_headers(m: &TicketModel) -> String {
+    let word = |v: serde_json::Result<serde_json::Value>| v.ok().and_then(|v| v.as_str().map(plain)).unwrap_or_else(|| "x".to_owned());
+    let mut lines = vec![
+        format!("x-equipe-tier: {}", m.tier.map_or("own", ModelTier::code)),
+        format!("x-equipe-tierby: {}", word(serde_json::to_value(m.by))),
+        format!("x-equipe-reason: {}", word(serde_json::to_value(m.reason))),
+    ];
+    if let Some(c) = m.classified {
+        lines.push(format!("x-equipe-classified: {}", word(serde_json::to_value(c))));
+    }
+    let mut risk: Vec<&str> = m.risk.iter().map(|r| r.code()).collect();
+    risk.sort_unstable();
+    risk.dedup();
+    if !risk.is_empty() {
+        lines.push(format!("x-equipe-risk: {}", risk.join(",")));
+    }
     lines.join("\n")
 }
 
@@ -540,7 +575,7 @@ mod tests {
     #[test]
     fn the_ticket_env_matches_the_header() {
         assert_eq!(ticket_env(30), ("EQUIPE_TICKET".to_owned(), "T-30".to_owned()));
-        assert!(headers("m", "frontend", Some(30), TurnKind::Ticket).contains(&format!("x-equipe-ticket: {}", ticket_env(30).1)));
+        assert!(headers("m", "frontend", Some(30), TurnKind::Ticket.label()).contains(&format!("x-equipe-ticket: {}", ticket_env(30).1)));
     }
 
     #[test]
@@ -583,13 +618,119 @@ mod tests {
 
     #[test]
     fn headers_are_plain_tokens() {
-        let h = headers("front end\nx-evil: 1", "frontend", Some(7), TurnKind::Ticket);
+        let h = headers("front end\nx-evil: 1", "frontend", Some(7), TurnKind::Ticket.label());
         assert_eq!(h, "x-equipe-member: frontendx-evil1\nx-equipe-role: frontend\nx-equipe-ticket: T-7\nx-equipe-turn: ticket");
         assert_eq!(h.lines().count(), 4, "no value can add a header");
-        let desk = headers("pm", "pm", None, TurnKind::PmWake);
+        let desk = headers("pm", "pm", None, TurnKind::PmWake.label());
         assert!(!desk.contains("ticket"));
         assert!(desk.ends_with("x-equipe-turn: pm_wake"));
         assert!(plain("").starts_with('x'));
+    }
+
+    #[test]
+    fn a_pm_turn_a_platform_note_started_is_told_from_the_persons_in_the_ledger_only() {
+        // The person talking to the PM, and a monitor's or operator's note setting it going: the same kind of turn
+        // (the same cache lifetime, effort and tools), two values in the ledger.
+        assert_eq!(TurnKind::Pm.ledger_label(false), "pm");
+        assert_eq!(TurnKind::Pm.ledger_label(true), "pm_note");
+        let person = headers("pm", "pm", None, TurnKind::Pm.ledger_label(false));
+        let note = headers("pm", "pm", None, TurnKind::Pm.ledger_label(true));
+        assert!(person.ends_with("x-equipe-turn: pm") && note.ends_with("x-equipe-turn: pm_note"), "{person} / {note}");
+        assert_ne!(person, note);
+        // Every other kind keeps its own label: a wake stays a wake, a lane a lane.
+        for kind in [TurnKind::PmWake, TurnKind::Ticket, TurnKind::Design, TurnKind::DesignQa, TurnKind::Desk] {
+            assert_eq!(kind.ledger_label(true), kind.label());
+        }
+        // The gateway keeps a turn tag of [a-z_]{1,24}.
+        assert!("pm_note".len() <= 24 && "pm_note".chars().all(|c| c.is_ascii_lowercase() || c == '_'));
+    }
+
+    /// The header lines as name -> value.
+    fn tier_lines(m: &TicketModel) -> std::collections::BTreeMap<String, String> {
+        tier_headers(m).lines().map(|l| l.split_once(": ").map(|(k, v)| (k.to_owned(), v.to_owned())).expect(l)).collect()
+    }
+
+    #[test]
+    fn a_lanes_tier_and_why_go_to_the_ledger_as_codes_on_a_new_lane_and_a_reclassified_one() {
+        use crate::tiers::{self as rules, Member, Work};
+        use equipe_protocol::tiers::ModelChoice;
+        let member = Member { engine: equipe_protocol::Engine::Claude, model: Some("sonnet"), effort: None, catalog: &[], person: false };
+        let work = |title: &'static str, body: &'static str| Work {
+            role: "engineer",
+            kind: equipe_protocol::TicketKind::Code,
+            title,
+            body,
+            label: None,
+            design_qa: false,
+            qa_tier: None,
+            edits: true,
+            hosted: true,
+            direct: true,
+            cheap: false,
+        };
+        // A new lane: its words carry the sign-in risk, so the rules put it on the deep tier.
+        let body = "People sign in with a magic link and see their own bookings.";
+        let first = rules::choose(None, rules::rule(&work("Add sign-in with email", body)).as_ref(), &member, ModelChoice::QualityFirst).ticket;
+        let h = tier_lines(&first);
+        assert_eq!(h["x-equipe-tier"], "deep");
+        assert_eq!(h["x-equipe-tierby"], "rule");
+        assert_eq!(h["x-equipe-reason"], "risk");
+        assert_eq!(h["x-equipe-classified"], "risk");
+        assert_eq!(h["x-equipe-risk"], "auth");
+        // Never the ticket's words or the words that matched.
+        let all = tier_headers(&first);
+        for word in ["sign", "magic", "booking", "email"] {
+            assert!(!all.contains(word), "{all}");
+        }
+        // Its next lane, read again from the words as they are now (the body was rewritten): the ledger gets the new
+        // reading, not the first one's.
+        let again = work("Update the README", "Say how to run the tests.");
+        let next = rules::choose(Some(&first), rules::rule(&again).as_ref(), &member, ModelChoice::QualityFirst).ticket;
+        let h = tier_lines(&next);
+        assert_eq!(h["x-equipe-tier"], next.tier.unwrap().code());
+        assert_ne!(h["x-equipe-tier"], "deep", "{next:?}");
+        assert_eq!(h["x-equipe-classified"], "docs");
+        assert!(!h.contains_key("x-equipe-risk"), "no risk tag on the new reading");
+        // Raised after it came back wrong: who and why change, what the rules made of it stays.
+        let up = rules::step_up(&next).expect("one step up");
+        let h = tier_lines(&up);
+        assert_eq!(h["x-equipe-tierby"], "escalation");
+        assert_eq!(h["x-equipe-reason"], "escalated");
+        assert_eq!(h["x-equipe-classified"], "docs");
+        // The member's own model, whose strength equipe can't tell.
+        let own = TicketModel { tier: None, reason: equipe_protocol::tiers::TierReason::MemberOwn, ..TicketModel::default() };
+        let h = tier_lines(&own);
+        assert_eq!((h["x-equipe-tier"].as_str(), h["x-equipe-reason"].as_str()), ("own", "member_own"));
+        assert!(!h.contains_key("x-equipe-classified") && !h.contains_key("x-equipe-risk"));
+    }
+
+    #[test]
+    fn tier_headers_are_lines_the_gateway_keeps() {
+        use equipe_protocol::tiers::{RiskTag, TierReason};
+        let m = TicketModel {
+            tier: Some(ModelTier::Deep),
+            reason: TierReason::Risk,
+            classified: Some(TierReason::ReadOnly),
+            risk: vec![RiskTag::Release, RiskTag::Auth, RiskTag::Auth, RiskTag::Concurrency],
+            ..TicketModel::default()
+        };
+        let h = tier_headers(&m);
+        assert_eq!(h.lines().count(), 5, "{h}");
+        assert!(h.contains("x-equipe-risk: auth,concurrency,release"), "sorted, once each: {h}");
+        assert!(h.contains("x-equipe-classified: read_only"));
+        for line in h.lines() {
+            let (name, value) = line.split_once(": ").unwrap();
+            assert!(name.starts_with("x-equipe-") && name.chars().all(|c| c.is_ascii_lowercase() || c == '-'), "{name}");
+            // The gateway's patterns (platform/src/gateway.js TAG_RE): [a-z_]{1,24}, or tag names joined by commas.
+            assert!(!value.is_empty() && value.len() <= 64 && value.chars().all(|c| c.is_ascii_lowercase() || c == '_' || c == ','), "{line}");
+        }
+        // Every tier, who and reason this build knows fits the same pattern.
+        for t in ModelTier::ALL {
+            assert!(t.code().chars().all(|c| c.is_ascii_lowercase()));
+        }
+        for r in RiskTag::ALL {
+            assert!(r.code().len() <= 16 && r.code().chars().all(|c| c.is_ascii_lowercase()));
+        }
     }
 
     #[test]

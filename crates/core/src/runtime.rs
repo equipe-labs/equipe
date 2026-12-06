@@ -930,6 +930,7 @@ pub fn start_with(config: Config, seams: Seams) -> (Handle, UnboundedReceiver<Ev
         system_said: Vec::new(),
         operator_said: HashMap::new(),
         pm_woken: HashSet::new(),
+        pm_noted: HashSet::new(),
         cache_short: HashMap::new(),
         turns_unnamed: HashMap::new(),
         fresh_marks: cost_levers::FreshMarks::default(),
@@ -1746,6 +1747,9 @@ struct Runtime {
     /// PMs equipe itself woke (a notice, a hand-in, a routine) whose turn hasn't started yet:
     /// that turn is a `pm_wake` in the spend ledger, not the person's conversation.
     pm_woken: HashSet<SessionId>,
+    /// PMs a platform note (`Command::Say` with `system`) set going whose turn hasn't started yet: that turn is a
+    /// `pm_note` in the spend ledger ([`cost_levers::TurnKind::ledger_label`]); it runs as any PM turn.
+    pm_noted: HashSet<SessionId>,
     /// The prompt-cache lifetime each running turn asked for (5 minutes: `true`), kept on its
     /// conversation as the turn ends (`Journal::cache_turn_ended`).
     cache_short: HashMap<SessionId, bool>,
@@ -6826,6 +6830,7 @@ runbooks and reports live there, and work across the projects or on running them
                     session.work.as_ref().is_some_and(|w| w.lite),
                     self.pm_woken.remove(&id),
                 );
+                let platform_note = self.pm_noted.remove(&id) && session.work.is_none();
                 let mut fresh_mark = None;
                 let mut effort = effort_of(session);
                 let on_gateway = on_provider.is_none() && on_claude_gateway(&env);
@@ -6873,12 +6878,18 @@ runbooks and reports live there, and work across the projects or on running them
                         Some(short) => self.cache_short.insert(id, short),
                         None => self.cache_short.remove(&id),
                     };
+                    // The ticket's model as its lane started on it (`runtime::tiers`): why this lane runs where it does.
+                    let ticket_model = ticket.zip(session.squad.as_deref()).and_then(|(t, s)| self.journals.get(s)?.ticket(t).ok().flatten()).and_then(|t| t.model);
                     if let Some(m) = &session.member {
                         let mut added = format!(
                             "{}\n{}",
-                            cost_levers::headers(&m.name, &m.role, ticket.map(u64::from), kind),
+                            cost_levers::headers(&m.name, &m.role, ticket.map(u64::from), kind.ledger_label(platform_note)),
                             cost_levers::cache_headers(resume.as_deref(), short)
                         );
+                        if let Some(tm) = &ticket_model {
+                            added.push('\n');
+                            added.push_str(&cost_levers::tier_headers(tm));
+                        }
                         // Why a PM turn nobody spoke for ran: the ledger keeps it, so the next study can count wakes by cause.
                         if kind == cost_levers::TurnKind::PmWake {
                             added.push_str(&format!("\nx-equipe-wake: {}", cost_levers::wake_cause(&prompt)));
@@ -6899,11 +6910,7 @@ runbooks and reports live there, and work across the projects or on running them
                     }
                     env.extend(cost_levers::cache_env(short));
                     // Its side work on the standard model, unless the person chose this ticket's.
-                    let person = ticket
-                        .zip(session.squad.as_deref())
-                        .and_then(|(t, s)| self.journals.get(s)?.ticket(t).ok().flatten())
-                        .and_then(|t| t.model)
-                        .is_some_and(|m| m.pinned || m.by == equipe_protocol::tiers::TierBy::Person);
+                    let person = ticket_model.as_ref().is_some_and(|m| m.pinned || m.by == equipe_protocol::tiers::TierBy::Person);
                     env.extend(cost_levers::subagent_model(kind, session.member.as_ref().map_or("", |m| m.role.as_str()), model.as_deref(), person));
                 }
                 let tools = turn_plan::claude_tools(turn_plan::ToolsFor {
