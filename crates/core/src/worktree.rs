@@ -1579,19 +1579,24 @@ impl Sandbox {
     }
 
     /// The branch's own changes to `paths`, as a patch; empty with no paths. Measured as [`Self::changed_files`] counts
-    /// them: once main has been merged in, from where the branch meets main now, so what main brought into the same
-    /// file is not in it. Runs git: off the core loop.
+    /// them: once main (or `origin`'s) has been merged in, from where the branch meets it now, so what main brought
+    /// into the same file is not in it. Runs git: off the core loop.
     pub fn diff_of(&self, paths: &[String]) -> Result<String> {
         off_the_loop("a branch's diff");
         if paths.is_empty() {
             return Ok(String::new());
         }
-        let from = main_branch(&self.repo)
-            .ok()
-            .and_then(|main| git(&self.repo, &["merge-base", &self.branch, &main]).ok())
-            .map(|m| m.trim().to_owned())
-            .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| self.base.clone());
+        // The latest of where it started and where it meets main and `origin`'s main now.
+        let mut from = self.base.clone();
+        if let Ok(main) = main_branch(&self.repo) {
+            for target in [main.clone(), format!("origin/{main}")] {
+                let Ok(start) = git(&self.repo, &["merge-base", &self.branch, &target]) else { continue };
+                let start = start.trim().to_owned();
+                if !start.is_empty() && git(&self.repo, &["merge-base", "--is-ancestor", &from, &start]).is_ok() {
+                    from = start;
+                }
+            }
+        }
         let range = format!("{from}..{}", self.branch);
         let mut args = vec!["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", range.as_str(), "--"];
         args.extend(paths.iter().map(String::as_str));
@@ -1998,6 +2003,15 @@ mod tests {
         let patch = s.diff_of(&s.changed_files().unwrap()).unwrap();
         assert!(patch.contains("+FROM_BRANCH") && !patch.contains("+FROM_MAIN"), "{patch}");
         assert_eq!(s.diff_of(&[]).unwrap(), "");
+        // `origin`'s main moves on while the local main stays behind; the branch merges `origin`'s main in.
+        git(&repo, &["checkout", "-q", "-b", "upstream"]).unwrap();
+        write(&repo, "api/booking.js", "FROM_ORIGIN\na\nFROM_MAIN\n", "origin");
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "upstream"]).unwrap();
+        git(&repo, &["checkout", "-q", "main"]).unwrap();
+        git(&s.path, &["merge", "-q", "--no-edit", "origin/main"]).unwrap();
+        write(&s.path, "api/booking.js", "FROM_ORIGIN\na\nFROM_MAIN\nFROM_BRANCH\nAGAIN\n", "branch again");
+        let patch = s.diff_of(&s.changed_files().unwrap()).unwrap();
+        assert!(patch.contains("+AGAIN") && !patch.contains("+FROM_ORIGIN") && !patch.contains("+FROM_MAIN"), "{patch}");
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&repo);
     }

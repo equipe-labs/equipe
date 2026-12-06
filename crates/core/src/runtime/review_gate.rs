@@ -21,6 +21,9 @@ const FIRST_LIVE: &str = "first live";
 /// The ticket event of a judgment asked for, with the reviews the change gets if none comes (after [`FALLBACK`]).
 const JUDGMENT_ASKED: &str = "review judgment asked";
 const FALLBACK: &str = "with no judgment: ";
+/// The ticket event of the reviews a judged change got, written once every one of them is on record: until then a
+/// restart brings the change back to [`Runtime::judgment_lost`].
+const JUDGMENT_DECIDED: &str = "reviews decided";
 
 /// The platform's review judgment of a change (`crate::review_judge`), as the runtime holds it.
 pub(super) enum JudgeState {
@@ -159,9 +162,16 @@ impl Runtime {
             sent_back
         };
         if who.is_empty() {
+            if round == 0 {
+                self.note_decided(squad, ticket, &[]);
+            }
             return false;
         }
-        self.start_reviews(squad, &found, &who, round + 1)
+        let started = self.start_reviews(squad, &found, &who, round + 1);
+        if round == 0 {
+            self.note_decided(squad, ticket, &who);
+        }
+        started
     }
 
     /// Ask the platform to judge `ticket`'s change, off the loop: its diff read where it was made, the request built
@@ -241,10 +251,30 @@ impl Runtime {
         crate::daemon_log!("equipe: {squad}: T-{ticket}: {event}: {line}");
     }
 
-    /// Whether `ticket`'s judgment was asked for and nothing was decided of it: the daemon restarted while it
-    /// waited (its wait known only in memory) or before the reviews it decided were made. Decided means a review row,
-    /// or reviews recorded as skipped, after the ask. Then the reviews it gets with no judgment, as kept with the ask,
-    /// are started, and only once they are made is it recorded unjudged: until then every acceptance tries again.
+    /// The reviewers with a review of `ticket` on record.
+    fn reviews_on_record(&mut self, squad: &str, ticket: TicketId) -> Vec<Reviewer> {
+        self.journal(squad).map(|j| j.independent_reviews(ticket)).unwrap_or_default().iter().filter_map(|r| Reviewer::parse(&r.reviewer)).collect()
+    }
+
+    /// After a judged change's first round is decided: [`JUDGMENT_DECIDED`], once every review of `who` is on record.
+    fn note_decided(&mut self, squad: &str, ticket: TicketId, who: &[Reviewer]) {
+        if !matches!(self.review_judgments.get(&(squad.to_owned(), ticket)), Some(JudgeState::Done(_))) {
+            return;
+        }
+        let on_record = self.reviews_on_record(squad, ticket);
+        if !who.iter().all(|r| on_record.contains(r)) {
+            return;
+        }
+        let roles: Vec<&str> = who.iter().map(|r| r.role()).collect();
+        if let Some(journal) = self.journal(squad) {
+            let _ = journal.ticket_event(ticket, "equipe", JUDGMENT_DECIDED, &roles.join(", "));
+        }
+    }
+
+    /// Whether `ticket`'s judgment was asked for and what it decided is not all on record: the daemon restarted while
+    /// it waited (its wait known only in memory), or before every review it decided was made. Then the reviews it
+    /// gets with no judgment, as kept with the ask (every reviewer where the ask kept none), are made where missing;
+    /// only once all are on record is it recorded unjudged and decided. Until then every acceptance tries again.
     fn judgment_lost(&mut self, squad: &str, ticket: TicketId) -> bool {
         if self.review_judgments.contains_key(&(squad.to_owned(), ticket)) {
             return false;
@@ -252,25 +282,31 @@ impl Runtime {
         let Some(journal) = self.journal(squad) else { return false };
         let history = journal.ticket_history(ticket).unwrap_or_default();
         let Some(at) = history.iter().rposition(|(_, kind, _)| kind == JUDGMENT_ASKED) else { return false };
-        if history[at + 1..].iter().any(|(_, kind, _)| kind == "reviews skipped") || !journal.independent_reviews(ticket).is_empty() {
+        if history[at + 1..].iter().any(|(_, kind, _)| kind == JUDGMENT_DECIDED) {
             return false;
         }
         let Some(found) = self.find_ticket(squad, ticket).filter(|t| t.status == TicketStatus::Review) else { return false };
-        let kept = history[at].2.split(FALLBACK).nth(1).unwrap_or_default();
-        let who: Vec<Reviewer> =
-            [Reviewer::Security, Reviewer::Qa].into_iter().filter(|r| kept.split(", ").any(|k| k == r.role()) && self.has_reviewer(squad, *r)).collect();
-        let lost = crate::review_judge::Judgment::Unjudged("lost on a restart".into());
-        if who.is_empty() {
-            // No reviewer to start: what no judgment gives it is no separate review.
-            self.note_judgment(squad, ticket, &lost);
-            return false;
+        let kept = history[at].2.split_once(FALLBACK).map(|(_, roles)| roles.to_owned());
+        let wanted = |r: Reviewer| kept.as_deref().is_none_or(|k| k.split(", ").any(|k| k == r.role()));
+        let who: Vec<Reviewer> = Reviewer::ALL.into_iter().filter(|r| wanted(*r) && self.has_reviewer(squad, *r)).collect();
+        let missing: Vec<Reviewer> = {
+            let on_record = self.reviews_on_record(squad, ticket);
+            who.iter().copied().filter(|r| !on_record.contains(r)).collect()
+        };
+        if !missing.is_empty() {
+            self.start_reviews(squad, &found, &missing, 1);
         }
-        if self.start_reviews(squad, &found, &who, 1) {
-            self.note_judgment(squad, ticket, &lost);
-        } else {
-            crate::daemon_log!("equipe: {squad}: T-{ticket}: its review judgment was lost and its reviews could not be made yet");
+        let on_record = self.reviews_on_record(squad, ticket);
+        if !who.iter().all(|r| on_record.contains(r)) {
+            crate::daemon_log!("equipe: {squad}: T-{ticket}: its review judgment was lost and its reviews could not all be made yet");
+            return true;
         }
-        true
+        self.note_judgment(squad, ticket, &crate::review_judge::Judgment::Unjudged("lost on a restart".into()));
+        let roles: Vec<&str> = who.iter().map(|r| r.role()).collect();
+        if let Some(journal) = self.journal(squad) {
+            let _ = journal.ticket_event(ticket, "equipe", JUDGMENT_DECIDED, &roles.join(", "));
+        }
+        !missing.is_empty()
     }
 
     /// Where [`Self::work_ready`] stopped for a judgment: what to go on with once it comes.

@@ -95,7 +95,7 @@ to that, and to only ever adding the security review.
 `cost_levers::review_judge` (`1` in `~/.equipe-review-judge`, else `EQUIPE_REVIEW_JUDGE`, on a hosted team that
 builds directly) lets a small model on the platform read the change —
 its ticket, the facts of what it changed and the diff of the files handed in (what a merge of main brought into them
-left out), server and data files first, up to 24,000 characters — in place
+left out, `origin`'s main too), server and data files first, up to 24,000 characters — in place
 of the word rules on the ticket (`crate::review_judge`). It is asked only where it could change a review: the security
 reviewer is a candidate, the work is not the monitor's own, and no fact forces the review already (checks that kept
 failing, a large server change, data answered without sign-in on a cheap builder's squad). The change waits for the
@@ -106,8 +106,9 @@ answer (30 s at most, reading the diff included), and the PM cannot accept it me
 - unjudged or blocked (no answer, an error, an answer outside the contract, switched off on the platform, the
   platform's hour spent): the security review is added. It never goes back to the word rules.
 - lost on a restart (the wait is held in memory; the ask is on the ticket's record, with the reviews no judgment would
-  give it): when the PM tries to accept it, those reviews start and the change waits for their verdicts. It counts as
-  decided only once its reviews are on record (or recorded as skipped), so a restart at any point starts them.
+  give it): when the PM tries to accept it, those of them not yet made start and the change waits for their verdicts.
+  It counts as decided only once every review it got is on record ("reviews decided" on the ticket), so a restart at
+  any point, even between two reviews, brings it back.
 
 An answer for an earlier hand-in of the same ticket is dropped, and a change no longer waiting (cancelled, sent back)
 is not resumed by its answer.

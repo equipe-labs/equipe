@@ -5,8 +5,8 @@
 //! as before; on, the change waits for the judgment and the PM cannot accept
 //! it meanwhile, an error adds the security check, a judgment of no risk
 //! leaves it out (in place of the ticket's words), and a judgment lost to a
-//! restart starts the reviews an error would have (security and QA) when the
-//! PM tries to accept. The switches are read from the process's environment, so this
+//! restart, even mid-way through deciding, makes what is missing of the reviews
+//! an error would have (security and QA) when the PM tries to accept. The switches are read from the process's environment, so this
 //! binary holds this one test.
 
 #![cfg(unix)]
@@ -281,22 +281,33 @@ async fn a_change_waits_for_its_review_judgment_and_only_a_judgment_of_no_risk_l
     let ok = tool(&handle, "pm", "accept_work", json!({ "tickets": [c], "checked": "Diff read: the list renders." })).await;
     assert!(!ok.is_error && ok.text.contains(&format!("Accepted T-{c}")), "{ok:?}");
 
-    // Lost to a restart: the PM's acceptance starts the security check and waits for it.
+    // Lost to a restart while it waited, and stopped as a daemon stopped mid-way through deciding would leave it: its
+    // security check made but not its QA run, and QA recorded as skipped (written here while the daemon is down).
+    // The PM's acceptance makes what is missing of the reviews an error gives, once, and waits for them.
     let d = handed_in(&handle, &mut events, "Bookings D").await;
     eventually("D's judgment asked", || asked.lock().unwrap().len() == 3).await;
     handle.shutdown().await;
     drop(events);
+    {
+        let journal = Journal::for_squad(&home, "acme").unwrap();
+        let mut check = journal.ticket(d).unwrap().unwrap();
+        check.title = "Security check: Bookings D".into();
+        (check.owner, check.assignee, check.status, check.branch, check.worktree) = (Some("security".into()), None, TicketStatus::Todo, None, None);
+        let made = journal.create_ticket(&check).unwrap();
+        journal.start_independent_review(made, d, "security", 1).unwrap();
+        journal.ticket_event(d, "equipe", "reviews skipped", "no separate QA run").unwrap();
+    }
     // The members come back with the daemon (kept for a restart).
     let (handle, _events) = runtime::start(config(&bin, &home));
     let status = handle.snapshot("acme").await.tickets.iter().find(|t| t.id == d).map(|t| t.status);
     assert_eq!(status, Some(TicketStatus::Review));
+    assert_eq!(reviews_of(&handle, "Bookings D").await, ["Security check"]);
     let held = tool(&handle, "pm", "accept_work", json!({ "tickets": [d], "checked": "Diff read." })).await;
     assert!(held.text.contains("lost on a restart"), "{held:?}");
-    assert_eq!(checks_of(&handle, "Bookings D").await, 1);
+    assert_eq!(reviews_of(&handle, "Bookings D").await, with_error, "a restart gives it the reviews an error would");
     let again = tool(&handle, "pm", "accept_work", json!({ "tickets": [d], "checked": "Diff read." })).await;
     assert!(again.text.contains("independent review is still running"), "{again:?}");
-    assert_eq!(checks_of(&handle, "Bookings D").await, 1, "started once");
-    assert_eq!(reviews_of(&handle, "Bookings D").await, with_error, "a restart gives it the reviews an error would");
+    assert_eq!(reviews_of(&handle, "Bookings D").await, with_error, "made once");
     drop(answer);
     handle.shutdown().await;
 }
