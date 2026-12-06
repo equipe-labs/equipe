@@ -5,7 +5,8 @@
 //! as before; on, the change waits for the judgment and the PM cannot accept
 //! it meanwhile, an error adds the security check, a judgment of no risk
 //! leaves it out (in place of the ticket's words), and a judgment lost to a
-//! restart starts the security check when the PM tries to accept. The switches are read from the process's environment, so this
+//! restart starts the reviews an error would have (security and QA) when the
+//! PM tries to accept. The switches are read from the process's environment, so this
 //! binary holds this one test.
 
 #![cfg(unix)]
@@ -38,7 +39,10 @@ fn scratch(name: &str) -> PathBuf {
 
 /// A stand-in platform: every review judgment asked is kept and answered with the next `(status, body)` the test
 /// sends; anything else is 404.
-fn platform() -> (String, Arc<Mutex<Vec<Value>>>, mpsc::Sender<(u16, String)>) {
+type Asked = Arc<Mutex<Vec<Value>>>;
+type Answers = mpsc::Sender<(u16, String)>;
+
+fn platform() -> (String, Asked, Answers) {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -86,8 +90,8 @@ fn platform() -> (String, Arc<Mutex<Vec<Value>>>, mpsc::Sender<(u16, String)>) {
     (format!("http://127.0.0.1:{port}"), seen, send)
 }
 
-/// A stand-in `claude`, signed in: a builder's ticket turn changes a server file (`api/bookings.js`), which the
-/// security reviewer checks; every turn answers in a line.
+/// A stand-in `claude`, signed in: a builder's ticket turn changes a server file of the product (`api/bookings.js`),
+/// which both the security reviewer and QA review; every turn answers in a line.
 fn claude() -> PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
     let bin = scratch("bin").join("claude");
@@ -97,7 +101,7 @@ fn claude() -> PathBuf {
 {"type":"result","subtype":"success","is_error":false,"result":"ok","usage":{"input_tokens":3,"output_tokens":1}}
 EOF"#;
     let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = \"auth\" ]; then echo '{{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}}'; exit 0; fi\nif [ \"$2\" = --input-format ] && IFS= read -r line; then set -- -p \"$(printf '%s' \"$line\" | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"message\"][\"content\"], end=\"\")')\" \"$@\"; fi\ncase \"$*\" in *\"Security check\"*) ;; *\"You're on T-\"*) sleep 1; mkdir -p api; echo 'export const list = () => [];' > api/bookings.js;; esac\n{answer}\n"
+        "#!/bin/sh\nif [ \"$1\" = \"auth\" ]; then echo '{{\"loggedIn\":true,\"authMethod\":\"claude.ai\"}}'; exit 0; fi\nif [ \"$2\" = --input-format ] && IFS= read -r line; then set -- -p \"$(printf '%s' \"$line\" | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"message\"][\"content\"], end=\"\")')\" \"$@\"; fi\ncase \"$*\" in *\"Security check\"*|*\"Test run\"*) ;; *\"You're on T-\"*) sleep 1; mkdir -p api; echo 'export const list = () => [];' > api/bookings.js;; esac\n{answer}\n"
     );
     let draft = bin.with_extension("draft");
     std::fs::write(&draft, script).unwrap();
@@ -179,14 +183,16 @@ async fn tool(handle: &Handle, member: &str, name: &str, arguments: Value) -> To
     handle.tool(ToolCall { run: None, squad: "acme".into(), member: member.into(), name: name.into(), arguments }).await
 }
 
-/// A PM, an engineer and a security reviewer, resting so its check waits on the board.
+/// A PM, an engineer, a security reviewer and QA, both resting so their reviews wait on the board.
 async fn squad(bin: &Path, repo: &Path, home: &Path) -> (Handle, UnboundedReceiver<Event>) {
     let (handle, mut events) = runtime::start(config(bin, home));
-    for (id, role) in (1..).zip(["pm", "engineer", "security"]) {
+    for (id, role) in (1..).zip(["pm", "engineer", "security", "qa"]) {
         handle.send(Command::Start { session: id, spec: member(repo, role) });
         until(&mut events, |e| matches!(e, Event::SessionStarted { session, .. } if *session == id)).await;
     }
-    handle.send(Command::SetResting { squad: "acme".into(), member: "security".into(), resting: true, stop: false, why: None });
+    for resting in ["security", "qa"] {
+        handle.send(Command::SetResting { squad: "acme".into(), member: resting.into(), resting: true, stop: false, why: None });
+    }
     handle.send(Command::SetSelfLand { squad: "acme".into(), on: false });
     (handle, events)
 }
@@ -204,6 +210,13 @@ async fn handed_in(handle: &Handle, events: &mut UnboundedReceiver<Event>, title
 async fn checks_of(handle: &Handle, title: &str) -> usize {
     let check = format!("Security check: {title}");
     handle.snapshot("acme").await.tickets.iter().filter(|t| t.title == check).count()
+}
+
+/// The review tickets made for the change `title`, by kind, sorted.
+async fn reviews_of(handle: &Handle, title: &str) -> Vec<String> {
+    let mut kinds: Vec<String> = handle.snapshot("acme").await.tickets.iter().filter_map(|t| t.title.strip_suffix(&format!(": {title}")).map(str::to_owned)).collect();
+    kinds.sort();
+    kinds
 }
 
 fn kinds(home: &Path, id: u32) -> Vec<String> {
@@ -253,6 +266,8 @@ async fn a_change_waits_for_its_review_judgment_and_only_a_judgment_of_no_risk_l
     until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.title == "Security check: Bookings B")).await;
     assert!(kinds(&home, b).iter().any(|k| k == "review unjudged"), "{:?}", kinds(&home, b));
     assert_eq!(checks_of(&handle, "Bookings B").await, 1);
+    let with_error = reviews_of(&handle, "Bookings B").await;
+    assert_eq!(with_error, ["Security check", "Test run"], "no judgment: every review the change's files call for");
 
     // A judgment of no risk: no security check, and the PM can accept it.
     let c = handed_in(&handle, &mut events, "Bookings C").await;
@@ -281,6 +296,7 @@ async fn a_change_waits_for_its_review_judgment_and_only_a_judgment_of_no_risk_l
     let again = tool(&handle, "pm", "accept_work", json!({ "tickets": [d], "checked": "Diff read." })).await;
     assert!(again.text.contains("independent review is still running"), "{again:?}");
     assert_eq!(checks_of(&handle, "Bookings D").await, 1, "started once");
+    assert_eq!(reviews_of(&handle, "Bookings D").await, with_error, "a restart gives it the reviews an error would");
     drop(answer);
     handle.shutdown().await;
 }

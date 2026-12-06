@@ -1578,14 +1578,21 @@ impl Sandbox {
         git(&self.repo, &["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", &format!("{}..{}", self.base, self.branch)])
     }
 
-    /// The branch's changes since where it started to `paths` only, as a patch; empty with no paths. Runs git: off the
-    /// core loop.
+    /// The branch's own changes to `paths`, as a patch; empty with no paths. Measured as [`Self::changed_files`] counts
+    /// them: once main has been merged in, from where the branch meets main now, so what main brought into the same
+    /// file is not in it. Runs git: off the core loop.
     pub fn diff_of(&self, paths: &[String]) -> Result<String> {
         off_the_loop("a branch's diff");
         if paths.is_empty() {
             return Ok(String::new());
         }
-        let range = format!("{}..{}", self.base, self.branch);
+        let from = main_branch(&self.repo)
+            .ok()
+            .and_then(|main| git(&self.repo, &["merge-base", &self.branch, &main]).ok())
+            .map(|m| m.trim().to_owned())
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| self.base.clone());
+        let range = format!("{from}..{}", self.branch);
         let mut args = vec!["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", range.as_str(), "--"];
         args.extend(paths.iter().map(String::as_str));
         git(&self.repo, &args)
@@ -1967,6 +1974,30 @@ mod tests {
         // A file the branch itself changes still counts, even one main touched too.
         commit(&s.path, "db/migrations/001.sql", "branch edit");
         assert_eq!(s.changed_files().unwrap(), ["app/menu.css", "db/migrations/001.sql"].map(str::to_owned));
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn the_patch_of_a_branchs_files_leaves_out_what_main_brought_into_the_same_file() {
+        let repo = repo();
+        let home = scratch("patch");
+        let write = |dir: &Path, file: &str, text: &str, message: &str| {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            git(dir, &["add", "-A"]).unwrap();
+            git(dir, &["commit", "-qm", message]).unwrap();
+        };
+        write(&repo, "api/booking.js", "a\n", "start");
+        let s = create(&repo, &home, "t1", "engineer").unwrap();
+        // main adds a line to the file; the branch merges main in, then adds its own line to the same file.
+        write(&repo, "api/booking.js", "a\nFROM_MAIN\n", "main");
+        git(&s.path, &["merge", "-q", "--no-edit", "main"]).unwrap();
+        write(&s.path, "api/booking.js", "a\nFROM_MAIN\nFROM_BRANCH\n", "branch");
+        let patch = s.diff_of(&s.changed_files().unwrap()).unwrap();
+        assert!(patch.contains("+FROM_BRANCH") && !patch.contains("+FROM_MAIN"), "{patch}");
+        assert_eq!(s.diff_of(&[]).unwrap(), "");
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&repo);
     }
