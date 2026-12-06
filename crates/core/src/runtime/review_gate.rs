@@ -185,14 +185,15 @@ impl Runtime {
         let sql = self.handed_in_sql.get(&key).cloned().unwrap_or_default();
         let (title, body, changed, open) = (found.title.clone(), found.body.clone(), changed.to_vec(), flows.map_or(0, |f| f.open));
         let (internal, squad_name, id) = (self.internal.clone(), squad.to_owned(), found.id);
+        // On the record before anything is sent, so a daemon that restarts before the answer knows one was lost
+        // (`Self::judgment_lost`); not recorded, not asked: the change is unjudged now and gets its reviews.
+        let roles: Vec<&str> = fallback.iter().map(|r| r.role()).collect();
+        let line = format!("the change waits for it; {FALLBACK}{}", roles.join(", "));
+        let journal = self.journal(squad).ok_or("its ask could not be recorded")?;
+        journal.ticket_event(id, "equipe", JUDGMENT_ASKED, &line).map_err(|_| "its ask could not be recorded")?;
         self.judge_asks += 1;
         let asked = self.judge_asks;
         self.review_judgments.insert(key, JudgeState::Pending { prompt: None, asked });
-        // On the record, so a daemon that restarts before the answer knows one was lost (`Self::judgment_lost`).
-        if let Some(journal) = self.journal(squad) {
-            let roles: Vec<&str> = fallback.iter().map(|r| r.role()).collect();
-            let _ = journal.ticket_event(id, "equipe", JUDGMENT_ASKED, &format!("the change waits for it; {FALLBACK}{}", roles.join(", ")));
-        }
         crate::daemon_log!("equipe: {squad}: T-{id}: asking the platform to judge its review");
         tokio::spawn(async move {
             // One deadline from the moment the change waits: reading it and asking. Past it the change is reviewed, and
