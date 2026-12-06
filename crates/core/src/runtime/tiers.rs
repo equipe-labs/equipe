@@ -44,7 +44,7 @@ impl Runtime {
         };
         let catalog: Vec<rules::Offer<'_>> = infos.iter().map(|m| rules::Offer { id: &m.id, efforts: &m.efforts, default_effort: m.default_effort.as_deref() }).collect();
         let member = rules::Member { engine: s.engine, model: s.model.as_deref(), effort: effort.as_deref(), catalog: &catalog, person };
-        let work = rules::Work { role: &role, kind: ticket.kind, title: &ticket.title, body: &ticket.body, label: ticket.label, design_qa, qa_tier, edits: s.edits(), hosted, direct: hosted && crate::cost_levers::direct() };
+        let work = rules::Work { role: &role, kind: ticket.kind, title: &ticket.title, body: &ticket.body, label: ticket.label, design_qa, qa_tier, edits: s.edits(), hosted, direct: hosted && crate::cost_levers::direct(), cheap: hosted && crate::cost_levers::cheap_builder() };
         let rule = rules::rule(&work);
         Some(rules::choose(ticket.model.as_ref(), rule.as_ref(), &member, choice))
     }

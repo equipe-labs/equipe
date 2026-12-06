@@ -37,6 +37,41 @@ money for nothing.
 - A member's lane that no tier or person gave an effort (the PM's and the designer's are never touched) runs at
   `medium` instead of Claude Code's `xhigh`.
 
+## Building directly: reviews, design QA, budget stops (2026-12-06)
+
+On a hosted team that builds directly (`EQUIPE_DIRECT`, on unless said off):
+
+- **Reviews only where they earn their cost** (`review_gate::lean`). Equipe's deterministic checks decide "done": the
+  build, the design precheck, `qa_check` with its scenarios, the deploy answering. The security reviewer is added only
+  for risky work (money, sign-in or accounts, personal or health data, a migration or a secret, eight or more server or
+  data files changed, or a ticket equipe already raised because its checks kept failing); QA's own model run only where
+  the scripted scenarios did not run or did not pass. No review for work the platform's monitor opened or a tiny change
+  (a few words, a colour, a speed tweak), unless it touches money, sign-in or data. Reviews run on the standard tier;
+  a second round only for the reviewer that sent the change back, on its own points. What was skipped and why is a
+  `reviews skipped` event on the ticket.
+- **Design QA never holds "done"** (`design_qa::RouteAsk::lean`): the precheck still refuses a new S1/S2; a designer's
+  own turn holds a change only for a waived finding or the person's own ask; everything else goes into the daily review.
+- **A budget stop carries on** (`spend::carry_on`): on any hosted team, the first time a ticket passes its token budget
+  it goes on in the same conversation with one more budget, instead of going to the PM (which put work back without
+  its conversation, or narrowed it into a new ticket that started from nothing). The mid-turn "finish now" comes only
+  past that room. The second stop goes to the PM as before; the PM's card says going on keeps the conversation.
+- **The first version is told when it is live**: a `deploy_site` that put a product's first version live with its
+  checklist passed wakes the PM once to tell the person, while the builder goes on finishing.
+- **The quick-edit lane is on** for every hosted team unless its machine says off (`~/.equipe-quick-edit`).
+
+### Cheapest builder first (a switch, off by default)
+
+`cost_levers::cheap_builder`: every builder's lane starts on the standard tier (Sonnet, medium), whatever risk its
+words carry; risk decides the review, not the builder's model. Work that keeps a stronger tier (a broad change, the
+starter brand) runs on strong (Opus, medium), not deep (Opus, high). Escalation is the safety net: a send-back or a
+second failed self-check raises the next lane one tier, in the same conversation.
+
+- All hosted teams: `EQUIPE_CHEAP_BUILDER=1` in the daemon's environment (the team machine's `start-daemon.sh`), read
+  at each lane start once the daemon runs with it.
+- One team: `1` (or `0`) in `~/.equipe-cheap-builder` on its machine. It wins over the environment and is read at each
+  lane start, with no restart and no engine release.
+- Each snapshot says which rules ran (`cost_policy`: `direct`, `cheap_builder`, `quick_edit`).
+
 ## Tried and not applied
 
 - **Routine screens on the standard tier (Sonnet) when a hosted team's ticket names the fixed stack.** Cost per

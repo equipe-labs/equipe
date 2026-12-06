@@ -251,6 +251,10 @@ pub struct RouteAsk<'a> {
     pub asked: bool,
     /// How many times a designer already sent this change back.
     pub designer_send_backs: u32,
+    /// A hosted squad that builds directly (`crate::cost_levers::direct`): the precheck and the platform's checks
+    /// decide, and a designer's turn of its own holds a change only for a waiver or the person's own ask; the rest,
+    /// screens the precheck couldn't see included, goes into the daily review and never holds "done".
+    pub lean: bool,
 }
 
 /// Where a hand-in goes, why, and whether a designer can judge it from the
@@ -279,7 +283,7 @@ pub fn route(ask: &RouteAsk<'_>) -> RouteCall {
     // Sent back by a designer as often as one change is: no more designer turns of its own. The
     // self-check still refuses a new S1/S2 and a designer still judges a waiver; the rest is the daily review's.
     let capped = ask.designer_send_backs >= MAX_DESIGNER_SEND_BACKS;
-    let unseen = if capped { Route::Batch } else { unseen };
+    let unseen = if capped || ask.lean { Route::Batch } else { unseen };
     let Some(r) = ask.report else {
         return call(unseen, vec![Risk::Unverified], false);
     };
@@ -337,7 +341,15 @@ pub fn route(ask: &RouteAsk<'_>) -> RouteCall {
     let seen = ask.recheck || ask.designer_send_backs > 0;
     let needs_now = |k: &Risk| k.needs_designer_now() && !(seen && *k == Risk::NewScreens);
     // Relaxed, only what really needs a designer now gets one; the rest are kept for the daily review.
-    let now = if capped { risks.contains(&Risk::Waived) } else if ask.tight { !risks.is_empty() } else { risks.iter().any(needs_now) };
+    let now = if capped {
+        risks.contains(&Risk::Waived)
+    } else if ask.lean {
+        risks.iter().any(|r| matches!(r, Risk::Waived | Risk::Asked))
+    } else if ask.tight {
+        !risks.is_empty()
+    } else {
+        risks.iter().any(needs_now)
+    };
     let route = if now { Route::PerTicket } else { Route::Batch };
     call(route, risks, !large)
 }
@@ -673,6 +685,27 @@ mod tests {
         assert_eq!(routed(&broken, |a| { a.designer_send_backs = MAX_DESIGNER_SEND_BACKS; a.waived = true }).route, Route::PerTicket);
         // Capped and unseen by the precheck: the daily review, not a third round.
         assert_eq!(route(&RouteAsk { designer_send_backs: MAX_DESIGNER_SEND_BACKS, ..RouteAsk::default() }).route, Route::Batch);
+    }
+
+    #[test]
+    fn building_directly_a_designer_turn_holds_a_change_only_for_a_waiver_or_the_persons_ask() {
+        // A first version: new screens, many files off the map. Off the direct path a designer looks now.
+        let new = Report {
+            unmapped: (0..76).map(|i| format!("src/components/C{i}.tsx")).collect(),
+            ..report(vec![shot("site/home/default", true, false), shot("site/join/default", true, false)], vec![])
+        };
+        assert_eq!(routed(&new, |_| {}).route, Route::PerTicket);
+        let lean = routed(&new, |a| a.lean = true);
+        assert_eq!(lean.route, Route::Batch, "into the daily review, never holding done: {lean:?}");
+        assert!(lean.risks.contains(&Risk::NewScreens), "the risk stays on the record");
+        // Unseen by the precheck: the daily review too (the platform's checks are the evidence).
+        assert_eq!(route(&RouteAsk { lean: true, ..RouteAsk::default() }).route, Route::Batch);
+        // The deterministic self-check still refuses a new S1/S2; a waiver and the person's ask still get a designer.
+        let blocker = Finding::bare("text-clipped", Severity::Blocker, "site/home/default", "390.light.normal", true);
+        let broken = Report { findings: vec![blocker], ..new.clone() };
+        assert_eq!(routed(&broken, |a| a.lean = true).route, Route::Refused);
+        assert_eq!(routed(&broken, |a| { a.lean = true; a.waived = true }).route, Route::PerTicket);
+        assert_eq!(routed(&new, |a| { a.lean = true; a.asked = true }).route, Route::PerTicket);
     }
 
     #[test]

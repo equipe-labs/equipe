@@ -21,9 +21,10 @@
 //!
 //! One model for the whole request ([`MODEL`]), never switched mid-way.
 //!
-//! The lane is behind a switch ([`Switch`]), off unless a team's machine turns
-//! it on, and can take a random share of the eligible requests so the two paths
-//! can be compared ([`Switch::pick`]). Which requests are eligible is decided by
+//! The lane is behind a switch ([`Switch`]): on for every hosted team since
+//! 2026-12-06 unless its machine says off ([`HOSTED_DEFAULT`]), and it can take
+//! a random share of the eligible requests so the two paths can be compared
+//! ([`Switch::pick`]). Which requests are eligible is decided by
 //! code ([`route`]), conservatively; the builder may hand a request to the
 //! fuller path at any point, and code refuses to deploy a change that reaches
 //! further than a quick edit should ([`tools::reach`]): the model may raise the
@@ -54,6 +55,11 @@ pub const SWITCH_FILE: &str = ".equipe-quick-edit";
 /// Effort for the lane's calls (`low`, `medium`, `high`); the default is [`DEFAULT_EFFORT`].
 pub const EFFORT_ENV: &str = "EQUIPE_QUICK_EDIT_EFFORT";
 pub const DEFAULT_EFFORT: &str = "medium";
+
+/// The lane on a hosted team whose machine says nothing ([`SWITCH_ENV`], [`SWITCH_FILE`]): on for every eligible
+/// request (2026-12-06, the owner's "apply every improvement now"; the quality gate's 25 tasks with the four edit
+/// scenarios, `scripts/quick-edit-eval.sh`). A team is kept off with `off` in its switch file.
+pub const HOSTED_DEFAULT: Switch = Switch::On;
 
 /// Whether, and for how many of the eligible requests, the lane is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,12 +92,12 @@ impl Switch {
     }
 
     /// The switch for this machine: the environment, else the file in `home_dir`
-    /// (the user's home), else off.
-    pub fn read(home_dir: Option<&Path>) -> Switch {
+    /// (the user's home), else `default` ([`HOSTED_DEFAULT`] on a hosted team).
+    pub fn read(home_dir: Option<&Path>, default: Switch) -> Switch {
         if let Ok(v) = std::env::var(SWITCH_ENV) {
             return Switch::parse(&v);
         }
-        home_dir.and_then(|h| std::fs::read_to_string(h.join(SWITCH_FILE)).ok()).map_or(Switch::Off, |v| Switch::parse(&v))
+        home_dir.and_then(|h| std::fs::read_to_string(h.join(SWITCH_FILE)).ok()).map_or(default, |v| Switch::parse(&v))
     }
 
     /// For one eligible request: `Some(true)` to the lane, `Some(false)` kept
@@ -217,9 +223,12 @@ mod tests {
         }
         let dir = std::env::temp_dir().join(format!("qe-switch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(Switch::read(Some(&dir)), Switch::Off);
+        assert_eq!(Switch::read(Some(&dir), Switch::Off), Switch::Off);
+        assert_eq!(Switch::read(Some(&dir), HOSTED_DEFAULT), Switch::On, "a hosted team whose machine says nothing: on");
         std::fs::write(dir.join(SWITCH_FILE), "25%\n").unwrap();
-        assert_eq!(Switch::read(Some(&dir)), Switch::Share(25));
+        assert_eq!(Switch::read(Some(&dir), HOSTED_DEFAULT), Switch::Share(25));
+        std::fs::write(dir.join(SWITCH_FILE), "off\n").unwrap();
+        assert_eq!(Switch::read(Some(&dir), HOSTED_DEFAULT), Switch::Off, "one team kept off");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

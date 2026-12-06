@@ -824,7 +824,7 @@ screen_checks value; missing: {}. Once your screenshots cover them: {}.",
                 let follow_up = self.follow_up_of(squad, c.id).is_some_and(|f| f.quiet_qa());
                 let asked = crate::design_qa::person_asked(&c.created_by, c.label);
                 let designer_send_backs = self.journal(squad).map_or(0, |j| j.design_qa_designer_send_backs(c.id, PRECHECK_BY));
-                Some(crate::design_qa::route(&crate::design_qa::RouteAsk { report: report.as_ref(), waived: run.waived.is_some(), spec, recheck, tight, follow_up, asked, designer_send_backs }))
+                Some(crate::design_qa::route(&crate::design_qa::RouteAsk { report: report.as_ref(), waived: run.waived.is_some(), spec, recheck, tight, follow_up, asked, designer_send_backs, lean: crate::cost_levers::direct() }))
             }
             _ => None,
         };

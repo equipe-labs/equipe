@@ -1,5 +1,5 @@
 //! The quick-edit lane in the runtime (`crate::quick_edit`): on a hosted team
-//! whose switch is on, a message the person sends to the PM's conversation
+//! whose switch is on (the default), a message the person sends to the PM's conversation
 //! that code routes as a small visible edit is taken by the lane instead of
 //! the PM. The builder's steps show in that conversation as they happen, its
 //! reply is said there, the change lands on main and goes live at once
@@ -8,8 +8,9 @@
 //! hands over goes to the PM as it would have, with the builder's note in the
 //! PM's briefing; the person's message is not shown twice.
 //!
-//! Off unless the team's machine turns it on (`quick_edit::Switch`): nothing
-//! here runs for anyone else. Messages the person sends while the lane works
+//! On for hosted teams unless the team's machine turns it off
+//! (`quick_edit::Switch`, `quick_edit::HOSTED_DEFAULT`); nothing here runs for
+//! anyone else. Messages the person sends while the lane works
 //! wait for it, then go their own way.
 
 use super::*;
@@ -90,7 +91,7 @@ impl Runtime {
         }
         let words: String = split_said(text, &self.system_said).into_iter().filter(|(system, _)| !system).map(|(_, part)| part).collect::<Vec<_>>().join("\n\n");
         let home_dir = std::env::var_os("HOME").map(PathBuf::from);
-        let switch = qe::Switch::read(home_dir.as_deref());
+        let switch = qe::Switch::read(home_dir.as_deref(), qe::HOSTED_DEFAULT);
         if switch == qe::Switch::Off {
             return false;
         }

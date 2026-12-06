@@ -52,6 +52,15 @@ impl Runtime {
             turns.remove(0);
         }
         let Some(card) = self.spend_trip(squad, ticket, name) else { return false };
+        // A hosted team's first stop for its budget carries on here, in the same conversation (`spend::carry_on`):
+        // the turn's end nudges it on as for any turn that ended unfinished.
+        if self.carried_on(squad, ticket, &card.trip) {
+            // Its one nudge is for this new budget: an earlier one in this run doesn't send it to the PM now.
+            if let Some(work) = self.sessions.get_mut(&id).and_then(|s| s.work.as_mut()) {
+                work.end.nudged = false;
+            }
+            return false;
+        }
         crate::daemon_log!("equipe: {squad}: T-{ticket} stopped before another turn: {}", card.why());
         self.guards.turns.remove(&key);
         if let Some(work) = self.sessions.get_mut(&id).and_then(|s| s.work.as_mut()) {
@@ -59,6 +68,19 @@ impl Runtime {
         }
         self.guards.cards.insert(key, card);
         self.end_work(id, WorkEnd::HandedBack);
+        true
+    }
+
+    /// Whether `ticket`, stopped for `trip`, carries on by itself ([`spend::carry_on`]): its stop is recorded from
+    /// the limit it passed, so it gets one more budget, and nobody is woken.
+    fn carried_on(&mut self, squad: &str, ticket: TicketId, trip: &Trip) -> bool {
+        let Some(journal) = self.journal(squad) else { return false };
+        let Some(found) = journal.ticket(ticket).ok().flatten() else { return false };
+        let settings = spend::for_ticket(journal.spend_settings(), &found.title, &found.body);
+        let record = journal.ticket_entries(ticket).unwrap_or_default();
+        let Some(from) = spend::carry_on(crate::cost_levers::credits_profile(), trip, &record, &settings) else { return false };
+        let _ = journal.ticket_event(ticket, crate::lead_time::EQUIPE, spend::STOP, &spend::carry_on_line(from));
+        crate::daemon_log!("equipe: {squad}: T-{ticket} passed its budget ({}): carries on in the same conversation with one more", crate::usage::amount(from));
         true
     }
 
@@ -112,6 +134,12 @@ impl Runtime {
                 continue;
             }
             let Some(limit) = spend::limit(&settings, &record).filter(|limit| tokens >= *limit) else { continue };
+            // A hosted team's first stop carries on: it starts again in its member's conversation, one more budget on.
+            if let Some(from) = spend::carry_on(crate::cost_levers::credits_profile(), &Trip::Budget { spent: tokens, limit }, &record, &settings) {
+                let _ = journal.ticket_event(id, crate::lead_time::EQUIPE, spend::STOP, &spend::carry_on_line(from));
+                crate::daemon_log!("equipe: {squad}: T-{id} is past its budget: carries on with one more");
+                continue;
+            }
             cards.push((ticket.clone(), Card::new(ticket, &record, tokens, turns, Trip::Budget { spent: tokens, limit }, &settings)));
         }
         for (ticket, card) in cards {
