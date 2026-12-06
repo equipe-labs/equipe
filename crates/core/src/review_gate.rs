@@ -274,10 +274,18 @@ pub struct LeanAsk<'a> {
     pub cheap: bool,
 }
 
-/// Why a change is worth an independent model review on a hosted squad that builds directly; `None`: equipe's
-/// deterministic checks (the build, the design precheck, `qa_check` and its scenarios, the deploy answering) decide.
-pub fn lean_risk(a: &LeanAsk<'_>) -> Option<&'static str> {
-    risk_said(a).or_else(|| cheap_floor(a))
+/// Why [`lean`] left a reviewer out, for the ticket's `reviews skipped` line. Read from the old rule alone
+/// ([`risk_said`]): the cheap builder's floor only ever keeps the security review, so it never explains a skip.
+pub fn skipped_why(a: &LeanAsk<'_>) -> String {
+    if monitor_made(a.body) {
+        return "work the monitor opened".to_owned();
+    }
+    match risk_said(a) {
+        None if a.small => "a small change".to_owned(),
+        None => "not risky".to_owned(),
+        // Risky work leaves QA out only on the platform with its scripted flows passed (`lean`).
+        Some(r) => format!("risky ({r}), and its scripted flows passed"),
+    }
 }
 
 /// What makes a change risky on any squad: the ticket's words, a large server change, checks that kept failing.
@@ -856,6 +864,28 @@ mod tests {
     }
 
     #[test]
+    fn a_skipped_review_is_told_by_what_actually_left_it_out() {
+        lean_grid(|who, a| {
+            if who.iter().all(|r| lean(who, a).contains(r)) {
+                return;
+            }
+            let why = skipped_why(a);
+            // The ticket never says the scripts passed when they did not run, failed, or were not on the platform.
+            if why.ends_with("its scripted flows passed") {
+                assert!(a.platform && a.flows.is_some_and(FlowsSeen::passed), "{:?} / {:?} / {:?}: {why}", a.title, a.changed, a.flows);
+            }
+            // The switch changes no line: what was left out is decided by the old rule.
+            assert_eq!(why, skipped_why(&LeanAsk { cheap: !a.cheap, ..*a }), "{:?}", a.title);
+        });
+        // The cheap builder keeps the security review on a small server change it built; QA is left out as before,
+        // because the change is small, not because any script passed.
+        let changed = ["functions/api/bookings.ts".to_owned()];
+        let a = LeanAsk { title: "Change the button colour", body: "", changed: &changed, platform: true, flows: None, escalated: false, small: true, cheap: true };
+        assert_eq!(lean(&[Reviewer::Security, Reviewer::Qa], &a), vec![Reviewer::Security]);
+        assert_eq!(skipped_why(&a), "a small change");
+    }
+
+    #[test]
     fn the_candidates_are_needed_s_and_only_grow_with_the_cheap_builder() {
         let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<String>>();
         let files = [s(&[]), s(&["src/App.tsx"]), s(&["functions/api/bookings.ts"]), s(&["docs/notes.md"])];
@@ -896,7 +926,8 @@ mod tests {
         assert_eq!(lean(&both, &LeanAsk { flows: Some(&passed), ..ask("예약이 내 목록에 안 보여요", server, true) }), [Reviewer::Security]);
         // A title that sounds tiny does not outweigh a server change.
         assert_eq!(lean(&both, &LeanAsk { flows: Some(&passed), ..ask("Change the button colour", server, true) }), [Reviewer::Security]);
-        // A screen-only change has nothing for the security reviewer, cheap or not (`needed` never names it).
+        // A screen-only change with nothing read open has nothing for the security reviewer, cheap or not (`needed`
+        // never names it, and neither do the candidates without `open`).
         let screens: &'static [String] = Box::leak(s(&["src/pages/book.tsx"]).into_boxed_slice());
         assert!(lean(&[Reviewer::Qa], &LeanAsk { flows: Some(&passed), ..ask("Build the booking page", screens, true) }).is_empty());
         // The monitor's own work (a fix of a slow or broken page it opened by itself) still goes by its checks alone, as
@@ -913,7 +944,7 @@ mod tests {
             assert_eq!(gate(true), [Reviewer::Security], "{squad:?}");
             assert!(gate(false).is_empty(), "only with the cheap builder");
         }
-        assert_eq!(lean_risk(&LeanAsk { flows: Some(&open), ..ask("Build the booking page", page, true) }), Some("data the product reads answered without sign-in"));
+        assert_eq!(cheap_floor(&LeanAsk { flows: Some(&open), ..ask("Build the booking page", page, true) }), Some("data the product reads answered without sign-in"));
         // The floor adds the security review only: off the platform, a server change does not bring QA along.
         let off = LeanAsk { platform: false, flows: Some(&passed), ..ask("Build the booking page", server, true) };
         assert_eq!(lean(&both, &off), [Reviewer::Security]);

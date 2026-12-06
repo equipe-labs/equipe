@@ -83,15 +83,7 @@ impl Runtime {
                 let kept = review_gate::lean(&who, &ask);
                 let left: Vec<&str> = who.iter().filter(|r| !kept.contains(r)).map(|r| r.what()).collect();
                 if !left.is_empty() {
-                    let why = if review_gate::monitor_made(&found.body) {
-                        "work the monitor opened".to_owned()
-                    } else {
-                        match review_gate::lean_risk(&ask) {
-                            None if ask.small => "a small change".to_owned(),
-                            None => "not risky".to_owned(),
-                            Some(r) => format!("risky ({r}), and its scripted flows passed"),
-                        }
-                    };
+                    let why = review_gate::skipped_why(&ask);
                     let line = format!("no separate {}: {why}; equipe's checks decide", left.join(" or "));
                     if let Some(journal) = self.journal(squad) {
                         let _ = journal.ticket_event(ticket, "equipe", "reviews skipped", &line);
