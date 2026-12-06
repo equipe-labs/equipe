@@ -122,8 +122,15 @@ impl Platform {
         let req = self.client.post(format!("{}/v1/review/judge", self.url)).header("content-type", "application/json").header("authorization", format!("Bearer {}", self.key)).timeout(wait).body(request.to_string());
         let res = req.send().await.map_err(|e| format!("the platform couldn't be reached ({})", e.without_url()))?;
         let status = res.status().as_u16();
-        let text = res.text().await.map_err(|e| format!("the platform's answer broke off ({})", e.without_url()))?;
-        Ok((status, text))
+        // Read up to a little past the largest answer `parse` takes: a body larger than that is never a judgment.
+        let (mut res, mut bytes) = (res, Vec::new());
+        while let Some(chunk) = res.chunk().await.map_err(|e| format!("the platform's answer broke off ({})", e.without_url()))? {
+            bytes.extend_from_slice(&chunk);
+            if bytes.len() > crate::review_judge::ANSWER_CAP {
+                break;
+            }
+        }
+        Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
     }
 
     /// The `equipe.metrics/v1` snapshot over `days`.

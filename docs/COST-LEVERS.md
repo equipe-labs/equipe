@@ -94,16 +94,22 @@ to that, and to only ever adding the security review.
 
 `cost_levers::review_judge` (`1` in `~/.equipe-review-judge`, else `EQUIPE_REVIEW_JUDGE`, on a hosted team that
 builds directly) lets a small model on the platform read the change —
-its ticket, the facts of what it changed and its diff, server and data files first, up to 24,000 characters — in place
+its ticket, the facts of what it changed and the diff of the files handed in, server and data files first, up to 24,000
+characters — in place
 of the word rules on the ticket (`crate::review_judge`). It is asked only where it could change a review: the security
 reviewer is a candidate, the work is not the monitor's own, and no fact forces the review already (checks that kept
 failing, a large server change, data answered without sign-in on a cheap builder's squad). The change waits for the
-answer (30 s at most):
+answer (30 s at most, reading the diff included), and the PM cannot accept it meanwhile:
 
 - judged: its tags decide the security review (auth, payments, migration, security, concurrency or personal data add
   it; none leaves it out), in place of the words and the cheap builder's floor; the facts still force it;
-- unjudged or blocked (no answer, an error, a broken answer, switched off on the platform, the platform's hour spent,
-  lost on a restart): the security review is added. It never goes back to the word rules.
+- unjudged or blocked (no answer, an error, an answer outside the contract, switched off on the platform, the
+  platform's hour spent): the security review is added. It never goes back to the word rules.
+- lost on a restart (the wait is held in memory; the ask is on the ticket's record): when the PM tries to accept it,
+  its security review starts and the change waits for that verdict.
+
+An answer for an earlier hand-in of the same ticket is dropped, and a change no longer waiting (cancelled, sent back)
+is not resumed by its answer.
 
 With the switch off nothing of a change is read for it and nothing is sent: the review rule is exactly what it is
 without it (above). The platform holds its own switches; the engine's only decides whether it asks.

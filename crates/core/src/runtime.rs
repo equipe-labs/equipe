@@ -1022,6 +1022,7 @@ pub fn start_with(config: Config, seams: Seams) -> (Handle, UnboundedReceiver<Ev
         handed_in_sql: HashMap::new(),
         judge_sandboxes: HashMap::new(),
         review_judgments: HashMap::new(),
+        judge_asks: 0,
         closing: HashMap::new(),
         closing_git: HashSet::new(),
         cancel_by: HashMap::new(),
@@ -1645,7 +1646,7 @@ enum Internal {
     /// Nemotron's review of a code ticket handed in by `member`, or why there is none.
     Reviewed { squad: String, ticket: TicketId, member: SessionId, result: Result<Box<crate::nemotron::Reviewed>, crate::nemotron::ReviewError> },
     /// The platform's review judgment of a change handed in (`crate::review_judge`), or the engine's own unjudged.
-    Judged { squad: String, ticket: TicketId, judgment: Box<crate::review_judge::Judgment> },
+    Judged { squad: String, ticket: TicketId, asked: u64, judgment: Box<crate::review_judge::Judgment> },
     /// A subagent of a turn's engine was heard from on its own thread.
     SubagentHeard { session: SessionId, id: String },
     /// A member's helper did something ([`crate::helpers`]).
@@ -1984,6 +1985,8 @@ struct Runtime {
     judge_sandboxes: HashMap<(String, TicketId), Sandbox>,
     /// The platform's review judgment of each change, asked for or come back (`runtime::review_gate`).
     review_judgments: HashMap<(String, TicketId), review_gate::JudgeState>,
+    /// How many judgments this daemon asked for: each ask's number, to know its own answer.
+    judge_asks: u64,
     /// A ticket's closing git work, done off the loop already, by squad and
     /// ticket: [`Runtime::close_ticket`] takes it instead of doing it again.
     closing: HashMap<(String, TicketId), Closed>,
@@ -2676,7 +2679,7 @@ impl Runtime {
                 Internal::DesignRefs(event) => self.publish(*event),
                 Internal::DesignRestore { squad, project, commit, version } => self.on_design_restore(squad, project, commit, version).await,
                 Internal::Reviewed { squad, ticket, member, result } => self.on_reviewed(&squad, ticket, member, result),
-                Internal::Judged { squad, ticket, judgment } => self.on_judged(&squad, ticket, *judgment),
+                Internal::Judged { squad, ticket, asked, judgment } => self.on_judged(&squad, ticket, asked, *judgment),
                 Internal::Prechecked { squad, qa, result, secs, loaded } => Box::pin(self.on_prechecked(&squad, qa, result, secs, loaded)).await,
                 Internal::SelfChecked(done) => Box::pin(self.on_self_checked(*done)).await,
                 Internal::ReviewPrechecked { squad, review, heads, secs } => Box::pin(self.on_review_prechecked(&squad, review, heads, secs)).await,
@@ -8531,6 +8534,7 @@ todo); or drop it if it's no longer wanted.]"
             self.ask_for_review(&squad, &ticket, sandbox.clone(), member);
             // A judgment of the work handed in before is of other work now.
             self.review_judgments.remove(&(squad.clone(), ticket.id));
+            self.judge_sandboxes.remove(&(squad.clone(), ticket.id));
             if crate::cost_levers::review_judge() {
                 self.judge_sandboxes.insert((squad.clone(), ticket.id), sandbox.clone());
             }
@@ -9041,6 +9045,9 @@ with what else waits.]"
     }
 
     fn close_ticket_with(&mut self, squad: &str, mut ticket: Ticket, status: TicketStatus, saved: TicketWork, closed: Option<Closed>) {
+        // Its review judgment, asked for or come back, goes with it: an answer still out is dropped when it comes.
+        self.review_judgments.remove(&(squad.to_owned(), ticket.id));
+        self.judge_sandboxes.remove(&(squad.to_owned(), ticket.id));
         match closed {
             Some(Closed::Home(landed)) => {
                 if self.home_landed(squad, &mut ticket, landed).is_err() {

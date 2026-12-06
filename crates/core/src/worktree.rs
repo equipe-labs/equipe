@@ -1578,6 +1578,19 @@ impl Sandbox {
         git(&self.repo, &["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", &format!("{}..{}", self.base, self.branch)])
     }
 
+    /// The branch's changes since where it started to `paths` only, as a patch; empty with no paths. Runs git: off the
+    /// core loop.
+    pub fn diff_of(&self, paths: &[String]) -> Result<String> {
+        off_the_loop("a branch's diff");
+        if paths.is_empty() {
+            return Ok(String::new());
+        }
+        let range = format!("{}..{}", self.base, self.branch);
+        let mut args = vec!["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", range.as_str(), "--"];
+        args.extend(paths.iter().map(String::as_str));
+        git(&self.repo, &args)
+    }
+
     /// `path` as it is at `rev` (the base or the branch), or `None` where it is not there. Runs git: off the core loop.
     pub fn show(&self, rev: &str, path: &str) -> Option<String> {
         off_the_loop("a file at a commit");

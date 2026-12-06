@@ -30,12 +30,17 @@ pub const WAIT_SECS: u64 = 30;
 const RISKY: [&str; 5] = ["auth", "payments", "migration", "security", "concurrency"];
 /// Every tag the platform may answer: any other makes the answer unjudged.
 const TAGS: [&str; 6] = ["auth", "payments", "migration", "security", "concurrency", "release"];
+/// The reasons the platform gives for no judgment, and for one switched off: any other is outside the contract.
+const UNJUDGED: [&str; 13] = ["not_taken", "lost", "timeout", "truncated", "refused", "unparsed", "no_fixture", "budget", "busy", "superseded", "too_large", "bad_input", "storage"];
+const BLOCKED: [&str; 4] = ["off", "team_off", "bad_backend", "no_key"];
+/// The largest answer read: a judgment is a few hundred bytes.
+pub const ANSWER_CAP: usize = 16 * 1024;
 
 /// The platform's answer for one change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Judgment {
     /// Its tags (from [`TAGS`]), whether it stores, shows or sends personal or health data, whether it is broad; and
-    /// who judged it ("anthropic claude-haiku-5-5 rj-v1"), as the platform's answer names it.
+    /// who judged it ("<backend> <model> <prompt version>"), as the platform's answer names it.
     Judged { risk: Vec<String>, personal: bool, broad: bool, by: String },
     /// No judgment, and why: the platform's reason, or the engine's own (no answer, a broken one, lost on restart).
     Unjudged(String),
@@ -192,37 +197,50 @@ pub fn request(title: &str, body: &str, changed: &[String], sql: &BTreeMap<Strin
 }
 
 /// The platform's answer, as status and body, read: never anything but one of the three. A failed call, an error
-/// status, a body that is not exactly one of the shapes, an unknown tag or field: unjudged.
+/// status, a body that is not exactly one of the shapes (every field it must have, none it may not, each of its type,
+/// a tag or a reason from the contract): unjudged, with the engine's own reason — nothing of an answer outside the
+/// contract is repeated into the record.
 pub fn parse(status: u16, body: &str) -> Judgment {
-    let unjudged = |why: &str| Judgment::Unjudged(why.to_owned());
     if status != 200 {
         return Judgment::Unjudged(format!("the platform answered {status}"));
     }
-    let Ok(Value::Object(v)) = serde_json::from_str::<Value>(body) else { return unjudged("an answer that is not JSON") };
-    let reason = |v: &serde_json::Map<String, Value>| v.get("why").and_then(Value::as_str).filter(|w| !w.is_empty() && w.len() <= 40 && w.chars().all(|c| c.is_ascii_lowercase() || c == '_')).map(str::to_owned);
-    match v.get("state").and_then(Value::as_str) {
-        Some("judged") => {
-            let tags = v.get("risk").and_then(Value::as_array);
-            let (Some(tags), Some(personal), Some(broad)) = (tags, v.get("personal").and_then(Value::as_bool), v.get("broad").and_then(Value::as_bool)) else {
-                return unjudged("a judgment of another shape");
-            };
-            let mut risk = Vec::new();
+    read_answer(body).unwrap_or_else(|| Judgment::Unjudged("an answer outside the contract".to_owned()))
+}
+
+fn read_answer(body: &str) -> Option<Judgment> {
+    if body.len() > ANSWER_CAP {
+        return None;
+    }
+    let Ok(Value::Object(v)) = serde_json::from_str::<Value>(body) else { return None };
+    let keys = |allowed: &[&str]| v.len() == allowed.len() && allowed.iter().all(|k| v.contains_key(*k));
+    let why = |list: &[&str]| v.get("why").and_then(Value::as_str).filter(|w| list.contains(w)).map(str::to_owned);
+    match v.get("state")?.as_str()? {
+        "judged" if keys(&["state", "risk", "personal", "broad", "by", "input"]) => {
+            let tags = v.get("risk")?.as_array()?;
+            let mut risk: Vec<String> = Vec::new();
             for t in tags {
-                match t.as_str() {
-                    Some(t) if TAGS.contains(&t) => risk.push(t.to_owned()),
-                    _ => return unjudged("a judgment with a tag it does not know"),
+                let t = t.as_str().filter(|t| TAGS.contains(t))?;
+                if risk.iter().any(|r| r == t) {
+                    return None;
                 }
+                risk.push(t.to_owned());
             }
-            let by = v.get("by");
-            let part = |k: &str| by.and_then(|b| b.get(k)).and_then(Value::as_str).filter(|s| s.len() <= 60 && s.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c)));
-            let (Some(backend), Some(model), Some(prompt)) = (part("backend"), part("model"), part("prompt")) else {
-                return unjudged("a judgment that does not say who judged it");
-            };
-            Judgment::Judged { risk, personal, broad, by: format!("{backend} {model} {prompt}") }
+            let (personal, broad) = (v.get("personal")?.as_bool()?, v.get("broad")?.as_bool()?);
+            let input = v.get("input")?.as_str()?;
+            if input.len() != 16 || !input.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)) {
+                return None;
+            }
+            let by = v.get("by")?.as_object()?;
+            if by.len() != 3 {
+                return None;
+            }
+            let part = |k: &str| by.get(k).and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 60 && s.chars().all(|c| c.is_ascii_alphanumeric() || "-._".contains(c)));
+            let (backend, model, prompt) = (part("backend")?, part("model")?, part("prompt")?);
+            Some(Judgment::Judged { risk, personal, broad, by: format!("{backend} {model} {prompt}") })
         }
-        Some("unjudged") => Judgment::Unjudged(reason(&v).unwrap_or_else(|| "no reason given".to_owned())),
-        Some("blocked") => Judgment::Blocked(reason(&v).unwrap_or_else(|| "no reason given".to_owned())),
-        _ => unjudged("an answer with no state it knows"),
+        "unjudged" if keys(&["state", "why"]) => why(&UNJUDGED).map(Judgment::Unjudged),
+        "blocked" if keys(&["state", "why"]) => why(&BLOCKED).map(Judgment::Blocked),
+        _ => None,
     }
 }
 
@@ -255,8 +273,29 @@ mod tests {
         ] {
             assert!(matches!(parse(status, &body), Judgment::Unjudged(_)), "{status} {body}");
         }
-        // A reason it cannot vouch for is not repeated into the record.
-        assert_eq!(parse(200, r#"{"state":"unjudged","why":"<script>"}"#), Judgment::Unjudged("no reason given".into()));
+        // Outside the contract: an extra field anywhere, a missing input, an empty or odd source, a reason or a tag it
+        // does not know, a tag twice, an answer too large. Nothing of it is repeated into the record.
+        let outside = Judgment::Unjudged("an answer outside the contract".into());
+        let ok: Value = serde_json::from_str(&judged(&[], false)).unwrap();
+        let with = |f: &dyn Fn(&mut Value)| { let mut v = ok.clone(); f(&mut v); v.to_string() };
+        for body in [
+            with(&|v| { v["extra"] = json!(1); }),
+            with(&|v| { v.as_object_mut().unwrap().remove("input"); }),
+            with(&|v| { v["input"] = json!("A1B2C3D4E5F60718"); }),
+            with(&|v| { v["input"] = json!("a1b2"); }),
+            with(&|v| { v["by"]["model"] = json!(""); }),
+            with(&|v| { v["by"]["extra"] = json!("x"); }),
+            with(&|v| { v["by"]["model"] = json!("a model"); }),
+            with(&|v| { v["risk"] = json!(["auth", "auth"]); }),
+            r#"{"state":"unjudged","why":"<script>"}"#.to_owned(),
+            r#"{"state":"blocked","why":"synthetic_ticket_text"}"#.to_owned(),
+            r#"{"state":"unjudged"}"#.to_owned(),
+            r#"{"state":"unjudged","why":"timeout","extra":1}"#.to_owned(),
+            format!(r#"{{"state":"unjudged","why":"timeout","pad":"{}"}}"#, "x".repeat(ANSWER_CAP)),
+        ] {
+            assert_eq!(parse(200, &body), outside, "{body:.200}");
+        }
+        assert_eq!(parse(200, &with(&|v| { v["risk"] = json!(["release", "auth"]); })), Judgment::Judged { risk: vec!["release".into(), "auth".into()], personal: false, broad: false, by: "fixture fixture rj-v1".into() });
     }
 
     #[test]
