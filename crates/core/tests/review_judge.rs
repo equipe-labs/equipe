@@ -235,6 +235,9 @@ async fn a_change_waits_for_its_review_judgment_and_only_a_judgment_of_no_risk_l
     unsafe {
         std::env::set_var("HOME", &person);
         std::env::set_var("EQUIPE_AI", "credits");
+        // Not a hosted sandbox (on Linux the credits profile would make it one): the PM's tickets are not held back
+        // until the person engages, which is not what this looks at.
+        std::env::set_var("EQUIPE_MACHINE", "own");
         std::env::set_var("EQUIPE_PLATFORM_ENV", &settings);
         std::env::set_var("EQUIPE_CHEAP_BUILDER", "0");
         std::env::set_var("EQUIPE_REVIEW_JUDGE", "0");
