@@ -271,6 +271,11 @@ pub struct LeanAsk<'a> {
 /// Why a change is worth an independent model review on a hosted squad that builds directly; `None`: equipe's
 /// deterministic checks (the build, the design precheck, `qa_check` and its scenarios, the deploy answering) decide.
 pub fn lean_risk(a: &LeanAsk<'_>) -> Option<&'static str> {
+    risk_said(a).or_else(|| cheap_floor(a))
+}
+
+/// What makes a change risky on any squad: the ticket's words, a large server change, checks that kept failing.
+fn risk_said(a: &LeanAsk<'_>) -> Option<&'static str> {
     let text = format!("{}\n{}", a.title, a.body);
     if crate::tiers::risk_tags(&text).iter().any(|t| matches!(t, RiskTag::Auth | RiskTag::Payments | RiskTag::Migration | RiskTag::Security)) {
         return Some("payments, sign-in or accounts, a migration or a secret");
@@ -284,6 +289,12 @@ pub fn lean_risk(a: &LeanAsk<'_>) -> Option<&'static str> {
     if a.escalated {
         return Some("its checks kept failing");
     }
+    None
+}
+
+/// Why a cheap builder's change gets the security review whatever its words ([`LeanAsk::cheap`]); `None` on other
+/// squads. It decides the security review only: QA's own run is decided as before.
+pub fn cheap_floor(a: &LeanAsk<'_>) -> Option<&'static str> {
     // With the cheap builder, risk no longer buys a stronger builder, so what the change did decides instead of the
     // ticket's words: data the product serves to anyone, or any server or data change at all. Whether such a change
     // really touches access or money is a question of meaning, not of file names: a narrower list of "risky" paths would
@@ -302,29 +313,46 @@ pub fn lean_risk(a: &LeanAsk<'_>) -> Option<&'static str> {
 /// The reviews a change gets on a hosted squad that builds directly (2026-12-06, the owner's "reviews only where they
 /// earn their cost"), out of those [`needed`] names:
 ///
-/// - none for work the monitor opened by itself or a small change (a speed tweak, a line of copy): the checks decide;
+/// - none for work the monitor opened by itself, whatever it changed (its own fix of a slow or broken page), or a small
+///   change (a speed tweak, a line of copy): the checks decide — but a cheap builder's small change to a server or data
+///   file still gets the security review;
 /// - the security reviewer only for risky work ([`lean_risk`]: money, sign-in, personal or health data, a migration
-///   or deletion, a large server change, or checks that kept failing; with the cheap builder, any server or data
-///   change, and data the product answers without sign-in);
+///   or deletion, a large server change, or checks that kept failing; with the cheap builder, also any server or data
+///   change, and data the product answers without sign-in ([`cheap_floor`]: the security review only);
 /// - QA's own model run only where the deterministic scenarios could not settle it: on the platform, when its
 ///   scripted flows did not run or did not pass; elsewhere, for risky work.
 ///
 /// One round, on the standard tier (`crate::tiers::rule`); a later round only for the reviewer that sent it back,
 /// on its own points.
 pub fn lean(who: &[Reviewer], a: &LeanAsk<'_>) -> Vec<Reviewer> {
-    let risk = lean_risk(a);
-    if monitor_made(a.body) || (a.small && risk.is_none()) {
+    let risk = risk_said(a);
+    if monitor_made(a.body) {
         return Vec::new();
     }
+    let floor = cheap_floor(a).is_some();
+    let quiet = a.small && risk.is_none();
     let scripted = a.flows.is_some_and(FlowsSeen::passed);
     who.iter()
         .copied()
         .filter(|r| match r {
-            Reviewer::Security => risk.is_some(),
+            Reviewer::Security => floor || risk.is_some(),
+            Reviewer::Qa if quiet => false,
             Reviewer::Qa if a.platform => !scripted,
             Reviewer::Qa => risk.is_some(),
         })
         .collect()
+}
+
+/// The reviewers a builder's change is a candidate for ([`needed`]), and on a cheap builder's squad the security
+/// reviewer too when its scripted run found data the product answers without sign-in, even where no server file
+/// changed (a screen reading a data store the platform serves).
+pub fn candidates(builder_role: &str, kind: TicketKind, changed: &[String], cheap: bool, flows: Option<&FlowsSeen>, has_reviewer: impl Fn(Reviewer) -> bool) -> Vec<Reviewer> {
+    let mut out = needed(builder_role, kind, changed, &has_reviewer);
+    let open = cheap && flows.is_some_and(|f| f.open > 0);
+    if open && kind == TicketKind::Code && crate::roles::builds(builder_role) && has_reviewer(Reviewer::Security) && !out.contains(&Reviewer::Security) {
+        out.insert(0, Reviewer::Security);
+    }
+    out
 }
 
 /// What QA's run saw of the platform's `qa_check`: the last call's word.
@@ -811,14 +839,38 @@ mod tests {
     }
 
     #[test]
-    fn the_cheap_builder_only_ever_adds_a_review() {
+    fn the_cheap_builder_only_ever_adds_the_security_review() {
         lean_grid(|who, a| {
-            if a.cheap {
-                let before = lean_before(who, a);
-                let now = lean(who, a);
-                assert!(before.iter().all(|r| now.contains(r)), "{:?} lost a review: {before:?} -> {now:?}", a.title);
-            }
+            let before = lean_before(who, a);
+            let now = lean(who, a);
+            assert!(before.iter().all(|r| now.contains(r)), "{:?} lost a review: {before:?} -> {now:?}", a.title);
+            // QA's own run is decided exactly as before, with or without the switch.
+            assert_eq!(now.contains(&Reviewer::Qa), before.contains(&Reviewer::Qa), "{:?} / {:?} / {:?}: QA changed", a.title, a.changed, a.flows);
         });
+    }
+
+    #[test]
+    fn the_candidates_are_needed_s_and_only_grow_with_the_cheap_builder() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<String>>();
+        let files = [s(&[]), s(&["src/App.tsx"]), s(&["functions/api/bookings.ts"]), s(&["docs/notes.md"])];
+        let flows = [None, Some(FlowsSeen { scenarios: 1, ran: 2, ..FlowsSeen::default() }), Some(FlowsSeen { scenarios: 1, ran: 2, open: 1, ..FlowsSeen::default() })];
+        let squads: [&[Reviewer]; 4] = [&[Reviewer::Security, Reviewer::Qa], &[Reviewer::Security], &[Reviewer::Qa], &[]];
+        for changed in &files {
+            for flow in &flows {
+                for squad in squads {
+                    for (role, kind) in [("engineer", TicketKind::Code), ("engineer", TicketKind::Task), ("designer", TicketKind::Code), ("pm", TicketKind::Code)] {
+                        let has = |r: Reviewer| squad.contains(&r);
+                        let base = needed(role, kind, changed, has);
+                        assert_eq!(candidates(role, kind, changed, false, flow.as_ref(), has), base, "off: exactly needed");
+                        let cheap = candidates(role, kind, changed, true, flow.as_ref(), has);
+                        assert!(base.iter().all(|r| cheap.contains(r)));
+                        let added: Vec<_> = cheap.iter().filter(|r| !base.contains(r)).collect();
+                        let may = flow.is_some_and(|f| f.open > 0) && kind == TicketKind::Code && crate::roles::builds(role) && squad.contains(&Reviewer::Security);
+                        assert!(added.is_empty() || (may && added == [&Reviewer::Security]), "{role} {kind:?} {changed:?} {flow:?} {squad:?}: {added:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -841,15 +893,27 @@ mod tests {
         // A screen-only change has nothing for the security reviewer, cheap or not (`needed` never names it).
         let screens: &'static [String] = Box::leak(s(&["src/pages/book.tsx"]).into_boxed_slice());
         assert!(lean(&[Reviewer::Qa], &LeanAsk { flows: Some(&passed), ..ask("Build the booking page", screens, true) }).is_empty());
-        // The monitor's own work still goes by its checks.
+        // The monitor's own work (a fix of a slow or broken page it opened by itself) still goes by its checks alone, as
+        // before: kept on purpose, it is the platform's own repair, not work a person asked for.
         let monitor = LeanAsk { body: "Make the home page load faster.\n\n(equipe monitor, signal #41)", ..ask("Speed up the home page", server, true) };
         assert!(lean(&both, &monitor).is_empty());
-        // Data the product served without sign-in: the security review, even when no server file changed.
+        // Data the product served without sign-in: the security review, even when no server file changed — from the
+        // candidates on, for a squad with both reviewers and for one with the security reviewer alone.
         let open = FlowsSeen { open: 1, ..passed };
-        let page: &'static [String] = Box::leak(s(&["src/pages/bookings.tsx"]).into_boxed_slice());
-        assert_eq!(lean(&both, &LeanAsk { flows: Some(&open), ..ask("Build the booking page", page, true) }), [Reviewer::Security]);
+        let page: &'static [String] = Box::leak(s(&["src/App.tsx"]).into_boxed_slice());
+        for squad in [&both[..], &[Reviewer::Security][..]] {
+            let has = |r: Reviewer| squad.contains(&r);
+            let gate = |cheap: bool| lean(&candidates("engineer", TicketKind::Code, page, cheap, Some(&open), has), &LeanAsk { flows: Some(&open), ..ask("Build the booking page", page, cheap) });
+            assert_eq!(gate(true), [Reviewer::Security], "{squad:?}");
+            assert!(gate(false).is_empty(), "only with the cheap builder");
+        }
         assert_eq!(lean_risk(&LeanAsk { flows: Some(&open), ..ask("Build the booking page", page, true) }), Some("data the product reads answered without sign-in"));
-        assert!(lean(&both, &LeanAsk { flows: Some(&open), ..ask("Build the booking page", page, false) }).is_empty(), "only with the cheap builder");
+        // The floor adds the security review only: off the platform, a server change does not bring QA along.
+        let off = LeanAsk { platform: false, flows: Some(&passed), ..ask("Build the booking page", server, true) };
+        assert_eq!(lean(&both, &off), [Reviewer::Security]);
+        assert!(lean(&both, &LeanAsk { cheap: false, ..off }).is_empty());
+        // A small change on the platform whose scripts did not run: the security review, still no QA run.
+        assert_eq!(lean(&both, &ask("Change the button colour", server, true)), [Reviewer::Security]);
     }
 
     #[test]

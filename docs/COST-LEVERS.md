@@ -71,11 +71,12 @@ words carry; risk decides the review, not the builder's model. Work that keeps a
 starter brand) runs on strong (Opus, medium), not deep (Opus, high). Escalation is the safety net: a send-back or a
 second failed self-check raises the next lane one tier, in the same conversation.
 
-With the switch on, the review decides what the builder's tier no longer does (`review_gate::lean_risk`): any change
-to a server or data file gets the security review, whatever its words or however small its title, and so does work
-whose scripted run found data the product answers without sign-in (the platform's access probe in `qa_check`, run on
-these squads only). Without the switch the reviews are exactly what they were; a test holds the rule to that, and to
-only ever adding a review.
+With the switch on, the review decides what the builder's tier no longer does (`review_gate::cheap_floor`): any
+change to a server or data file gets the security review, whatever its words or however small its title, and so does
+work whose scripted run found data the product answers without sign-in (the platform's access probe in `qa_check`, run
+on these squads only), even when no server file changed. Work the platform's monitor opened by itself (its own fix of a
+slow or broken page) still goes by the checks alone. QA's own run is decided as before. Without the switch the reviews
+are exactly what they were; a test holds the rule to that, and to only ever adding the security review.
 
 - All hosted teams: `EQUIPE_CHEAP_BUILDER=1` in the daemon's environment (the team machine's `start-daemon.sh`), read
   at each lane start once the daemon runs with it.
