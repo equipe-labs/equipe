@@ -1020,6 +1020,8 @@ pub fn start_with(config: Config, seams: Seams) -> (Handle, UnboundedReceiver<Ev
         flows_seen: HashMap::new(),
         handed_in_left: HashMap::new(),
         handed_in_sql: HashMap::new(),
+        judge_sandboxes: HashMap::new(),
+        review_judgments: HashMap::new(),
         closing: HashMap::new(),
         closing_git: HashSet::new(),
         cancel_by: HashMap::new(),
@@ -1642,6 +1644,8 @@ enum Internal {
     ReviewPrechecked { squad: String, review: TicketId, heads: Vec<(PathBuf, Result<String, String>)>, secs: u64 },
     /// Nemotron's review of a code ticket handed in by `member`, or why there is none.
     Reviewed { squad: String, ticket: TicketId, member: SessionId, result: Result<Box<crate::nemotron::Reviewed>, crate::nemotron::ReviewError> },
+    /// The platform's review judgment of a change handed in (`crate::review_judge`), or the engine's own unjudged.
+    Judged { squad: String, ticket: TicketId, judgment: Box<crate::review_judge::Judgment> },
     /// A subagent of a turn's engine was heard from on its own thread.
     SubagentHeard { session: SessionId, id: String },
     /// A member's helper did something ([`crate::helpers`]).
@@ -1975,6 +1979,11 @@ struct Runtime {
     /// The contents of the SQL migrations each handed-in branch changed, by
     /// path, read from its worktree at hand-in (`crate::person_gate::read_sql`).
     handed_in_sql: HashMap<(String, TicketId), std::collections::BTreeMap<String, String>>,
+    /// Where each change handed in can be read for the platform's review judgment, by squad and ticket: only while the
+    /// team's switch is on (`crate::cost_levers::review_judge`), and in memory (after a restart: unjudged, reviewed).
+    judge_sandboxes: HashMap<(String, TicketId), Sandbox>,
+    /// The platform's review judgment of each change, asked for or come back (`runtime::review_gate`).
+    review_judgments: HashMap<(String, TicketId), review_gate::JudgeState>,
     /// A ticket's closing git work, done off the loop already, by squad and
     /// ticket: [`Runtime::close_ticket`] takes it instead of doing it again.
     closing: HashMap<(String, TicketId), Closed>,
@@ -2292,6 +2301,7 @@ impl Wake {
             Wake::Internal(Internal::DesignRefs(..)) => Borrowed("a design system's references"),
             Wake::Internal(Internal::DesignRestore { .. }) => Borrowed("a design version to go back to"),
             Wake::Internal(Internal::Reviewed { .. }) => Borrowed("a Nemotron review"),
+            Wake::Internal(Internal::Judged { .. }) => Borrowed("a review judgment"),
             Wake::Internal(Internal::Prechecked { .. }) => Borrowed("a design QA precheck"),
             Wake::Internal(Internal::SelfChecked(_)) => Borrowed("a precheck before a hand-in"),
             Wake::Internal(Internal::ReviewPrechecked { .. }) => Borrowed("a daily design review's precheck of main"),
@@ -2666,6 +2676,7 @@ impl Runtime {
                 Internal::DesignRefs(event) => self.publish(*event),
                 Internal::DesignRestore { squad, project, commit, version } => self.on_design_restore(squad, project, commit, version).await,
                 Internal::Reviewed { squad, ticket, member, result } => self.on_reviewed(&squad, ticket, member, result),
+                Internal::Judged { squad, ticket, judgment } => self.on_judged(&squad, ticket, *judgment),
                 Internal::Prechecked { squad, qa, result, secs, loaded } => Box::pin(self.on_prechecked(&squad, qa, result, secs, loaded)).await,
                 Internal::SelfChecked(done) => Box::pin(self.on_self_checked(*done)).await,
                 Internal::ReviewPrechecked { squad, review, heads, secs } => Box::pin(self.on_review_prechecked(&squad, review, heads, secs)).await,
@@ -8518,6 +8529,11 @@ todo); or drop it if it's no longer wanted.]"
             // Its word on the review goes to the member: the run closes now.
             let member = self.member_of(id);
             self.ask_for_review(&squad, &ticket, sandbox.clone(), member);
+            // A judgment of the work handed in before is of other work now.
+            self.review_judgments.remove(&(squad.clone(), ticket.id));
+            if crate::cost_levers::review_judge() {
+                self.judge_sandboxes.insert((squad.clone(), ticket.id), sandbox.clone());
+            }
         }
         let handed_in = match (&how, &summary) {
             (WorkEnd::HandedIn, Some(summary)) if ticket.kind.in_home() => Some(self.home_hand_in(&squad, &ticket, work.sandbox.as_ref(), summary)),

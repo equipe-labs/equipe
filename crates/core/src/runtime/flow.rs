@@ -375,8 +375,10 @@ the person follows the work by it."
     }
 
     pub(super) fn work_ready(&mut self, squad: &str, ticket: TicketId, prompt: String) {
-        // Its independent reviews first (`runtime::review_gate`): it comes back here on their verdicts.
+        // Its independent reviews first (`runtime::review_gate`): it comes back here on their verdicts, or on the
+        // platform's judgment of which it needs.
         if self.hold_for_review(squad, ticket) {
+            self.hold_for_judgment(squad, ticket, &prompt);
             return;
         }
         let Some(found) = self.find_ticket(squad, ticket) else { return };

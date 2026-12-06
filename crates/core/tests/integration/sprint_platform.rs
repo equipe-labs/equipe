@@ -216,3 +216,48 @@ fn the_live_commits_come_from_each_apps_live_commit() {
     assert_eq!(live_commits_from(&v), vec!["a04a2464f85cbd69a2afed75a5e0b2fa1525c056".to_owned()]);
     assert!(live_commits_from(&json!({})).is_empty());
 }
+
+/// The review judgment's request and answer through the platform: the team's key, the request as built, and every
+/// answer read as one of the three — an error status, a broken body or no answer at all is unjudged.
+#[tokio::test]
+async fn a_review_judgment_goes_through_the_platform_and_anything_but_a_judgment_is_unjudged() {
+    use equipe_core::review_judge::{Judgment, parse, request};
+    use std::time::Duration;
+    let judged = json!({ "state": "judged", "risk": ["auth"], "personal": false, "broad": false, "by": { "backend": "fixture", "model": "fixture", "prompt": "rj-v1" }, "input": "a1b2c3d4e5f60718" });
+    let (url, seen) = serve(move |path, body| match (path, body["ticket"]["title"].as_str()) {
+        ("/v1/review/judge", Some("judged")) => (200, judged.clone()),
+        ("/v1/review/judge", Some("busy")) => (200, json!({ "state": "unjudged", "why": "busy" })),
+        ("/v1/review/judge", Some("off")) => (200, json!({ "state": "blocked", "why": "off" })),
+        ("/v1/review/judge", _) => (500, json!({ "error": { "code": "boom" } })),
+        _ => (404, json!({})),
+    })
+    .await;
+    let platform = Platform::new(&url, KEY, None);
+    let ask = |title: &str| request(title, "body", &["functions/api/bookings.ts".to_owned()], &Default::default(), &[], 0, "diff --git a/functions/api/bookings.ts b/functions/api/bookings.ts\n+x\n");
+    let wait = Duration::from_secs(5);
+    let read = |r: Result<(u16, String), String>| r.map_or_else(|_| Judgment::Unjudged("unreachable".into()), |(s, b)| parse(s, &b));
+    assert!(matches!(read(platform.judge_review(&ask("judged"), wait).await), Judgment::Judged { ref risk, .. } if risk == &["auth".to_owned()]));
+    assert_eq!(read(platform.judge_review(&ask("busy"), wait).await), Judgment::Unjudged("busy".into()));
+    assert_eq!(read(platform.judge_review(&ask("off"), wait).await), Judgment::Blocked("off".into()));
+    assert!(matches!(read(platform.judge_review(&ask("other"), wait).await), Judgment::Unjudged(_)));
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.iter().all(|s| s.line.starts_with("POST /v1/review/judge ") && s.auth == format!("Bearer {KEY}")));
+    assert_eq!(seen[0].body, ask("judged"), "the request as built, nothing added");
+
+    // A platform that never answers: the wait ends it, and nothing reads as judged.
+    let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent_url = format!("http://{}", silent.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((sock, _)) = silent.accept().await {
+            held.push(sock);
+        }
+    });
+    let started = std::time::Instant::now();
+    let r = Platform::new(&silent_url, KEY, None).judge_review(&ask("judged"), Duration::from_millis(500)).await;
+    assert!(r.is_err(), "{r:?}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // Nobody there at all.
+    let r = Platform::new("http://127.0.0.1:9", KEY, None).judge_review(&ask("judged"), wait).await;
+    assert!(r.as_ref().is_err_and(|e| !e.contains(KEY)), "{r:?}");
+}

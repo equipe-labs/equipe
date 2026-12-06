@@ -1578,6 +1578,12 @@ impl Sandbox {
         git(&self.repo, &["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", &format!("{}..{}", self.base, self.branch)])
     }
 
+    /// `path` as it is at `rev` (the base or the branch), or `None` where it is not there. Runs git: off the core loop.
+    pub fn show(&self, rev: &str, path: &str) -> Option<String> {
+        off_the_loop("a file at a commit");
+        git(&self.repo, &["show", &format!("{rev}:{path}")]).ok()
+    }
+
     /// The files the branch changed since where it started, by path. Once
     /// main has been merged or rebased in, what main's own commits brought in
     /// is not the branch's: a file counts only when it also differs from

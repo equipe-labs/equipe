@@ -18,6 +18,14 @@ use crate::review_gate::{self, GateSeen, QaSeen, ROUNDS, Reviewer};
 /// The ticket event kept when its product's first version went live mid-turn and the person was told.
 const FIRST_LIVE: &str = "first live";
 
+/// The platform's review judgment of a change (`crate::review_judge`), as the runtime holds it.
+pub(super) enum JudgeState {
+    /// Asked for: the change waits. `prompt` is what [`Runtime::work_ready`] was given, to go on with when it comes.
+    Pending { prompt: Option<String> },
+    /// Come back.
+    Done(crate::review_judge::Judgment),
+}
+
 impl Runtime {
     /// Whether `squad` has a member reviewing as `reviewer`.
     fn has_reviewer(&self, squad: &str, reviewer: Reviewer) -> bool {
@@ -70,7 +78,8 @@ impl Runtime {
             if crate::cost_levers::direct() && !who.is_empty() {
                 // Building directly: equipe's checks decide, and a model review is added only where it earns its cost.
                 let escalated = found.model.as_ref().is_some_and(|m| m.escalations > 0);
-                let ask = review_gate::LeanAsk {
+                let judged: Option<crate::review_judge::Judgment>;
+                let mut ask = review_gate::LeanAsk {
                     title: &found.title,
                     body: &found.body,
                     changed: &changed,
@@ -79,7 +88,31 @@ impl Runtime {
                     escalated,
                     small: crate::tiers::tiny_change(&found.title),
                     cheap,
+                    judgment: None,
                 };
+                // The platform's judgment, where the team asks for one and it could change a review: asked once, the
+                // change waits for it; none to be had (lost on a restart, no platform) is unjudged, and reviewed.
+                if crate::cost_levers::review_judge() && crate::review_judge::wanted(&who, &ask) {
+                    let came = match self.review_judgments.get(&(squad.to_owned(), ticket)) {
+                        Some(JudgeState::Pending { .. }) => return true,
+                        Some(JudgeState::Done(j)) => Some(j.clone()),
+                        None => None,
+                    };
+                    judged = match came {
+                        Some(j) => Some(j),
+                        None => match self.ask_for_judgment(squad, &found, &changed, flows.as_ref()) {
+                            Ok(()) => return true,
+                            Err(why) => {
+                                let lost = crate::review_judge::Judgment::Unjudged(why.to_owned());
+                                self.note_judgment(squad, ticket, &lost);
+                                Some(lost)
+                            }
+                        },
+                    };
+                } else {
+                    judged = None;
+                }
+                ask.judgment = judged.as_ref();
                 let kept = review_gate::lean(&who, &ask);
                 let left: Vec<&str> = who.iter().filter(|r| !kept.contains(r)).map(|r| r.what()).collect();
                 if !left.is_empty() {
@@ -115,6 +148,74 @@ impl Runtime {
             return false;
         }
         self.start_reviews(squad, &found, &who, round + 1)
+    }
+
+    /// Ask the platform to judge `ticket`'s change, off the loop: its diff read where it was made, the request built
+    /// (`crate::review_judge::request`), the answer back as [`Internal::Judged`]. `Err` when it cannot be asked: the
+    /// change handed in before a restart (its worktree no longer known), or no platform key on this machine.
+    fn ask_for_judgment(&mut self, squad: &str, found: &Ticket, changed: &[String], flows: Option<&crate::review_gate::FlowsSeen>) -> Result<(), &'static str> {
+        let key = (squad.to_owned(), found.id);
+        let platform = crate::sprint::platform::Platform::discover().ok_or("no platform key")?;
+        // Asked once a hand-in: the next ask is for the next hand-in, with its own worktree.
+        let sandbox = self.judge_sandboxes.remove(&key).ok_or("lost on restart")?;
+        let sql = self.handed_in_sql.get(&key).cloned().unwrap_or_default();
+        let (title, body, changed, open) = (found.title.clone(), found.body.clone(), changed.to_vec(), flows.map_or(0, |f| f.open));
+        let (internal, squad_name, id) = (self.internal.clone(), squad.to_owned(), found.id);
+        self.review_judgments.insert(key, JudgeState::Pending { prompt: None });
+        crate::daemon_log!("equipe: {squad}: T-{id}: asking the platform to judge its review");
+        tokio::spawn(async move {
+            let read = tokio::task::spawn_blocking(move || {
+                let diff = sandbox.diff()?;
+                let packages: Vec<(Option<String>, Option<String>)> = changed
+                    .iter()
+                    .filter(|p| p.rsplit('/').next() == Some("package.json"))
+                    .map(|p| (sandbox.show(&sandbox.base, p), sandbox.show(&sandbox.branch, p)))
+                    .collect();
+                let deps = crate::review_judge::deps_added(&packages);
+                Ok::<_, String>(crate::review_judge::request(&title, &body, &changed, &sql, &deps, open, &diff))
+            })
+            .await;
+            let judgment = match read {
+                Ok(Ok(request)) => {
+                    let wait = Duration::from_secs(crate::review_judge::WAIT_SECS);
+                    match tokio::time::timeout(wait, platform.judge_review(&request, wait)).await {
+                        Ok(Ok((status, text))) => crate::review_judge::parse(status, &text),
+                        Ok(Err(_)) => crate::review_judge::Judgment::Unjudged("the platform could not be reached".into()),
+                        Err(_) => crate::review_judge::Judgment::Unjudged("no answer in time".into()),
+                    }
+                }
+                Ok(Err(_)) | Err(_) => crate::review_judge::Judgment::Unjudged("its diff could not be read".into()),
+            };
+            let _ = internal.send(Internal::Judged { squad: squad_name, ticket: id, judgment: Box::new(judgment) });
+        });
+        Ok(())
+    }
+
+    /// A judgment back: kept, on the ticket's record, and the change goes on where it waited for it.
+    pub(super) fn on_judged(&mut self, squad: &str, ticket: TicketId, judgment: crate::review_judge::Judgment) {
+        let key = (squad.to_owned(), ticket);
+        // Asked for other work, or no longer waited for (handed in again meanwhile): dropped.
+        let Some(JudgeState::Pending { prompt }) = self.review_judgments.remove(&key) else { return };
+        self.note_judgment(squad, ticket, &judgment);
+        self.review_judgments.insert(key, JudgeState::Done(judgment));
+        if let Some(prompt) = prompt {
+            self.work_ready(squad, ticket, prompt);
+        }
+    }
+
+    fn note_judgment(&mut self, squad: &str, ticket: TicketId, judgment: &crate::review_judge::Judgment) {
+        let (event, line) = judgment.record();
+        if let Some(journal) = self.journal(squad) {
+            let _ = journal.ticket_event(ticket, "equipe", event, &line);
+        }
+        crate::daemon_log!("equipe: {squad}: T-{ticket}: {event}: {line}");
+    }
+
+    /// Where [`Self::work_ready`] stopped for a judgment: what to go on with once it comes.
+    pub(super) fn hold_for_judgment(&mut self, squad: &str, ticket: TicketId, prompt: &str) {
+        if let Some(JudgeState::Pending { prompt: held }) = self.review_judgments.get_mut(&(squad.to_owned(), ticket)) {
+            *held = Some(prompt.to_owned());
+        }
     }
 
     /// `ticket`'s reviews whose own ticket is closed, or gone, with no verdict

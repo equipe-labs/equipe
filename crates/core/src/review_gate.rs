@@ -272,6 +272,9 @@ pub struct LeanAsk<'a> {
     /// in): risk no longer raises a builder's model there, so a server or data change is never left to the deterministic
     /// checks alone.
     pub cheap: bool,
+    /// The platform's judgment of the change, where the team's switch asked for one and it could change a review
+    /// ([`crate::review_judge::wanted`]); `None` elsewhere: the rule is then exactly what it was without it.
+    pub judgment: Option<&'a crate::review_judge::Judgment>,
 }
 
 /// Why [`lean`] left a reviewer out, for the ticket's `reviews skipped` line. Read from the old rule alone
@@ -279,6 +282,13 @@ pub struct LeanAsk<'a> {
 pub fn skipped_why(a: &LeanAsk<'_>) -> String {
     if monitor_made(a.body) {
         return "work the monitor opened".to_owned();
+    }
+    if let Some(j) = a.judgment {
+        return match judged_risk(a, j) {
+            None if a.small => format!("a small change, {}", judged_none(j)),
+            None => judged_none(j),
+            Some(r) => format!("risky ({r}), and its scripted flows passed"),
+        };
     }
     match risk_said(a) {
         None if a.small => "a small change".to_owned(),
@@ -304,6 +314,19 @@ fn risk_said(a: &LeanAsk<'_>) -> Option<&'static str> {
         return Some("its checks kept failing");
     }
     None
+}
+
+/// What makes a change risky where the platform's judgment decides in place of the ticket's words: the facts first
+/// ([`crate::review_judge::facts`]), then the judgment (no judgment: always risky, never back to the words).
+fn judged_risk(a: &LeanAsk<'_>, j: &crate::review_judge::Judgment) -> Option<String> {
+    crate::review_judge::facts(a).map(str::to_owned).or_else(|| j.risk())
+}
+
+fn judged_none(j: &crate::review_judge::Judgment) -> String {
+    match j {
+        crate::review_judge::Judgment::Judged { by, .. } => format!("judged no risk ({by})"),
+        _ => "not risky".to_owned(),
+    }
 }
 
 /// Why a cheap builder's change gets the security review whatever its words ([`LeanAsk::cheap`]); `None` on other
@@ -339,11 +362,15 @@ pub fn cheap_floor(a: &LeanAsk<'_>) -> Option<&'static str> {
 /// One round, on the standard tier (`crate::tiers::rule`); a later round only for the reviewer that sent it back,
 /// on its own points.
 pub fn lean(who: &[Reviewer], a: &LeanAsk<'_>) -> Vec<Reviewer> {
-    let risk = risk_said(a);
     if monitor_made(a.body) {
         return Vec::new();
     }
-    let floor = cheap_floor(a).is_some();
+    // A judgment, where there is one, decides in place of the words and the cheap builder's floor; the facts still force
+    // the review, and no judgment at all is risky ([`judged_risk`]).
+    let (risk, floor) = match a.judgment {
+        Some(j) => (judged_risk(a, j), false),
+        None => (risk_said(a).map(str::to_owned), cheap_floor(a).is_some()),
+    };
     let quiet = a.small && risk.is_none();
     let scripted = a.flows.is_some_and(FlowsSeen::passed);
     who.iter()
@@ -745,7 +772,7 @@ mod tests {
         let both = [Reviewer::Security, Reviewer::Qa];
         let passed = FlowsSeen { scenarios: 3, ran: 6, ..FlowsSeen::default() };
         let server = s(&["functions/api/bookings.ts", "src/pages/book.tsx"]);
-        let ask = |title: &'static str, body: &'static str, changed: &'static [String], flows: Option<&'static FlowsSeen>| LeanAsk { title, body, changed, platform: true, flows, escalated: false, small: crate::tiers::tiny_change(title), cheap: false };
+        let ask = |title: &'static str, body: &'static str, changed: &'static [String], flows: Option<&'static FlowsSeen>| LeanAsk { title, body, changed, platform: true, flows, escalated: false, small: crate::tiers::tiny_change(title), cheap: false, judgment: None };
         let server: &'static [String] = Box::leak(server.into_boxed_slice());
         let passed: &'static FlowsSeen = Box::leak(Box::new(passed));
         // A plain booking page whose scripts passed: no model review at all.
@@ -831,7 +858,7 @@ mod tests {
                 for flow in &flows {
                     for who in squads {
                         for (platform, escalated, cheap) in (0..8).map(|b| (b & 1 == 1, b & 2 == 2, b & 4 == 4)) {
-                            let ask = LeanAsk { title, body, changed, platform, flows: flow.as_ref(), escalated, small: crate::tiers::tiny_change(title), cheap };
+                            let ask = LeanAsk { title, body, changed, platform, flows: flow.as_ref(), escalated, small: crate::tiers::tiny_change(title), cheap, judgment: None };
                             each(who, &ask);
                         }
                     }
@@ -864,6 +891,60 @@ mod tests {
     }
 
     #[test]
+    fn only_a_judgment_ever_takes_a_review_away_and_the_facts_still_force_it() {
+        use crate::review_judge::{Judgment, facts, wanted};
+        let judged = |risk: &[&str], personal: bool| Judgment::Judged { risk: risk.iter().map(|t| (*t).to_owned()).collect(), personal, broad: false, by: "fixture fixture rj-v1".into() };
+        let all = [
+            Judgment::Unjudged("timeout".into()),
+            Judgment::Unjudged("lost on restart".into()),
+            Judgment::Blocked("off".into()),
+            judged(&[], false),
+            judged(&["release"], false),
+            judged(&["auth"], false),
+            judged(&["concurrency"], false),
+            judged(&[], true),
+        ];
+        let mut cases = 0;
+        lean_grid(|who, a| {
+            let off = lean(who, a);
+            let security = who.contains(&Reviewer::Security) && !monitor_made(a.body);
+            for j in &all {
+                let on = lean(who, &LeanAsk { judgment: Some(j), ..*a });
+                cases += 1;
+                let what = format!("{:?} / {:?} / {:?} / {j:?}", a.title, a.changed, a.flows);
+                match j {
+                    // No judgment: never fewer reviews than without asking, and always the security review.
+                    Judgment::Unjudged(_) | Judgment::Blocked(_) => {
+                        assert!(off.iter().all(|r| on.contains(r)), "{what}: {off:?} -> {on:?}");
+                        assert_eq!(on.contains(&Reviewer::Security), security, "{what}");
+                    }
+                    Judgment::Judged { .. } => {
+                        let risky = j.risk().is_some() || facts(a).is_some();
+                        assert_eq!(on.contains(&Reviewer::Security), security && risky, "{what}");
+                    }
+                }
+                let why = skipped_why(&LeanAsk { judgment: Some(j), ..*a });
+                if who.iter().any(|r| !on.contains(r)) && why.ends_with("its scripted flows passed") {
+                    assert!(a.platform && a.flows.is_some_and(FlowsSeen::passed), "{what}: {why}");
+                }
+            }
+            // Asked for only where it could change a review: never where a fact or the monitor decides already.
+            if wanted(who, a) {
+                assert!(who.contains(&Reviewer::Security) && facts(a).is_none() && !monitor_made(a.body));
+            }
+        });
+        assert!(cases > 10_000, "{cases}");
+        // A judgment with no risk leaves the security review out, said as such.
+        let changed = ["functions/api/bookings.ts".to_owned()];
+        let none = judged(&[], false);
+        let a = LeanAsk { title: "Two people can book the last seat at once", body: "", changed: &changed, platform: true, flows: None, escalated: false, small: false, cheap: true, judgment: Some(&none) };
+        assert_eq!(lean(&[Reviewer::Security, Reviewer::Qa], &a), [Reviewer::Qa]);
+        assert_eq!(skipped_why(&a), "judged no risk (fixture fixture rj-v1)");
+        let race = judged(&["concurrency"], false);
+        assert_eq!(lean(&[Reviewer::Security], &LeanAsk { judgment: Some(&race), title: "Make booking faster", ..a }), [Reviewer::Security], "the race the words missed");
+    }
+
+    #[test]
     fn a_skipped_review_is_told_by_what_actually_left_it_out() {
         lean_grid(|who, a| {
             if who.iter().all(|r| lean(who, a).contains(r)) {
@@ -880,7 +961,7 @@ mod tests {
         // The cheap builder keeps the security review on a small server change it built; QA is left out as before,
         // because the change is small, not because any script passed.
         let changed = ["functions/api/bookings.ts".to_owned()];
-        let a = LeanAsk { title: "Change the button colour", body: "", changed: &changed, platform: true, flows: None, escalated: false, small: true, cheap: true };
+        let a = LeanAsk { title: "Change the button colour", body: "", changed: &changed, platform: true, flows: None, escalated: false, small: true, cheap: true, judgment: None };
         assert_eq!(lean(&[Reviewer::Security, Reviewer::Qa], &a), vec![Reviewer::Security]);
         assert_eq!(skipped_why(&a), "a small change");
     }
@@ -915,7 +996,7 @@ mod tests {
         let both = [Reviewer::Security, Reviewer::Qa];
         let passed = FlowsSeen { scenarios: 2, ran: 4, ..FlowsSeen::default() };
         let server = s(&["functions/api/bookings.ts", "src/pages/book.tsx"]);
-        let ask = |title: &'static str, changed: &'static [String], cheap: bool| LeanAsk { title, body: "", changed, platform: true, flows: None, escalated: false, small: crate::tiers::tiny_change(title), cheap };
+        let ask = |title: &'static str, changed: &'static [String], cheap: bool| LeanAsk { title, body: "", changed, platform: true, flows: None, escalated: false, small: crate::tiers::tiny_change(title), cheap, judgment: None };
         let server: &'static [String] = Box::leak(server.into_boxed_slice());
         let race = "Two people can book the last seat at once: fix the race condition";
         // Concurrency alone was no reason for a security review: a cheap builder's change went out unreviewed.
