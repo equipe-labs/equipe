@@ -15,6 +15,9 @@
 use super::*;
 use crate::review_gate::{self, GateSeen, QaSeen, ROUNDS, Reviewer};
 
+/// The ticket event kept when its product's first version went live mid-turn and the person was told.
+const FIRST_LIVE: &str = "first live";
+
 impl Runtime {
     /// Whether `squad` has a member reviewing as `reviewer`.
     fn has_reviewer(&self, squad: &str, reviewer: Reviewer) -> bool {
@@ -62,10 +65,41 @@ impl Runtime {
             let changed = self.handed_in_files.get(&(squad.to_owned(), ticket)).cloned().unwrap_or_default();
             let role = self.builder_role(squad, &found);
             let mut who = review_gate::needed(&role, found.kind, &changed, |r| self.has_reviewer(squad, r));
-            // On the platform the change's flows are checked by scripts (`qa_check` runs its acceptance scenarios):
-            // QA's own run is only for what a script cannot settle (`review_gate::qa_reason`).
-            if who.contains(&Reviewer::Qa) && self.on_platform(squad) {
-                let flows = self.flows_seen.get(&(squad.to_owned(), ticket)).copied();
+            let flows = self.flows_seen.get(&(squad.to_owned(), ticket)).copied();
+            if crate::cost_levers::direct() && !who.is_empty() {
+                // Building directly: equipe's checks decide, and a model review is added only where it earns its cost.
+                let escalated = found.model.as_ref().is_some_and(|m| m.escalations > 0);
+                let ask = review_gate::LeanAsk {
+                    title: &found.title,
+                    body: &found.body,
+                    changed: &changed,
+                    platform: self.on_platform(squad),
+                    flows: flows.as_ref(),
+                    escalated,
+                    small: crate::tiers::tiny_change(&found.title),
+                };
+                let kept = review_gate::lean(&who, &ask);
+                let left: Vec<&str> = who.iter().filter(|r| !kept.contains(r)).map(|r| r.what()).collect();
+                if !left.is_empty() {
+                    let why = if review_gate::monitor_made(&found.body) {
+                        "work the monitor opened".to_owned()
+                    } else {
+                        match review_gate::lean_risk(&ask) {
+                            None if ask.small => "a small change".to_owned(),
+                            None => "not risky".to_owned(),
+                            Some(r) => format!("risky ({r}), and its scripted flows passed"),
+                        }
+                    };
+                    let line = format!("no separate {}: {why}; equipe's checks decide", left.join(" or "));
+                    if let Some(journal) = self.journal(squad) {
+                        let _ = journal.ticket_event(ticket, "equipe", "reviews skipped", &line);
+                    }
+                    crate::daemon_log!("equipe: {squad}: T-{ticket}: {line}");
+                }
+                who = kept;
+            } else if who.contains(&Reviewer::Qa) && self.on_platform(squad) {
+                // On the platform the change's flows are checked by scripts (`qa_check` runs its acceptance scenarios):
+                // QA's own run is only for what a script cannot settle (`review_gate::qa_reason`).
                 match review_gate::qa_reason(&found.title, &found.body, &changed, flows.as_ref()) {
                     Some(why) => crate::daemon_log!("equipe: {squad}: T-{ticket} gets QA's own run: {why}"),
                     None => {
@@ -78,14 +112,6 @@ impl Runtime {
                         crate::daemon_log!("equipe: {squad}: T-{ticket}: {line}");
                     }
                 }
-            } else if who.contains(&Reviewer::Qa) && crate::cost_levers::direct() && !review_gate::risky_for_qa(&found.title, &found.body) {
-                // Building directly with no scripted flows to run: the change passed equipe's checks before its hand-in
-                // was taken, and QA's own run is for risky work only. Security's review of server and data changes stays.
-                who.retain(|r| *r != Reviewer::Qa);
-                if let Some(journal) = self.journal(squad) {
-                    let _ = journal.ticket_event(ticket, "equipe", "QA by checks", "not risky and passed equipe's checks: no separate QA run");
-                }
-                crate::daemon_log!("equipe: {squad}: T-{ticket}: building directly, not risky: no separate QA run");
             }
             who
         } else {
@@ -157,6 +183,10 @@ impl Runtime {
             }
             if round > 1 && !previous.is_empty() {
                 body.push_str(&format!("\n\nWhat the last round sent back (check these, and the flows they touch — not everything again):\n{}", previous.join("\n---\n")));
+                if crate::cost_levers::direct() {
+                    // One review round, then the reviewer who asked for changes checks its own points only.
+                    body.push_str("\n\nThis round checks only the points above: a pass when each is fixed. Anything new you happen to see goes in your findings as a note for later, not a reason to send it back.");
+                }
             }
             let title = match reviewer {
                 Reviewer::Security => say!(self, "ticket.review_security_title", title = builder.title),
@@ -382,11 +412,40 @@ impl Runtime {
                 let Some(seen) = verdict else { return };
                 seen
             }
+            GateSeen::FirstLive(url) => {
+                if let Some(squad) = squad {
+                    self.first_live(&squad, on, &url);
+                }
+                return;
+            }
             GateSeen::Checked(seen) => seen,
         };
         let Some(work) = self.sessions.get_mut(&id).and_then(|s| s.work.as_mut()) else { return };
         work.qa = Some(seen.clone());
         self.qa_seen_kept(squad, ticket, seen);
+    }
+
+    /// `ticket`'s product went live for the first time at `url`, its checklist passed on the live copy, while its
+    /// builder goes on finishing: the PM is woken to tell the person in a line, once, rather than when the builder's
+    /// turn ends (a first version used to go live about 11 minutes in and be told only after the rest of the turn).
+    /// Only for the person's own request, on a hosted team.
+    fn first_live(&mut self, squad: &str, ticket: TicketId, url: &str) {
+        if !crate::cost_levers::credits_profile() {
+            return;
+        }
+        let Some(journal) = self.journal(squad) else { return };
+        if journal.requests().of_ticket(ticket).is_none() || journal.ticket_history(ticket).unwrap_or_default().iter().any(|(_, kind, _)| kind == FIRST_LIVE) {
+            return;
+        }
+        let _ = journal.ticket_event(ticket, "equipe", FIRST_LIVE, url);
+        crate::daemon_log!("equipe: {squad}: T-{ticket}'s first version is live and passed its checks: the PM tells the person");
+        let Some(pm) = self.pm_of(squad) else { return };
+        let prompt = format!(
+            "[equipe: the first version of what the person asked for (T-{ticket}) is live at {url}, and its checks passed on the live \
+copy. Its builder is still finishing it. Tell the person now, in one or two plain lines, that a first version is live with \
+the link, and that the team is still finishing and checking it. Don't accept or change anything on the board for it.]"
+        );
+        let _ = self.internal.send(Internal::Wake { session: pm, prompt });
     }
 
     /// A checklist verdict on `ticket`'s work kept for the PM's acceptance: the

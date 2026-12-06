@@ -205,6 +205,34 @@ pub fn go_on_line(spent: u64) -> String {
     format!("{spent} tokens — the PM put it back to todo: it goes on with another budget")
 }
 
+/// Where a hosted team's ticket carries on by itself when it first passes its budget (2026-12-06): `Some(from)`, the
+/// limit it passed, to record as its stop ([`carry_on_line`]) so the next stop comes one more budget after it; `None`
+/// when it goes to the PM as before. Only the first time, only for its budget (not for turns that repeat without a
+/// commit), and only while it is within that one more budget: work that ran far past it still goes to the PM.
+///
+/// Why: a first version on the strong model at high effort used 8.3M tokens in its first turn (you-pgs9, 2026-12-06);
+/// the stop sent it to the PM, which put the work back without its conversation, and the member started over. Going
+/// on in the same conversation keeps everything it saw and built.
+pub fn carry_on(hosted: bool, trip: &Trip, record: &[TicketEntry], settings: &Settings) -> Option<u64> {
+    let Trip::Budget { spent, limit } = *trip else { return None };
+    let first = !record.iter().any(|e| e.kind == STOP);
+    (hosted && first && settings.ticket_budget > 0 && spent < limit.saturating_add(settings.ticket_budget)).then_some(limit)
+}
+
+/// The record line of a stop equipe carried on from by itself at `from` tokens ([`carry_on`]).
+pub fn carry_on_line(from: u64) -> String {
+    format!("{from} tokens — equipe carried it on in the same conversation, with one more budget")
+}
+
+/// Where a turn running on a ticket is told to finish (`mid_turn`): its [`limit`], or on a hosted team whose ticket
+/// hasn't carried on yet, one budget past it — the room [`carry_on`] gives it, so a turn isn't told to hand in
+/// half-built work at the first budget and then carried on anyway.
+pub fn mid_turn_limit(hosted: bool, settings: &Settings, record: &[TicketEntry]) -> Option<u64> {
+    let limit = limit(settings, record)?;
+    let first = !record.iter().any(|e| e.kind == STOP);
+    Some(if hosted && first { limit.saturating_add(settings.ticket_budget) } else { limit })
+}
+
 /// How many turns in a row, at the end of `turns` (oldest first, each the
 /// member that took it and the commit its branch was at after), one member
 /// took on a ticket without its branch moving.
@@ -291,8 +319,10 @@ impl Card {
         format!(
             "T-{id} \"{title}\" was stopped before another turn: {why}. In all: {spent} tokens over {turns} turns, {batons} hand-overs \
 between members, {sends} send-backs.{note} Nothing more runs on it until you decide, and its branch and worktree are kept: \
-go on — put it back with `update_ticket` status todo, and it gets another {budget} tokens; narrow it — put what is really \
-left in a new, smaller ticket and cancel this one; or cancel it.",
+go on — put it back with `update_ticket` status todo, and it gets another {budget} tokens, its member carrying on in the \
+same conversation with everything built so far; narrow it — put what is really left in a new, smaller ticket and cancel this \
+one (a new ticket starts from nothing: its member reads everything again); or cancel it. Going on is usually right when \
+the work moved.",
             id = self.ticket,
             title = self.title,
             why = self.why(),
@@ -446,6 +476,29 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_hosted_tickets_first_budget_stop_carries_on_in_the_same_conversation() {
+        let e = |by: &str, kind: &str, text: &str| TicketEntry { at: 0, by: by.into(), kind: kind.into(), text: text.into() };
+        let settings = Settings { ticket_budget: 8_000_000, ..Settings::default() };
+        // you-pgs9's first version: 8.3M tokens in its first turn, against 8M.
+        let trip = Trip::Budget { spent: 8_300_000, limit: 8_000_000 };
+        assert_eq!(carry_on(true, &trip, &[], &settings), Some(8_000_000), "a hosted team carries on");
+        assert_eq!(carry_on(false, &trip, &[], &settings), None, "a person's own squad: the PM decides, as before");
+        // Recorded from the limit it passed: the next stop comes one budget later.
+        let carried = vec![e(crate::lead_time::EQUIPE, STOP, &carry_on_line(8_000_000))];
+        assert_eq!(limit(&settings, &carried), Some(16_000_000));
+        // Only once: the second stop goes to the PM.
+        assert_eq!(carry_on(true, &Trip::Budget { spent: 16_200_000, limit: 16_000_000 }, &carried, &settings), None);
+        // Far past it, or turns repeating without a commit: the PM.
+        assert_eq!(carry_on(true, &Trip::Budget { spent: 16_500_000, limit: 8_000_000 }, &[], &settings), None);
+        assert_eq!(carry_on(true, &Trip::Repeats { member: "engineer".into(), turns: 6 }, &[], &settings), None);
+        // Mid-turn, a hosted ticket that hasn't carried on yet is told to finish only past the room it will get.
+        assert_eq!(mid_turn_limit(true, &settings, &[]), Some(16_000_000));
+        assert_eq!(mid_turn_limit(false, &settings, &[]), Some(8_000_000));
+        assert_eq!(mid_turn_limit(true, &settings, &carried), Some(16_000_000));
+        assert_eq!(mid_turn_limit(true, &Settings { ticket_budget: 0, ..settings }, &[]), None);
+    }
 
     #[test]
     fn the_pms_put_back_to_todo_is_a_go_on_with_a_fresh_budget() {

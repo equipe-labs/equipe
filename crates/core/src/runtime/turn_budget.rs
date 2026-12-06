@@ -71,7 +71,7 @@ impl Runtime {
         let Some(found) = journal.ticket(ticket).ok().flatten() else { return TurnBudget::default() };
         let settings = spend::for_ticket(journal.spend_settings(), &found.title, &found.body);
         let record = journal.ticket_entries(ticket).unwrap_or_default();
-        let limit = spend::limit(&settings, &record);
+        let limit = spend::mid_turn_limit(crate::cost_levers::credits_profile(), &settings, &record);
         let before = journal.ticket_spend(&[ticket]).ok().and_then(|m| m.get(&ticket).copied()).map_or(0, |(_, tokens)| tokens);
         TurnBudget { limit, before, ..TurnBudget::default() }
     }

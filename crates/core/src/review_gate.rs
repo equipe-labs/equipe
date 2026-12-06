@@ -25,6 +25,7 @@
 //! done decided by tools and evidence.
 
 use equipe_protocol::TicketKind;
+use equipe_protocol::tiers::RiskTag;
 use serde_json::{Value, json};
 
 use crate::board;
@@ -224,6 +225,89 @@ pub fn risky_for_qa(title: &str, body: &str) -> bool {
     crate::tiers::risk_tags(&format!("{title}\n{body}")).iter().any(|t| *t != crate::protocol::tiers::RiskTag::Release)
 }
 
+/// The mark the platform's monitor leaves in a ticket it opened by itself (a slow site, a broken page):
+/// `(equipe monitor, signal #12)` at the end of its body (equipe-cloud `platform/src/signals.js`, `ticketFor`).
+pub const MONITOR_MARK: &str = "(equipe monitor, signal #";
+
+/// Whether a ticket is work the platform's monitor opened by itself.
+pub fn monitor_made(body: &str) -> bool {
+    body.contains(MONITOR_MARK)
+}
+
+/// Personal or health data, as a ticket says it: what makes a change risky even where no sign-in or payment word is
+/// in it (a questionnaire about someone's health, their date of birth).
+fn personal_data(text: &str) -> bool {
+    let t = text.to_lowercase();
+    ["health", "medical", "patient", "symptom", "diagnos", "allerg", "medication", "date of birth", "birth date", "passport", "social security", "id number", "personal information", "personal details"]
+        .iter()
+        .any(|w| t.contains(w))
+}
+
+/// How many server or data files changed make a change large enough for the security reviewer whatever its words.
+pub const LARGE_SERVER_CHANGE: usize = 8;
+
+/// What the lean review rule reads of a change ([`lean`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LeanAsk<'a> {
+    pub title: &'a str,
+    pub body: &'a str,
+    pub changed: &'a [String],
+    /// The squad works with the platform: its scripted flows (`qa_check`) are the QA evidence.
+    pub platform: bool,
+    /// What the scripted flow run saw of this change, if it ran.
+    pub flows: Option<&'a FlowsSeen>,
+    /// equipe raised the builder's tier already: a check kept failing, or a reviewer sent it back.
+    pub escalated: bool,
+    /// Its title is a tiny change: a few words, a colour, a speed tweak, a chore ([`crate::tiers::tiny_change`]).
+    pub small: bool,
+}
+
+/// Why a change is worth an independent model review on a hosted squad that builds directly; `None`: equipe's
+/// deterministic checks (the build, the design precheck, `qa_check` and its scenarios, the deploy answering) decide.
+pub fn lean_risk(a: &LeanAsk<'_>) -> Option<&'static str> {
+    let text = format!("{}\n{}", a.title, a.body);
+    if crate::tiers::risk_tags(&text).iter().any(|t| matches!(t, RiskTag::Auth | RiskTag::Payments | RiskTag::Migration | RiskTag::Security)) {
+        return Some("payments, sign-in or accounts, a migration or a secret");
+    }
+    if personal_data(&text) {
+        return Some("personal or health data");
+    }
+    if a.changed.iter().filter(|f| server_or_data_file(f)).count() >= LARGE_SERVER_CHANGE {
+        return Some("a large server or data change");
+    }
+    if a.escalated {
+        return Some("its checks kept failing");
+    }
+    None
+}
+
+/// The reviews a change gets on a hosted squad that builds directly (2026-12-06, the owner's "reviews only where they
+/// earn their cost"), out of those [`needed`] names:
+///
+/// - none for work the monitor opened by itself or a small change (a speed tweak, a line of copy): the checks decide;
+/// - the security reviewer only for risky work ([`lean_risk`]: money, sign-in, personal or health data, a migration
+///   or deletion, a large server change, or checks that kept failing);
+/// - QA's own model run only where the deterministic scenarios could not settle it: on the platform, when its
+///   scripted flows did not run or did not pass; elsewhere, for risky work.
+///
+/// One round, on the standard tier (`crate::tiers::rule`); a later round only for the reviewer that sent it back,
+/// on its own points.
+pub fn lean(who: &[Reviewer], a: &LeanAsk<'_>) -> Vec<Reviewer> {
+    let risk = lean_risk(a);
+    if monitor_made(a.body) || (a.small && risk.is_none()) {
+        return Vec::new();
+    }
+    let scripted = a.flows.is_some_and(FlowsSeen::passed);
+    who.iter()
+        .copied()
+        .filter(|r| match r {
+            Reviewer::Security => risk.is_some(),
+            Reviewer::Qa if a.platform => !scripted,
+            Reviewer::Qa => risk.is_some(),
+        })
+        .collect()
+}
+
 /// What QA's run saw of the platform's `qa_check`: the last call's word.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QaSeen {
@@ -350,6 +434,8 @@ pub enum GateSeen {
     Checked(QaSeen),
     /// The scripted flow run a passing or failing `qa_check` carried ([`read_flows`]).
     Flows(FlowsSeen),
+    /// A product's first version went live at this address, its checklist passed on the live copy ([`first_live`]).
+    FirstLive(String),
 }
 
 /// What a finished call tells the review gate, read from its whole answer —
@@ -361,6 +447,18 @@ pub fn gate_seen(tool: &str, ok_call: bool, output: &str) -> Option<GateSeen> {
         return ok_call.then(|| GateSeen::Deployed(deploy_to(output), read_deploy_qa(ok_call, output)));
     }
     is_qa_check(tool).then(|| GateSeen::Checked(read_qa_check(ok_call, output)))
+}
+
+/// A `deploy_site` that put a product's first version live (`first_public`), its checklist passed on the live copy:
+/// where it is. The person can hear it is live while its builder goes on finishing; `None` for anything else.
+pub fn first_live(tool: &str, ok_call: bool, output: &str) -> Option<GateSeen> {
+    if !is_deploy(tool) || !ok_call {
+        return None;
+    }
+    let v = answer_object(output)?;
+    v.get("first_public")?;
+    let url = v.get("url").and_then(Value::as_str).filter(|u| u.starts_with("https://"))?;
+    (read_deploy_qa(ok_call, output) == Some(QaSeen::Passed)).then(|| GateSeen::FirstLive(url.to_owned()))
 }
 
 /// The scripted flow run a finished `qa_check` carried, for the review gate
@@ -579,6 +677,58 @@ mod tests {
         assert!(!risky_for_qa("Add a FAQ section", "Deploy it live when done."), "a release alone isn't a risk for QA");
     }
     use super::*;
+
+    #[test]
+    fn building_directly_a_model_review_runs_only_where_it_earns_its_cost() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<String>>();
+        let both = [Reviewer::Security, Reviewer::Qa];
+        let passed = FlowsSeen { scenarios: 3, ran: 6, ..FlowsSeen::default() };
+        let server = s(&["functions/api/bookings.ts", "src/pages/book.tsx"]);
+        let ask = |title: &'static str, body: &'static str, changed: &'static [String], flows: Option<&'static FlowsSeen>| LeanAsk { title, body, changed, platform: true, flows, escalated: false, small: crate::tiers::tiny_change(title) };
+        let server: &'static [String] = Box::leak(server.into_boxed_slice());
+        let passed: &'static FlowsSeen = Box::leak(Box::new(passed));
+        // A plain booking page whose scripts passed: no model review at all.
+        assert!(lean(&both, &ask("Build the booking page", "A form that saves bookings.", server, Some(passed))).is_empty());
+        // Money, sign-in, health data: the security review, once; QA's own run only without passing scripts.
+        assert_eq!(lean(&both, &ask("Take deposits with Stripe and refund cancellations", "", server, Some(passed))), [Reviewer::Security]);
+        assert_eq!(lean(&both, &ask("Add sign-in so clients see their bookings", "", server, None)), [Reviewer::Security, Reviewer::Qa]);
+        assert_eq!(lean(&both, &ask("Health questionnaire before the first session", "Clients answer questions about their health.", server, Some(passed))), [Reviewer::Security]);
+        // A risky product's first version (igeon): the security review stays.
+        assert_eq!(lean(&both, &ask("Build the first version", "Booking, a health questionnaire, sign-in and credits.", server, Some(passed))), [Reviewer::Security]);
+        // A speed fix the monitor opened, or a small change: none, whatever the files.
+        let monitor = "Make the home page load faster.\n\nWhat the monitor saw on \"site\": {}\n\n(equipe monitor, signal #41)";
+        assert!(lean(&both, &ask("Speed up the home page", monitor, server, None)).is_empty());
+        assert!(lean(&both, &ask("Change the button colour", "", server, None)).is_empty());
+        assert!(lean(&both, &ask("Make the home page load faster", "", server, None)).is_empty());
+        assert!(!lean(&both, &ask("Add a colour picker to the editor", "", server, None)).is_empty(), "new behaviour isn't tiny");
+        // A small change that touches money keeps its review.
+        assert_eq!(lean(&both, &ask("Small fix to the refund button", "", server, Some(passed))), [Reviewer::Security]);
+        // Scripts that did not run or did not pass: QA's own run.
+        let failed: &'static FlowsSeen = Box::leak(Box::new(FlowsSeen { scenarios: 2, ran: 2, failed: 1, ..FlowsSeen::default() }));
+        assert_eq!(lean(&both, &ask("Build the booking page", "", server, Some(failed))), [Reviewer::Qa]);
+        // Checks that kept failing (the ticket was raised): the security review joins.
+        let raised = LeanAsk { escalated: true, ..ask("Build the booking page", "", server, Some(passed)) };
+        assert_eq!(lean(&both, &raised), [Reviewer::Security]);
+        // Off the platform there are no scripts: QA for risky work only.
+        let off = LeanAsk { platform: false, ..ask("Take payments with Stripe", "", server, None) };
+        assert_eq!(lean(&both, &off), [Reviewer::Security, Reviewer::Qa]);
+        assert!(lean(&both, &LeanAsk { platform: false, ..ask("Add a FAQ section", "", server, None) }).is_empty());
+        // A large server change is risky whatever its words.
+        let many: &'static [String] = Box::leak((0..LARGE_SERVER_CHANGE).map(|i| format!("functions/api/f{i}.ts")).collect::<Vec<_>>().into_boxed_slice());
+        assert_eq!(lean(&both, &ask("Build the admin tools", "", many, Some(passed))), [Reviewer::Security]);
+    }
+
+    #[test]
+    fn a_first_version_live_with_its_checks_passed_is_news_for_the_person() {
+        let live = r#"{"url":"https://hero.example.app","first_public":"First version: public.","version_id":"v1","qa":{"ok":true,"live":true,"checks":[]}}"#;
+        assert_eq!(first_live("mcp__platform__deploy_site", true, live), Some(GateSeen::FirstLive("https://hero.example.app".into())));
+        // Not the first version, a check that failed, a files-only pass, or a failed call: nothing to tell yet.
+        assert_eq!(first_live("deploy_site", true, &live.replace(r#""first_public":"First version: public.","#, "")), None);
+        assert_eq!(first_live("deploy_site", true, &live.replace(r#""ok":true"#, r#""ok":false"#)), None);
+        assert_eq!(first_live("deploy_site", true, &live.replace(r#""live":true"#, r#""live":false"#)), None);
+        assert_eq!(first_live("deploy_site", false, live), None);
+        assert_eq!(first_live("qa_check", true, live), None);
+    }
 
     /// The five real defects AI QA found in the week of 2026-11-26 – 12-02, as
     /// the gate now routes them on a hosted squad: the scripts catch four of

@@ -12443,6 +12443,8 @@ instead. Don't apologise at length or explain this note.]",
                 .get(squad)
                 .and_then(|j| j.ticket_cancels(&tickets.iter().filter(|t| t.status == TicketStatus::Cancelled).map(|t| t.id).collect::<Vec<_>>()).ok())
                 .unwrap_or_default(),
+            reviews_run: self.journals.get(squad).map(|j| j.reviews_of(&tickets.iter().map(|t| t.id).collect::<Vec<_>>())).unwrap_or_default(),
+            cost_policy: crate::cost_levers::credits_profile().then(crate::cost_levers::policy),
             squad: squad.to_owned(),
             projects,
             hq,
@@ -14317,6 +14319,9 @@ fn evidence_in(internal: &UnboundedSender<Internal>, id: SessionId, activity: &A
             let _ = internal.send(Internal::GateSeen { session: id, seen });
         }
         if let Some(seen) = crate::review_gate::flows_seen(&done.name, done.ok, &done.output) {
+            let _ = internal.send(Internal::GateSeen { session: id, seen });
+        }
+        if let Some(seen) = crate::review_gate::first_live(&done.name, done.ok, &done.output) {
             let _ = internal.send(Internal::GateSeen { session: id, seen });
         }
     }

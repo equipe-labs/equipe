@@ -111,6 +111,10 @@ pub struct Work<'a> {
     /// every lane at most on the standard tier unless its work carries a
     /// real risk, a broad change or the starter brand ([`direct`]).
     pub direct: bool,
+    /// The hosted squad that builds directly starts every builder on the
+    /// standard tier, risk or not ([`crate::cost_levers::cheap_builder`]):
+    /// risk decides the review, not the builder's model ([`direct`]).
+    pub cheap: bool,
 }
 
 /// The tier design QA's policy picked for a design QA ticket.
@@ -139,7 +143,7 @@ pub struct Rule {
 /// What the rules ask for `w`. `None` for the PM, whose work keeps its own model.
 pub fn rule(w: &Work<'_>) -> Option<Rule> {
     let r = table_rule(w)?;
-    Some(if w.hosted && w.direct { direct(r) } else { r })
+    Some(if w.hosted && w.direct { direct(r, w) } else { r })
 }
 
 /// A hosted squad that builds directly (2026-12-04, the founder's "price at Lovable's level"): a lane runs on the
@@ -147,12 +151,31 @@ pub fn rule(w: &Work<'_>) -> Option<Rule> {
 /// concurrency), changes one thing everywhere, or is the starter brand. Escalation stays the safety net: work that
 /// comes back wrong, or fails its self-check twice, runs a tier up ([`lowered`]); and the cheapest cells (light for a
 /// few words) are kept.
-fn direct(mut r: Rule) -> Rule {
+///
+/// A reviewer (QA, security) runs on the standard tier whatever the risk (2026-12-06): risk decides whether a review
+/// happens (`crate::review_gate::lean`), and one focused round on the standard tier is what it earns; a review that
+/// keeps disagreeing goes up by escalation like any other work.
+///
+/// With [`Work::cheap`] (the "cheapest builder first" switch) a builder's risk keeps nothing either: a first version
+/// with sign-in runs standard like any other, raised only on evidence, and work that keeps a stronger tier (a broad
+/// change, the starter brand) runs it at medium effort (strong), not high (deep).
+fn direct(mut r: Rule, w: &Work<'_>) -> Rule {
+    if REVIEWERS.contains(&crate::roles::canonical(w.role)) && !w.design_qa {
+        if r.tier > ModelTier::Standard {
+            r.tier = ModelTier::Standard;
+            r.never_lower = false;
+        }
+        return r;
+    }
     let risky = r.risk.iter().any(|t| *t != RiskTag::Release);
-    let kept = risky || r.reason == TierReason::Broad || (r.reason == TierReason::Design && r.never_lower);
+    let starter = r.reason == TierReason::Design && r.never_lower;
+    let kept = if w.cheap { r.reason == TierReason::Broad || starter } else { risky || r.reason == TierReason::Broad || starter };
     if !kept && r.tier > ModelTier::Standard {
         r.tier = ModelTier::Standard;
         r.never_lower = false;
+    }
+    if w.cheap && r.tier > ModelTier::Strong {
+        r.tier = ModelTier::Strong;
     }
     r
 }
@@ -528,6 +551,14 @@ fn small(title: &str) -> bool {
 /// needs no top tier for, even without a precheck report.
 pub fn small_change(title: &str) -> bool {
     small(title) || docs(title)
+}
+
+/// A tiny change, as a title says: a small change, a chore or words ([`small_change`]), a few words, or how something
+/// that exists looks (a colour, a size, a line of copy) — not new behaviour. What needs no model review of its own
+/// on a squad that builds directly (`crate::review_gate::lean`).
+pub fn tiny_change(title: &str) -> bool {
+    let speed = has_word(title, &["speed up", "load faster", "loads faster", "faster load", "page speed", "pagespeed", "lighthouse", "compress the image", "compress images", "lazy-load", "lazy load"]);
+    small_change(title) || few_words(title) || trivial(title) || speed || ((small_style_edit(title) || small_screen_edit(title)) && !feature(title))
 }
 
 /// New behaviour as the title says: a feature, whatever its size.
@@ -962,7 +993,7 @@ mod tests {
     use super::*;
 
     fn work<'a>(role: &'a str, kind: TicketKind, title: &'a str, body: &'a str) -> Work<'a> {
-        Work { role, kind, title, body, label: None, design_qa: false, qa_tier: None, edits: !matches!(role, "qa" | "security" | "data" | "pm"), hosted: false, direct: false }
+        Work { role, kind, title, body, label: None, design_qa: false, qa_tier: None, edits: !matches!(role, "qa" | "security" | "data" | "pm"), hosted: false, direct: false, cheap: false }
     }
 
     fn tier(role: &str, kind: TicketKind, title: &str, body: &str) -> (ModelTier, TierReason, bool) {
@@ -1458,7 +1489,9 @@ mod tests {
         assert_eq!(direct("engineer", TicketKind::Code, "Add sign-in with email", ""), ModelTier::Deep);
         assert_eq!(direct("engineer", TicketKind::Code, "Take payments with Stripe and deploy", ""), ModelTier::Deep);
         assert_eq!(direct("engineer", TicketKind::Code, "Refactor the layout across all pages", ""), ModelTier::Deep);
-        assert_eq!(direct("security", TicketKind::Task, "Review the session token storage", ""), ModelTier::Deep);
+        // A review runs one focused round on the standard tier, risk or not: risk decides whether it happens.
+        assert_eq!(direct("security", TicketKind::Task, "Review the session token storage", ""), ModelTier::Standard);
+        assert_eq!(direct("qa", TicketKind::Task, "Test run: take payments with Stripe", ""), ModelTier::Standard);
         // Escalation still reaches Opus: lowered, raised on its first send-back.
         let r = rule(&Work { hosted: true, direct: true, ..work("engineer", TicketKind::Code, "Add a contact form to the site", "") }).unwrap();
         let c = choose(None, Some(&r), &CLAUDE, ModelChoice::QualityFirst);
@@ -1466,6 +1499,39 @@ mod tests {
         assert!(lowered(&c.ticket, true));
         let up = step_up(&c.ticket).unwrap();
         assert_eq!(choose(Some(&up), Some(&r), &CLAUDE, ModelChoice::QualityFirst).model.as_deref(), Some("opus"));
+    }
+
+    #[test]
+    fn the_cheapest_builder_first_starts_risky_work_on_standard_and_raises_it_on_evidence() {
+        let cheap = |role: &str, kind: TicketKind, title: &str, body: &str| rule(&Work { hosted: true, direct: true, cheap: true, ..work(role, kind, title, body) }).unwrap();
+        // The igeon first version: booking, a health questionnaire and sign-in. Its words still carry the risk
+        // (the review reads it), but the builder starts on the standard tier.
+        let first = cheap("engineer", TicketKind::Code, "Build the first version: booking, health questionnaire, sign-in and credits", "Clients sign in, book a session and fill in a health questionnaire.");
+        assert!(first.risk.contains(&RiskTag::Auth), "{:?}", first.risk);
+        assert_eq!(first.tier, ModelTier::Standard);
+        assert_eq!(cheap("engineer", TicketKind::Code, "Take payments with Stripe and deploy", "").tier, ModelTier::Standard);
+        // Kept above standard (a broad change, the starter brand): the strong tier, medium effort, never deep.
+        let broad = cheap("engineer", TicketKind::Code, "Refactor the layout across all pages", "");
+        assert_eq!(broad.tier, ModelTier::Strong);
+        assert_eq!(target(broad.tier, Engine::Claude), ("opus", "medium"));
+        assert_eq!(cheap("designer", TicketKind::Task, "Starter brand for Rep Club", "").tier, ModelTier::Strong);
+        // Few words stay light.
+        assert_eq!(cheap("engineer", TicketKind::Code, "Fix a typo in the hero", "").tier, ModelTier::Light);
+        // The switch off (today's default): risk keeps the builder on the deep tier.
+        let off = rule(&Work { hosted: true, direct: true, ..work("engineer", TicketKind::Code, "Take payments with Stripe and deploy", "") }).unwrap();
+        assert_eq!(off.tier, ModelTier::Deep);
+        // Escalation: started on Sonnet, it is work kept low, and its first send-back (or a second failed
+        // self-check) raises it to Opus at medium effort, in the same conversation.
+        let c = choose(None, Some(&first), &CLAUDE, ModelChoice::QualityFirst);
+        assert_eq!((c.model.as_deref(), c.effort.as_deref()), (Some("sonnet"), Some("medium")));
+        assert!(lowered(&c.ticket, true), "a send-back raises it at once");
+        assert_eq!(after_send_back(SendBackReason::Correctness, 1, false, 0), Next::Continue, "the runtime turns this into a step up for lowered work");
+        let up = step_up(&c.ticket).unwrap();
+        let raised = choose(Some(&up), Some(&first), &CLAUDE, ModelChoice::QualityFirst);
+        assert_eq!((raised.model.as_deref(), raised.effort.as_deref()), (Some("opus"), Some("medium")));
+        assert_eq!(raised.ticket.reason, TierReason::Escalated);
+        // The person's own choices still win: "most careful" keeps strong at least.
+        assert!(choose(None, Some(&first), &CLAUDE, ModelChoice::Best).ticket.tier >= Some(ModelTier::Strong));
     }
 
     #[test]

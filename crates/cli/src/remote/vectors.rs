@@ -910,6 +910,8 @@ fn snapshot() -> Snapshot {
         decided: Vec::new(),
         returns: Vec::new(),
         cancels: Vec::new(),
+        reviews_run: Vec::new(),
+        cost_policy: None,
         sessions: vec![
             SessionInfo {
                 session: 1001,

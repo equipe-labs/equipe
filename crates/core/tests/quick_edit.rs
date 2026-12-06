@@ -1,5 +1,6 @@
 //! The quick-edit lane in the runtime, on a hosted team (`EQUIPE_AI=credits`)
-//! whose switch is on (`EQUIPE_QUICK_EDIT=on`), against a stand-in gateway
+//! whose machine says nothing of the lane (it is on by default since
+//! 2026-12-06: `quick_edit::HOSTED_DEFAULT`), against a stand-in gateway
 //! that answers the Messages API from a script: the person's small visible
 //! edit is taken by the lane, shown in the PM's conversation with the
 //! builder's steps and reply, lands on main and is recorded; a request the
@@ -126,12 +127,13 @@ async fn until(rx: &mut UnboundedReceiver<Event>, seen: &mut Vec<Event>, done: i
     }
 }
 
-/// A hosted squad `acme` on the studio site, its switch on, the gateway at `base`: the PM is session 1.
+/// A hosted squad `acme` on the studio site, the lane's switch left at its default, the gateway at `base`: the PM is session 1.
 async fn squad(base: &str) -> (Handle, UnboundedReceiver<Event>, PathBuf, PathBuf) {
     // SAFETY: every test in this binary sets the same values before its runtime starts.
     unsafe {
         std::env::set_var("EQUIPE_AI", "credits");
-        std::env::set_var("EQUIPE_QUICK_EDIT", "on");
+        // Nothing said: the hosted default takes the request (a machine's own `~/.equipe-quick-edit` would win).
+        std::env::remove_var("EQUIPE_QUICK_EDIT");
         std::env::set_var("ANTHROPIC_BASE_URL", base);
         std::env::set_var("ANTHROPIC_API_KEY", "eqk_test");
         std::env::set_var("EQUIPE_LOGIN_SESSION", "inside");

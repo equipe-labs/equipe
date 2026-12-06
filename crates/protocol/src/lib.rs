@@ -4444,6 +4444,35 @@ pub struct TicketCancel {
     pub by: String,
 }
 
+/// One independent review of a listed ticket's change: who reviewed it, in
+/// which round, and its verdict (`pass`, `changes`, `cancelled`; none while it
+/// runs). For measuring send-backs and what reviews cost against what they
+/// find; no findings text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketReview {
+    /// The change reviewed.
+    pub ticket: TicketId,
+    /// The review's own ticket.
+    pub review: TicketId,
+    /// `security` or `qa`.
+    pub reviewer: String,
+    pub round: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<String>,
+}
+
+/// Which of equipe's cost rules a hosted squad's daemon runs with, as the
+/// snapshot was taken: to tell recorded work before and after a rule changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CostPolicy {
+    /// It builds directly: one builder, lean reviews, the PM on the standard model.
+    pub direct: bool,
+    /// Every builder starts on the standard tier, risk or not, raised only on evidence.
+    pub cheap_builder: bool,
+    /// The quick-edit lane takes small visible edits: `on`, `off` or a share (`30%`).
+    pub quick_edit: String,
+}
+
 /// Everything a squad has going, sent to a screen when it attaches.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -4478,6 +4507,15 @@ pub struct Snapshot {
     /// when none was, and from a daemon that predates it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cancels: Vec<TicketCancel>,
+    /// The independent reviews of the listed tickets' changes
+    /// ([`TicketReview`]); left out when there are none, and from a daemon
+    /// that predates it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviews_run: Vec<TicketReview>,
+    /// The cost rules of a hosted squad's daemon ([`CostPolicy`]); left out
+    /// off the hosted profile, and from a daemon that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_policy: Option<CostPolicy>,
     /// How much members may do on their own, unless one has its own mode.
     #[serde(default)]
     pub mode: Mode,
@@ -5110,6 +5148,8 @@ mod tests {
             decided: Vec::new(),
             returns: Vec::new(),
             cancels: Vec::new(),
+            reviews_run: Vec::new(),
+            cost_policy: None,
             deploys: Vec::new(),
             resting: vec!["qa".into()],
             put_away: vec![PutAway { session: 51, project: Some("web".into()), title: Some("the pricing page".into()), at: 1_760_000_000, auto: false }],

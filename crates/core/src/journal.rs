@@ -2889,6 +2889,14 @@ impl Journal {
         Ok(())
     }
 
+    /// The independent reviews of the changes `ids`, by change then round, for the snapshot (no findings text).
+    pub fn reviews_of(&self, ids: &[TicketId]) -> Vec<crate::protocol::TicketReview> {
+        ids.iter()
+            .flat_map(|id| self.independent_reviews(*id))
+            .map(|r| crate::protocol::TicketReview { ticket: r.ticket, review: r.review, reviewer: r.reviewer, round: r.round, verdict: r.verdict })
+            .collect()
+    }
+
     /// How a squad's independent reviews went since `since`: `(reviewer, verdict, round)` each.
     pub fn independent_reviews_since(&self, since: u64) -> Vec<(String, Option<String>, u32)> {
         let Ok(mut stmt) = self.conn.prepare("SELECT reviewer, verdict, round FROM independent_reviews WHERE created_at >= ?1") else { return Vec::new() };
@@ -4476,6 +4484,8 @@ mod tests {
         j.set_independent_verdict(11, "pass", "", "security").unwrap();
         assert_eq!(j.independent_review(11).unwrap().verdict.as_deref(), Some("changes"), "the first word stays");
         assert_eq!(j.independent_review(12).unwrap().ticket, 10);
+        let listed = j.reviews_of(&[10, 99]);
+        assert_eq!(listed.iter().map(|r| (r.ticket, r.review, r.reviewer.as_str(), r.round, r.verdict.as_deref())).collect::<Vec<_>>(), [(10, 11, "security", 1, Some("changes")), (10, 12, "qa", 1, None)]);
         assert!(j.last_qa_check(10).is_none());
         j.record_qa_check(10, false, "legal_pages: no /privacy").unwrap();
         j.record_qa_check(10, true, "").unwrap();

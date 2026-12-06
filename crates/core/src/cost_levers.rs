@@ -115,6 +115,47 @@ fn direct_said(value: Option<&str>) -> bool {
     !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
 
+/// The switch for "cheapest builder first" on a hosted team that builds directly ([`cheap_builder`]): `1` or `0`.
+/// The fleet's default, set by the team machine's `start-daemon.sh`; a team's own file ([`CHEAP_BUILDER_FILE`]) wins.
+pub const CHEAP_BUILDER_ENV: &str = "EQUIPE_CHEAP_BUILDER";
+/// The same switch for one team, in the team machine's home folder (`1` or `0`): read as each lane picks its
+/// tier, so it can be flipped for one team without a restart or an engine release.
+pub const CHEAP_BUILDER_FILE: &str = ".equipe-cheap-builder";
+
+/// Whether a hosted team that builds directly starts every builder's lane on the standard tier and raises it
+/// only on evidence (a send-back, a self-check failed twice), whatever risk the ticket's words carry: risk then
+/// decides which review the work gets, not the builder's model ([`crate::tiers::rule`]). Where the stronger model
+/// is used it runs at medium effort. Off unless turned on: the team's own file, else the fleet's environment.
+pub fn cheap_builder() -> bool {
+    if !direct() {
+        return false;
+    }
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    cheap_builder_said(home.and_then(|h| std::fs::read_to_string(h.join(CHEAP_BUILDER_FILE)).ok()).as_deref(), std::env::var(CHEAP_BUILDER_ENV).ok().as_deref())
+}
+
+/// [`cheap_builder`]'s switch: the team's file when it says on or off, else the fleet's environment, else off.
+fn cheap_builder_said(file: Option<&str>, env: Option<&str>) -> bool {
+    let word = |v: &str| match v.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    };
+    file.and_then(word).or_else(|| env.and_then(word)).unwrap_or(false)
+}
+
+/// The cost rules this daemon runs with, as the snapshot tells them (`CostPolicy`): to tell recorded work before and
+/// after a rule changed.
+pub fn policy() -> equipe_protocol::CostPolicy {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let quick = match crate::quick_edit::Switch::read(home.as_deref(), crate::quick_edit::HOSTED_DEFAULT) {
+        crate::quick_edit::Switch::On => "on".to_owned(),
+        crate::quick_edit::Switch::Off => "off".to_owned(),
+        crate::quick_edit::Switch::Share(n) => format!("{n}%"),
+    };
+    equipe_protocol::CostPolicy { direct: direct(), cheap_builder: cheap_builder(), quick_edit: quick }
+}
+
 /// What a builder's lane leaves out of Claude Code's prompt on a hosted squad that builds directly: the project's
 /// CLAUDE.md files loaded up front (the lane reads the part it needs, as its charter says), Claude Code's bundled
 /// skills and built-in planning agents, its git instructions and its own auto-memory. The hosted engineers' first
@@ -146,6 +187,8 @@ pub fn wake_cause(prompt: &str) -> &'static str {
     let has = |s: &str| p.contains(s);
     if has("[equipe self-watch]") {
         "self_watch"
+    } else if has("is live at") && has("first version") {
+        "first_live"
     } else if has("[Waiting on the person") {
         "waiting_person"
     } else if has("is handed in and ready for you") || has("is ready for you") || has("ready for you") {
@@ -477,11 +520,22 @@ mod tests {
         assert_eq!(wake_cause("[equipe: T-4 is handed in and ready for you. Check it]"), "ready_to_accept");
         assert_eq!(wake_cause("[equipe: main is red: the build fails]"), "failure");
         assert_eq!(wake_cause("[Routine · Weekly check-in] look at the week"), "routine");
-        for c in ["self_watch", "waiting_person", "ready_to_accept", "hand_in", "landed", "failure", "review", "routine", "briefing", "other"] {
+        assert_eq!(wake_cause("[equipe: the first version of what the person asked for (T-3) is live at https://a.example, and its checks passed]"), "first_live");
+        for c in ["self_watch", "first_live", "waiting_person", "ready_to_accept", "hand_in", "landed", "failure", "review", "routine", "briefing", "other"] {
             assert!(c.len() <= 32 && c.chars().all(|ch| ch.is_ascii_lowercase() || ch == '_'), "the gateway keeps [a-z_]{{1,32}}: {c}");
         }
     }
     use super::*;
+
+    #[test]
+    fn the_cheap_builder_is_off_unless_said_on_and_a_teams_file_wins_over_the_fleet() {
+        assert!(!cheap_builder_said(None, None), "today's behaviour unless turned on");
+        assert!(!cheap_builder_said(Some("nonsense"), Some("")));
+        assert!(cheap_builder_said(None, Some("1")), "the fleet's default");
+        assert!(cheap_builder_said(Some("on\n"), Some("0")), "one team turned on under a fleet that is off");
+        assert!(!cheap_builder_said(Some("0"), Some("1")), "one team kept off under a fleet that is on");
+        assert!(cheap_builder_said(Some("?"), Some("yes")), "a file that says neither leaves it to the fleet");
+    }
 
     #[test]
     fn the_ticket_env_matches_the_header() {
