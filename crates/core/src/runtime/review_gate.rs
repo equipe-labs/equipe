@@ -77,6 +77,7 @@ impl Runtime {
                     flows: flows.as_ref(),
                     escalated,
                     small: crate::tiers::tiny_change(&found.title),
+                    cheap: crate::cost_levers::cheap_builder(),
                 };
                 let kept = review_gate::lean(&who, &ask);
                 let left: Vec<&str> = who.iter().filter(|r| !kept.contains(r)).map(|r| r.what()).collect();
