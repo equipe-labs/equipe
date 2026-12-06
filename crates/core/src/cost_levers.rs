@@ -724,13 +724,66 @@ mod tests {
             // The gateway's patterns (platform/src/gateway.js TAG_RE): [a-z_]{1,24}, or tag names joined by commas.
             assert!(!value.is_empty() && value.len() <= 64 && value.chars().all(|c| c.is_ascii_lowercase() || c == '_' || c == ','), "{line}");
         }
-        // Every tier, who and reason this build knows fits the same pattern.
-        for t in ModelTier::ALL {
-            assert!(t.code().chars().all(|c| c.is_ascii_lowercase()));
-        }
-        for r in RiskTag::ALL {
-            assert!(r.code().len() <= 16 && r.code().chars().all(|c| c.is_ascii_lowercase()));
-        }
+    }
+
+    /// The gateway keeps a tier tag only when it is one of these words (platform/src/gateway.js TIERS, TIER_BY,
+    /// TIER_REASONS, RISK_TAGS): a new tier, cause, reason or risk tag fails here until both lists have it.
+    #[test]
+    fn every_tier_tag_this_build_can_send_is_a_word_the_gateway_keeps() {
+        use equipe_protocol::tiers::{RiskTag, TierBy, TierReason};
+        let word = |v: serde_json::Value| v.as_str().unwrap().to_owned();
+        let tiers: Vec<_> = ModelTier::ALL.iter().map(|t| t.code().to_owned()).chain(["own".to_owned()]).collect();
+        assert_eq!(tiers, ["light", "standard", "strong", "deep", "max", "own"]);
+        // Every variant, by a match the compiler checks is whole.
+        let by = |b: TierBy| match b {
+            TierBy::Rule | TierBy::Person | TierBy::Escalation => word(serde_json::to_value(b).unwrap()),
+        };
+        assert_eq!([TierBy::Rule, TierBy::Person, TierBy::Escalation].map(by), ["rule", "person", "escalation"]);
+        let reason = |r: TierReason| match r {
+            TierReason::Code
+            | TierReason::Risk
+            | TierReason::Broad
+            | TierReason::Design
+            | TierReason::DesignQa
+            | TierReason::Review
+            | TierReason::Pm
+            | TierReason::Task
+            | TierReason::Action
+            | TierReason::Docs
+            | TierReason::Small
+            | TierReason::ReadOnly
+            | TierReason::MemberFloor
+            | TierReason::MemberOwn
+            | TierReason::Escalated
+            | TierReason::Person
+            | TierReason::Other => word(serde_json::to_value(r).unwrap()),
+        };
+        let reasons = [
+            TierReason::Code,
+            TierReason::Risk,
+            TierReason::Broad,
+            TierReason::Design,
+            TierReason::DesignQa,
+            TierReason::Review,
+            TierReason::Pm,
+            TierReason::Task,
+            TierReason::Action,
+            TierReason::Docs,
+            TierReason::Small,
+            TierReason::ReadOnly,
+            TierReason::MemberFloor,
+            TierReason::MemberOwn,
+            TierReason::Escalated,
+            TierReason::Person,
+            TierReason::Other,
+        ];
+        let gateway = ["code", "risk", "broad", "design", "design_qa", "review", "pm", "task", "action", "docs", "small", "read_only", "member_floor", "member_own", "escalated", "person", "other"];
+        assert_eq!(reasons.map(reason), gateway);
+        let risk = |r: RiskTag| match r {
+            RiskTag::Auth | RiskTag::Payments | RiskTag::Migration | RiskTag::Security | RiskTag::Concurrency | RiskTag::Release | RiskTag::Other => r.code(),
+        };
+        let risks: Vec<_> = RiskTag::ALL.into_iter().chain([RiskTag::Other]).map(risk).collect();
+        assert_eq!(risks, ["auth", "payments", "migration", "security", "concurrency", "release", "other"]);
     }
 
     #[test]

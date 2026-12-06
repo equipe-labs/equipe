@@ -1195,6 +1195,10 @@ struct Work {
     /// What its tool calls showed of the work this run (a check passed, a
     /// preview or live deploy): its checklist is ticked by it.
     evidence: Vec<crate::flow::Evidence>,
+    /// The ticket's model as this run opened on it (`runtime::tiers`), for the
+    /// ledger's tier tags: an escalation or a tier set mid-run is for the next
+    /// lane, and this lane keeps running on what it opened with.
+    opened_on: Option<equipe_protocol::tiers::TicketModel>,
 }
 
 /// One of the PM's conversations at its desk, while another is the current one.
@@ -4887,6 +4891,8 @@ runbooks and reports live there, and work across the projects or on running them
         // The model and effort its ticket's lane was picked to start on, when on this engine.
         let squad = self.sessions.get(&member).and_then(|m| m.squad.clone());
         let picked = squad.and_then(|squad| self.journals.get(&squad)).and_then(|j| j.ticket(work.ticket).ok().flatten()).and_then(|t| t.model);
+        let mut work = work;
+        work.opened_on = picked.clone();
         let used: Vec<usize> = self.sessions.values().filter(|s| s.run_of == Some(member)).map(|s| s.slot).collect();
         let slot = (0..).find(|n| !used.contains(n)).unwrap_or_default();
         let m = self.sessions.get(&member)?;
@@ -6878,15 +6884,17 @@ runbooks and reports live there, and work across the projects or on running them
                         Some(short) => self.cache_short.insert(id, short),
                         None => self.cache_short.remove(&id),
                     };
-                    // The ticket's model as its lane started on it (`runtime::tiers`): why this lane runs where it does.
+                    // The ticket's model now, and as this lane opened on it (`Work::opened_on`): the ledger's tier tags
+                    // say why this lane runs where it does, so they take the latter.
                     let ticket_model = ticket.zip(session.squad.as_deref()).and_then(|(t, s)| self.journals.get(s)?.ticket(t).ok().flatten()).and_then(|t| t.model);
+                    let lane_tier = session.work.as_ref().and_then(|w| w.opened_on.as_ref());
                     if let Some(m) = &session.member {
                         let mut added = format!(
                             "{}\n{}",
                             cost_levers::headers(&m.name, &m.role, ticket.map(u64::from), kind.ledger_label(platform_note)),
                             cost_levers::cache_headers(resume.as_deref(), short)
                         );
-                        if let Some(tm) = &ticket_model {
+                        if let Some(tm) = lane_tier {
                             added.push('\n');
                             added.push_str(&cost_levers::tier_headers(tm));
                         }
@@ -7995,6 +8003,7 @@ built is on its branch — and finish it; don't start over or read everything ag
             preparing,
             end: RunEnd::default(),
             evidence: Vec::new(),
+            opened_on: None,
         };
         // The ticket runs in a session of its own, beside the member's
         // conversation and its other runs: from here `id` is the run.
@@ -13350,6 +13359,7 @@ fn restore_work(journal: &Journal, ticket: &Ticket, projects: &[PathBuf], home: 
         preparing: false,
         end: RunEnd::default(),
         evidence: Vec::new(),
+        opened_on: None,
     })
 }
 

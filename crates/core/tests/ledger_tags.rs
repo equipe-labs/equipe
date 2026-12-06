@@ -118,7 +118,7 @@ async fn a_pm_turn_a_platform_note_started_reads_pm_note_and_the_persons_reads_p
     // The person talking to the PM.
     handle.send(Command::Submit { session: 1, text: "What's next?".into(), about: None });
     turn_ended(&mut events, 1).await;
-    // A note again, then the person again: the mark never outlives its own turn.
+    // A note again: a turn of the platform's again.
     handle.send(system_note("[equipe operator] Check the weekly numbers."));
     turn_ended(&mut events, 1).await;
 
@@ -202,6 +202,73 @@ async fn a_tickets_lane_carries_its_tier_who_set_it_why_and_its_risk_tags_as_cod
     let all = turns[0].env.iter().find(|(k, _)| k == "ANTHROPIC_CUSTOM_HEADERS").map(|(_, v)| v.clone()).unwrap();
     for word in ["sign", "magic", "booking", "jane", "example.com"] {
         assert!(!all.to_lowercase().contains(word), "{all}");
+    }
+    handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[tokio::test]
+async fn a_tier_set_while_a_lane_runs_is_for_the_next_lane_and_this_lanes_turns_keep_the_tier_it_opened_on() {
+    credits();
+    let repo = scratch("repo2");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    let home = scratch("home2");
+    squads::create(&home, "acme", &repo).unwrap();
+    let fake = FakeLauncher::new();
+    fake.answer(vec![], Ok(answered("sess-lane")));
+    for _ in 0..4 {
+        fake.hold();
+    }
+    let (handle, mut events) = runtime::start_with(config(&home), Seams { launcher: Arc::new(fake.clone()), ..Seams::default() });
+    let member = |role: &str| SessionSpec { engine: Some(Engine::Claude), model: None, access: Access::EditFiles, cwd: repo.clone(), role: Some(role.into()), squad: Some("acme".into()) };
+    for (id, role) in [(1, "pm"), (2, "engineer")] {
+        handle.send(Command::Start { session: id, spec: member(role) });
+        let wait = async {
+            while let Some(e) = events.recv().await {
+                if matches!(e, Event::SessionStarted { session, .. } if session == id) {
+                    return;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), wait).await.expect("started");
+    }
+    tool(&handle, "pm", "create_ticket", json!({ "title": "Add sign-in with email", "body": "A magic link.", "owner": "engineer", "kind": "code" })).await;
+    let run = {
+        let wait = async {
+            while let Some(e) = events.recv().await {
+                if let Event::RunOpened { session, of: 2, .. } = e {
+                    return session;
+                }
+            }
+            unreachable!()
+        };
+        tokio::time::timeout(Duration::from_secs(20), wait).await.expect("the lane opened")
+    };
+    turn_ended(&mut events, run).await;
+    let first = fake.turns().len();
+    // The person sets the ticket's tier while its lane is open: for its next lane.
+    handle.send(Command::SetTicketTier { squad: "acme".into(), ticket: 1u32.into(), tier: Some(equipe_core::protocol::tiers::ModelTier::Light), pinned: false });
+    // And speaks to the lane: another turn of the same lane, on the model it opened with.
+    handle.send(Command::Submit { session: run, text: "Keep going.".into(), about: None });
+    let wait = async {
+        while fake.turns().len() <= first {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), wait).await.expect("the lane's next turn");
+
+    let turns = fake.turns();
+    let (a, b) = (headers(&turns[0]), headers(turns.last().unwrap()));
+    assert_eq!(a.get("x-equipe-tier").map(String::as_str), Some("deep"), "{a:?}");
+    assert_eq!(turns.last().unwrap().model, turns[0].model, "the lane keeps its model");
+    for k in ["x-equipe-tier", "x-equipe-tierby", "x-equipe-reason", "x-equipe-classified", "x-equipe-risk"] {
+        assert_eq!(b.get(k), a.get(k), "{k}: {b:?}");
     }
     handle.shutdown().await;
     let _ = std::fs::remove_dir_all(&home);
