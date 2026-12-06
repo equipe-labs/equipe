@@ -177,7 +177,12 @@ pub fn read_flows(ok_call: bool, output: &str) -> Option<FlowsSeen> {
     let v = answer_object(output)?;
     let f = v.get("flows").filter(|f| f.is_object())?;
     let num = |k: &str| f.get(k).and_then(Value::as_u64).map_or(0, |n| n.min(u64::from(u32::MAX)) as u32);
-    Some(FlowsSeen { scenarios: num("scenarios"), ran: num("ran"), failed: num("failed"), ambiguous: num("ambiguous"), missing: f.get("missing").and_then(Value::as_bool) == Some(true), open: num("open") })
+    // An `open` the engine cannot read counts as one: a probe that saw something is never taken for one that saw nothing.
+    let open = match f.get("open") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v.as_u64().map_or(1, |n| n.min(u64::from(u32::MAX)) as u32),
+    };
+    Some(FlowsSeen { scenarios: num("scenarios"), ran: num("ran"), failed: num("failed"), ambiguous: num("ambiguous"), missing: f.get("missing").and_then(Value::as_bool) == Some(true), open })
 }
 
 /// How many screen files changed make a change a new flow rather than a fix of one.
@@ -263,8 +268,9 @@ pub struct LeanAsk<'a> {
     pub escalated: bool,
     /// Its title is a tiny change: a few words, a colour, a speed tweak, a chore ([`crate::tiers::tiny_change`]).
     pub small: bool,
-    /// The squad runs the cheapest builder first ([`crate::cost_levers::cheap_builder`]): its builder's model was not
-    /// raised for the work's risk, so a server or data change it made is never left to the deterministic checks alone.
+    /// The squad runs the cheapest builder first ([`crate::cost_levers::cheap_builder`], read when the change is handed
+    /// in): risk no longer raises a builder's model there, so a server or data change is never left to the deterministic
+    /// checks alone.
     pub cheap: bool,
 }
 
@@ -921,8 +927,12 @@ mod tests {
         let flows = |out: &str| read_flows(true, out).unwrap();
         assert_eq!(flows(r#"{"ok":true,"flows":{"scenarios":2,"ran":4,"failed":0,"ambiguous":0}}"#).open, 0, "an older platform says nothing");
         assert_eq!(flows(r#"{"ok":true,"flows":{"scenarios":2,"ran":4,"open":3}}"#).open, 3);
-        assert_eq!(flows(r#"{"ok":true,"flows":{"scenarios":2,"ran":4,"open":"many"}}"#).open, 0);
-        assert_eq!(flows(r#"{"ok":true,"flows":{"scenarios":2,"ran":4,"open":-1}}"#).open, 0);
+        assert_eq!(flows(r#"{"ok":true,"flows":{"scenarios":2,"ran":4,"open":null}}"#).open, 0);
+        // A shape the engine does not know is read on the safe side: something was seen.
+        for odd in [r#""many""#, "-1", "1.5", "true", r#"["/api/x"]"#, "{}"] {
+            let f = flows(&format!(r#"{{"ok":true,"flows":{{"scenarios":2,"ran":4,"open":{odd}}}}}"#));
+            assert_eq!((f.open, f.scenarios, f.ran), (1, 2, 4), "{odd}");
+        }
     }
 
     #[test]
