@@ -53,11 +53,15 @@ fn config(home: &Path) -> Config {
     }
 }
 
-/// On equipe credits, set once for every test here before any runtime starts.
+/// On equipe credits, set once for every test here before any runtime starts. On the person's own machine: credits on
+/// Linux would otherwise read as a hosted sandbox, which turns away the PM's unrequested ticket these tests open.
 fn credits() {
     static SET: std::sync::Once = std::sync::Once::new();
     // SAFETY: each test calls this before it starts a runtime, and `Once` has the first set it before any returns.
-    SET.call_once(|| unsafe { std::env::set_var("EQUIPE_AI", "credits") });
+    SET.call_once(|| unsafe {
+        std::env::set_var("EQUIPE_AI", "credits");
+        std::env::set_var(equipe_core::autonomy::MACHINE_ENV, "own");
+    });
 }
 
 fn answered(session: &str) -> Turn {
