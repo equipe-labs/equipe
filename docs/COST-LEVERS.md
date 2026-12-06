@@ -12,9 +12,14 @@ Code: `crates/core/src/cost_levers.rs` (profile, attribution, caps, effort), `ru
 Each Claude Code turn carries `x-equipe-member`, `x-equipe-role`, `x-equipe-ticket` (`T-12`) and `x-equipe-turn` request
 headers (Claude Code's `ANTHROPIC_CUSTOM_HEADERS`, merged with whatever was already set). The turn kind is one of
 `pm_wake` (equipe woke the PM: a notice, a hand-in, a routine), `pm` (the PM answering or planning), `ticket` (a member's
-lane), `design` (a designer's lane), `design_qa` (the light reviewer) and `desk` (a member's own conversation). Values are
-short plain tokens (letters, digits, `-_.@`); never a prompt, a path or a person's words. The gateway strips them before the
-request goes upstream and keeps them in the ledger line, so spend can be told by role, ticket and kind of turn.
+lane), `design` (a designer's lane), `design_qa` (the light reviewer) and `desk` (a member's own conversation), and
+`pm_note` for a PM turn a platform note started while the PM was at rest (a `pm` turn in every other way: same model,
+effort, tools and cache lifetime). A ticket's lane also carries why it runs on its tier, as the ticket's model stood when
+the lane opened: `x-equipe-tier` (a tier code, or `own`), `x-equipe-tierby` (`rule`, `person`, `escalation`),
+`x-equipe-reason` and `x-equipe-classified` (`TierReason` codes) and `x-equipe-risk` (risk tag codes, comma-separated);
+a tier set or an escalation while the lane runs shows on the next lane. Values are short plain tokens (letters, digits,
+`-_.@`); never a prompt, a path or a person's words. The gateway strips them before the request goes upstream and keeps
+them in the ledger line, so spend can be told by role, ticket, kind of turn and tier cause.
 
 ## PM wakes
 

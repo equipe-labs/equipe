@@ -251,6 +251,11 @@ impl Runtime {
     async fn say_as_system(&mut self, session: SessionId, text: String) {
         self.mark_platform_said(&text);
         let session = self.route(session);
+        // A PM at rest starts a turn on it: the ledger tells that turn from the person's (`pm_noted`). A PM at work
+        // reads it at its next step, inside the turn already under way.
+        if self.sessions.get(&session).is_some_and(|s| s.is_pm() && !s.is_working() && !s.is_preparing()) {
+            self.pm_noted.insert(session);
+        }
         self.submit(session, text).await;
     }
 
