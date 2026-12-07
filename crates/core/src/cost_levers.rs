@@ -135,7 +135,25 @@ pub fn cheap_builder() -> bool {
     cheap_builder_said(home.and_then(|h| std::fs::read_to_string(h.join(CHEAP_BUILDER_FILE)).ok()).as_deref(), std::env::var(CHEAP_BUILDER_ENV).ok().as_deref())
 }
 
-/// [`cheap_builder`]'s switch: the team's file when it says on or off, else the fleet's environment, else off.
+/// The switch for the platform's review judgment on a hosted team that builds directly ([`review_judge`]): `1` or `0`.
+pub const REVIEW_JUDGE_ENV: &str = "EQUIPE_REVIEW_JUDGE";
+/// The same switch for one team, in the team machine's home folder (`1` or `0`); it wins over the environment.
+pub const REVIEW_JUDGE_FILE: &str = ".equipe-review-judge";
+
+/// Whether this team asks the platform to judge a change's review risk (`crate::review_judge`) in place of the word
+/// rules on its ticket. Off unless turned on: the team's own file, else the fleet's environment. With it off nothing is
+/// read of a change for it and nothing is sent. The platform keeps its own switches too: this one only decides whether
+/// the engine asks.
+pub fn review_judge() -> bool {
+    if !direct() {
+        return false;
+    }
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    cheap_builder_said(home.and_then(|h| std::fs::read_to_string(h.join(REVIEW_JUDGE_FILE)).ok()).as_deref(), std::env::var(REVIEW_JUDGE_ENV).ok().as_deref())
+}
+
+/// [`cheap_builder`]'s switch (and [`review_judge`]'s): the team's file when it says on or off, else the fleet's
+/// environment, else off.
 fn cheap_builder_said(file: Option<&str>, env: Option<&str>) -> bool {
     let word = |v: &str| match v.trim().to_ascii_lowercase().as_str() {
         "1" | "on" | "true" | "yes" => Some(true),

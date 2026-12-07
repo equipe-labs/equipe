@@ -116,6 +116,23 @@ impl Platform {
         Ok((live_from(&v, now_unix()), live_commits_from(&v)))
     }
 
+    /// `POST /v1/review/judge` with `request` (`crate::review_judge::request`): the answer's status and body as they
+    /// came, for `crate::review_judge::parse` to read. `Err` only when no answer came back.
+    pub async fn judge_review(&self, request: &Value, wait: Duration) -> Result<(u16, String), String> {
+        let req = self.client.post(format!("{}/v1/review/judge", self.url)).header("content-type", "application/json").header("authorization", format!("Bearer {}", self.key)).timeout(wait).body(request.to_string());
+        let res = req.send().await.map_err(|e| format!("the platform couldn't be reached ({})", e.without_url()))?;
+        let status = res.status().as_u16();
+        // Read up to a little past the largest answer `parse` takes: a body larger than that is never a judgment.
+        let (mut res, mut bytes) = (res, Vec::new());
+        while let Some(chunk) = res.chunk().await.map_err(|e| format!("the platform's answer broke off ({})", e.without_url()))? {
+            bytes.extend_from_slice(&chunk);
+            if bytes.len() > crate::review_judge::ANSWER_CAP {
+                break;
+            }
+        }
+        Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
     /// The `equipe.metrics/v1` snapshot over `days`.
     pub async fn snapshot(&self, days: u32) -> Result<Value, String> {
         let app = self.app.as_deref().map(|a| format!("&app={a}")).unwrap_or_default();
