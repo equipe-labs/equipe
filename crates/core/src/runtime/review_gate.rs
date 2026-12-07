@@ -64,8 +64,9 @@ impl Runtime {
         let who: Vec<Reviewer> = if round == 0 {
             let changed = self.handed_in_files.get(&(squad.to_owned(), ticket)).cloned().unwrap_or_default();
             let role = self.builder_role(squad, &found);
-            let mut who = review_gate::needed(&role, found.kind, &changed, |r| self.has_reviewer(squad, r));
             let flows = self.flows_seen.get(&(squad.to_owned(), ticket)).copied();
+            let cheap = crate::cost_levers::cheap_builder();
+            let mut who = review_gate::candidates(&role, found.kind, &changed, cheap, flows.as_ref(), |r| self.has_reviewer(squad, r));
             if crate::cost_levers::direct() && !who.is_empty() {
                 // Building directly: equipe's checks decide, and a model review is added only where it earns its cost.
                 let escalated = found.model.as_ref().is_some_and(|m| m.escalations > 0);
@@ -77,19 +78,12 @@ impl Runtime {
                     flows: flows.as_ref(),
                     escalated,
                     small: crate::tiers::tiny_change(&found.title),
+                    cheap,
                 };
                 let kept = review_gate::lean(&who, &ask);
                 let left: Vec<&str> = who.iter().filter(|r| !kept.contains(r)).map(|r| r.what()).collect();
                 if !left.is_empty() {
-                    let why = if review_gate::monitor_made(&found.body) {
-                        "work the monitor opened".to_owned()
-                    } else {
-                        match review_gate::lean_risk(&ask) {
-                            None if ask.small => "a small change".to_owned(),
-                            None => "not risky".to_owned(),
-                            Some(r) => format!("risky ({r}), and its scripted flows passed"),
-                        }
-                    };
+                    let why = review_gate::skipped_why(&ask);
                     let line = format!("no separate {}: {why}; equipe's checks decide", left.join(" or "));
                     if let Some(journal) = self.journal(squad) {
                         let _ = journal.ticket_event(ticket, "equipe", "reviews skipped", &line);

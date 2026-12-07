@@ -157,6 +157,9 @@ pub struct FlowsSeen {
     /// Failures that may be the script's (a target never appeared, a step timed out).
     pub ambiguous: u32,
     pub missing: bool,
+    /// Reads the product answered with the same data when asked again without sign-in: the platform's access probe,
+    /// which replays the JSON reads a signed-in scenario made, with no cookie (only on squads with the cheap builder).
+    pub open: u32,
 }
 
 impl FlowsSeen {
@@ -166,7 +169,7 @@ impl FlowsSeen {
     }
 }
 
-/// The scripted flow run in a `qa_check` answer (`{ ..., flows: { scenarios, ran, failed, ambiguous, missing? } }`), if any.
+/// The scripted flow run in a `qa_check` answer (`{ ..., flows: { scenarios, ran, failed, ambiguous, missing?, open? } }`), if any.
 pub fn read_flows(ok_call: bool, output: &str) -> Option<FlowsSeen> {
     if !ok_call {
         return None;
@@ -174,7 +177,12 @@ pub fn read_flows(ok_call: bool, output: &str) -> Option<FlowsSeen> {
     let v = answer_object(output)?;
     let f = v.get("flows").filter(|f| f.is_object())?;
     let num = |k: &str| f.get(k).and_then(Value::as_u64).map_or(0, |n| n.min(u64::from(u32::MAX)) as u32);
-    Some(FlowsSeen { scenarios: num("scenarios"), ran: num("ran"), failed: num("failed"), ambiguous: num("ambiguous"), missing: f.get("missing").and_then(Value::as_bool) == Some(true) })
+    // An `open` the engine cannot read counts as one: a probe that saw something is never taken for one that saw nothing.
+    let open = match f.get("open") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v.as_u64().map_or(1, |n| n.min(u64::from(u32::MAX)) as u32),
+    };
+    Some(FlowsSeen { scenarios: num("scenarios"), ran: num("ran"), failed: num("failed"), ambiguous: num("ambiguous"), missing: f.get("missing").and_then(Value::as_bool) == Some(true), open })
 }
 
 /// How many screen files changed make a change a new flow rather than a fix of one.
@@ -260,11 +268,28 @@ pub struct LeanAsk<'a> {
     pub escalated: bool,
     /// Its title is a tiny change: a few words, a colour, a speed tweak, a chore ([`crate::tiers::tiny_change`]).
     pub small: bool,
+    /// The squad runs the cheapest builder first ([`crate::cost_levers::cheap_builder`], read when the change is handed
+    /// in): risk no longer raises a builder's model there, so a server or data change is never left to the deterministic
+    /// checks alone.
+    pub cheap: bool,
 }
 
-/// Why a change is worth an independent model review on a hosted squad that builds directly; `None`: equipe's
-/// deterministic checks (the build, the design precheck, `qa_check` and its scenarios, the deploy answering) decide.
-pub fn lean_risk(a: &LeanAsk<'_>) -> Option<&'static str> {
+/// Why [`lean`] left a reviewer out, for the ticket's `reviews skipped` line. Read from the old rule alone
+/// ([`risk_said`]): the cheap builder's floor only ever keeps the security review, so it never explains a skip.
+pub fn skipped_why(a: &LeanAsk<'_>) -> String {
+    if monitor_made(a.body) {
+        return "work the monitor opened".to_owned();
+    }
+    match risk_said(a) {
+        None if a.small => "a small change".to_owned(),
+        None => "not risky".to_owned(),
+        // Risky work leaves QA out only on the platform with its scripted flows passed (`lean`).
+        Some(r) => format!("risky ({r}), and its scripted flows passed"),
+    }
+}
+
+/// What makes a change risky on any squad: the ticket's words, a large server change, checks that kept failing.
+fn risk_said(a: &LeanAsk<'_>) -> Option<&'static str> {
     let text = format!("{}\n{}", a.title, a.body);
     if crate::tiers::risk_tags(&text).iter().any(|t| matches!(t, RiskTag::Auth | RiskTag::Payments | RiskTag::Migration | RiskTag::Security)) {
         return Some("payments, sign-in or accounts, a migration or a secret");
@@ -281,31 +306,67 @@ pub fn lean_risk(a: &LeanAsk<'_>) -> Option<&'static str> {
     None
 }
 
+/// Why a cheap builder's change gets the security review whatever its words ([`LeanAsk::cheap`]); `None` on other
+/// squads. It decides the security review only: QA's own run is decided as before.
+pub fn cheap_floor(a: &LeanAsk<'_>) -> Option<&'static str> {
+    // With the cheap builder, risk no longer buys a stronger builder, so what the change did decides instead of the
+    // ticket's words: data the product serves to anyone, or any server or data change at all. Whether such a change
+    // really touches access or money is a question of meaning, not of file names: a narrower list of "risky" paths would
+    // miss an owner's list made public by an ordinary API file.
+    if a.cheap {
+        if a.flows.is_some_and(|f| f.open > 0) {
+            return Some("data the product reads answered without sign-in");
+        }
+        if a.changed.iter().any(|f| server_or_data_file(f)) {
+            return Some("a server or data change built without a stronger model");
+        }
+    }
+    None
+}
+
 /// The reviews a change gets on a hosted squad that builds directly (2026-12-06, the owner's "reviews only where they
 /// earn their cost"), out of those [`needed`] names:
 ///
-/// - none for work the monitor opened by itself or a small change (a speed tweak, a line of copy): the checks decide;
+/// - none for work the monitor opened by itself, whatever it changed (its own fix of a slow or broken page), or a small
+///   change (a speed tweak, a line of copy): the checks decide — but a cheap builder's small change to a server or data
+///   file still gets the security review;
 /// - the security reviewer only for risky work ([`lean_risk`]: money, sign-in, personal or health data, a migration
-///   or deletion, a large server change, or checks that kept failing);
+///   or deletion, a large server change, or checks that kept failing; with the cheap builder, also any server or data
+///   change, and data the product answers without sign-in ([`cheap_floor`]: the security review only);
 /// - QA's own model run only where the deterministic scenarios could not settle it: on the platform, when its
 ///   scripted flows did not run or did not pass; elsewhere, for risky work.
 ///
 /// One round, on the standard tier (`crate::tiers::rule`); a later round only for the reviewer that sent it back,
 /// on its own points.
 pub fn lean(who: &[Reviewer], a: &LeanAsk<'_>) -> Vec<Reviewer> {
-    let risk = lean_risk(a);
-    if monitor_made(a.body) || (a.small && risk.is_none()) {
+    let risk = risk_said(a);
+    if monitor_made(a.body) {
         return Vec::new();
     }
+    let floor = cheap_floor(a).is_some();
+    let quiet = a.small && risk.is_none();
     let scripted = a.flows.is_some_and(FlowsSeen::passed);
     who.iter()
         .copied()
         .filter(|r| match r {
-            Reviewer::Security => risk.is_some(),
+            Reviewer::Security => floor || risk.is_some(),
+            Reviewer::Qa if quiet => false,
             Reviewer::Qa if a.platform => !scripted,
             Reviewer::Qa => risk.is_some(),
         })
         .collect()
+}
+
+/// The reviewers a builder's change is a candidate for ([`needed`]), and on a cheap builder's squad the security
+/// reviewer too when its scripted run found data the product answers without sign-in, even where no server file
+/// changed (a screen reading a data store the platform serves).
+pub fn candidates(builder_role: &str, kind: TicketKind, changed: &[String], cheap: bool, flows: Option<&FlowsSeen>, has_reviewer: impl Fn(Reviewer) -> bool) -> Vec<Reviewer> {
+    let mut out = needed(builder_role, kind, changed, &has_reviewer);
+    let open = cheap && flows.is_some_and(|f| f.open > 0);
+    if open && kind == TicketKind::Code && crate::roles::builds(builder_role) && has_reviewer(Reviewer::Security) && !out.contains(&Reviewer::Security) {
+        out.insert(0, Reviewer::Security);
+    }
+    out
 }
 
 /// What QA's run saw of the platform's `qa_check`: the last call's word.
@@ -684,7 +745,7 @@ mod tests {
         let both = [Reviewer::Security, Reviewer::Qa];
         let passed = FlowsSeen { scenarios: 3, ran: 6, ..FlowsSeen::default() };
         let server = s(&["functions/api/bookings.ts", "src/pages/book.tsx"]);
-        let ask = |title: &'static str, body: &'static str, changed: &'static [String], flows: Option<&'static FlowsSeen>| LeanAsk { title, body, changed, platform: true, flows, escalated: false, small: crate::tiers::tiny_change(title) };
+        let ask = |title: &'static str, body: &'static str, changed: &'static [String], flows: Option<&'static FlowsSeen>| LeanAsk { title, body, changed, platform: true, flows, escalated: false, small: crate::tiers::tiny_change(title), cheap: false };
         let server: &'static [String] = Box::leak(server.into_boxed_slice());
         let passed: &'static FlowsSeen = Box::leak(Box::new(passed));
         // A plain booking page whose scripts passed: no model review at all.
@@ -716,6 +777,193 @@ mod tests {
         // A large server change is risky whatever its words.
         let many: &'static [String] = Box::leak((0..LARGE_SERVER_CHANGE).map(|i| format!("functions/api/f{i}.ts")).collect::<Vec<_>>().into_boxed_slice());
         assert_eq!(lean(&both, &ask("Build the admin tools", "", many, Some(passed))), [Reviewer::Security]);
+    }
+
+    /// `lean` as it was before the cheap builder's floor (v0.103.256), kept to prove the floor changes nothing on a
+    /// squad without the cheap builder and only ever adds a review on one with it.
+    fn lean_before(who: &[Reviewer], a: &LeanAsk<'_>) -> Vec<Reviewer> {
+        let text = format!("{}\n{}", a.title, a.body);
+        let risk = crate::tiers::risk_tags(&text).iter().any(|t| matches!(t, RiskTag::Auth | RiskTag::Payments | RiskTag::Migration | RiskTag::Security))
+            || personal_data(&text)
+            || a.changed.iter().filter(|f| server_or_data_file(f)).count() >= LARGE_SERVER_CHANGE
+            || a.escalated;
+        if monitor_made(a.body) || (a.small && !risk) {
+            return Vec::new();
+        }
+        let scripted = a.flows.is_some_and(FlowsSeen::passed);
+        who.iter()
+            .copied()
+            .filter(|r| match r {
+                Reviewer::Security => risk,
+                Reviewer::Qa if a.platform => !scripted,
+                Reviewer::Qa => risk,
+            })
+            .collect()
+    }
+
+    /// Every combination of words, files, scripted runs and squad, with and without the cheap builder.
+    fn lean_grid(mut each: impl FnMut(&[Reviewer], &LeanAsk<'_>)) {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<String>>();
+        let monitor = "Make the home page load faster.\n\n(equipe monitor, signal #41)";
+        let words: [(&str, &str); 8] = [
+            ("Build the booking page", "A form that saves bookings."),
+            ("Take deposits with Stripe", ""),
+            ("Two people can book the last seat at once", "Fix the race condition when they do."),
+            ("Change the button colour", ""),
+            ("Health questionnaire before the first session", "Clients answer questions about their health."),
+            ("Speed up the home page", monitor),
+            ("Bookings never show in my list", "People book but the booking never shows up in my list of bookings."),
+            ("예약이 내 목록에 안 보여요", "손님이 예약해도 목록에 안 나와요."),
+        ];
+        let many: Vec<String> = (0..LARGE_SERVER_CHANGE).map(|i| format!("functions/api/f{i}.ts")).collect();
+        let files = [s(&[]), s(&["src/pages/book.tsx"]), s(&["functions/api/bookings.ts", "src/pages/book.tsx"]), s(&["docs/notes.md"]), many];
+        let flows = [
+            None,
+            Some(FlowsSeen { scenarios: 2, ran: 4, ..FlowsSeen::default() }),
+            Some(FlowsSeen { scenarios: 2, ran: 4, failed: 1, ..FlowsSeen::default() }),
+            Some(FlowsSeen { missing: true, ..FlowsSeen::default() }),
+            Some(FlowsSeen { scenarios: 2, ran: 4, open: 1, ..FlowsSeen::default() }),
+            Some(FlowsSeen { scenarios: 2, ran: 4, failed: 1, open: 2, ..FlowsSeen::default() }),
+        ];
+        let squads: [&[Reviewer]; 4] = [&[Reviewer::Security, Reviewer::Qa], &[Reviewer::Security], &[Reviewer::Qa], &[]];
+        for (title, body) in words {
+            for changed in &files {
+                for flow in &flows {
+                    for who in squads {
+                        for (platform, escalated, cheap) in (0..8).map(|b| (b & 1 == 1, b & 2 == 2, b & 4 == 4)) {
+                            let ask = LeanAsk { title, body, changed, platform, flows: flow.as_ref(), escalated, small: crate::tiers::tiny_change(title), cheap };
+                            each(who, &ask);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn without_the_cheap_builder_the_reviews_are_what_they_were() {
+        let mut n = 0;
+        lean_grid(|who, a| {
+            if !a.cheap {
+                assert_eq!(lean(who, a), lean_before(who, a), "{:?} / {:?} / {:?}", a.title, a.changed, a.flows);
+                n += 1;
+            }
+        });
+        assert!(n > 1000, "the grid covers {n} cases");
+    }
+
+    #[test]
+    fn the_cheap_builder_only_ever_adds_the_security_review() {
+        lean_grid(|who, a| {
+            let before = lean_before(who, a);
+            let now = lean(who, a);
+            assert!(before.iter().all(|r| now.contains(r)), "{:?} lost a review: {before:?} -> {now:?}", a.title);
+            // QA's own run is decided exactly as before, with or without the switch.
+            assert_eq!(now.contains(&Reviewer::Qa), before.contains(&Reviewer::Qa), "{:?} / {:?} / {:?}: QA changed", a.title, a.changed, a.flows);
+        });
+    }
+
+    #[test]
+    fn a_skipped_review_is_told_by_what_actually_left_it_out() {
+        lean_grid(|who, a| {
+            if who.iter().all(|r| lean(who, a).contains(r)) {
+                return;
+            }
+            let why = skipped_why(a);
+            // The ticket never says the scripts passed when they did not run, failed, or were not on the platform.
+            if why.ends_with("its scripted flows passed") {
+                assert!(a.platform && a.flows.is_some_and(FlowsSeen::passed), "{:?} / {:?} / {:?}: {why}", a.title, a.changed, a.flows);
+            }
+            // The switch changes no line: what was left out is decided by the old rule.
+            assert_eq!(why, skipped_why(&LeanAsk { cheap: !a.cheap, ..*a }), "{:?}", a.title);
+        });
+        // The cheap builder keeps the security review on a small server change it built; QA is left out as before,
+        // because the change is small, not because any script passed.
+        let changed = ["functions/api/bookings.ts".to_owned()];
+        let a = LeanAsk { title: "Change the button colour", body: "", changed: &changed, platform: true, flows: None, escalated: false, small: true, cheap: true };
+        assert_eq!(lean(&[Reviewer::Security, Reviewer::Qa], &a), vec![Reviewer::Security]);
+        assert_eq!(skipped_why(&a), "a small change");
+    }
+
+    #[test]
+    fn the_candidates_are_needed_s_and_only_grow_with_the_cheap_builder() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<String>>();
+        let files = [s(&[]), s(&["src/App.tsx"]), s(&["functions/api/bookings.ts"]), s(&["docs/notes.md"])];
+        let flows = [None, Some(FlowsSeen { scenarios: 1, ran: 2, ..FlowsSeen::default() }), Some(FlowsSeen { scenarios: 1, ran: 2, open: 1, ..FlowsSeen::default() })];
+        let squads: [&[Reviewer]; 4] = [&[Reviewer::Security, Reviewer::Qa], &[Reviewer::Security], &[Reviewer::Qa], &[]];
+        for changed in &files {
+            for flow in &flows {
+                for squad in squads {
+                    for (role, kind) in [("engineer", TicketKind::Code), ("engineer", TicketKind::Task), ("designer", TicketKind::Code), ("pm", TicketKind::Code)] {
+                        let has = |r: Reviewer| squad.contains(&r);
+                        let base = needed(role, kind, changed, has);
+                        assert_eq!(candidates(role, kind, changed, false, flow.as_ref(), has), base, "off: exactly needed");
+                        let cheap = candidates(role, kind, changed, true, flow.as_ref(), has);
+                        assert!(base.iter().all(|r| cheap.contains(r)));
+                        let added: Vec<_> = cheap.iter().filter(|r| !base.contains(r)).collect();
+                        let may = flow.is_some_and(|f| f.open > 0) && kind == TicketKind::Code && crate::roles::builds(role) && squad.contains(&Reviewer::Security);
+                        assert!(added.is_empty() || (may && added == [&Reviewer::Security]), "{role} {kind:?} {changed:?} {flow:?} {squad:?}: {added:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_cheap_builder_never_leaves_a_server_change_to_the_checks_alone() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<String>>();
+        let both = [Reviewer::Security, Reviewer::Qa];
+        let passed = FlowsSeen { scenarios: 2, ran: 4, ..FlowsSeen::default() };
+        let server = s(&["functions/api/bookings.ts", "src/pages/book.tsx"]);
+        let ask = |title: &'static str, changed: &'static [String], cheap: bool| LeanAsk { title, body: "", changed, platform: true, flows: None, escalated: false, small: crate::tiers::tiny_change(title), cheap };
+        let server: &'static [String] = Box::leak(server.into_boxed_slice());
+        let race = "Two people can book the last seat at once: fix the race condition";
+        // Concurrency alone was no reason for a security review: a cheap builder's change went out unreviewed.
+        assert_eq!(crate::tiers::risk_tags(race), [RiskTag::Concurrency]);
+        assert!(!lean(&both, &LeanAsk { flows: Some(&passed), ..ask(race, server, false) }).contains(&Reviewer::Security));
+        assert_eq!(lean(&both, &LeanAsk { flows: Some(&passed), ..ask(race, server, true) }), [Reviewer::Security]);
+        // Whatever the words say, in any language: the change touched the server.
+        assert_eq!(lean(&both, &LeanAsk { flows: Some(&passed), ..ask("예약이 내 목록에 안 보여요", server, true) }), [Reviewer::Security]);
+        // A title that sounds tiny does not outweigh a server change.
+        assert_eq!(lean(&both, &LeanAsk { flows: Some(&passed), ..ask("Change the button colour", server, true) }), [Reviewer::Security]);
+        // A screen-only change with nothing read open has nothing for the security reviewer, cheap or not (`needed`
+        // never names it, and neither do the candidates without `open`).
+        let screens: &'static [String] = Box::leak(s(&["src/pages/book.tsx"]).into_boxed_slice());
+        assert!(lean(&[Reviewer::Qa], &LeanAsk { flows: Some(&passed), ..ask("Build the booking page", screens, true) }).is_empty());
+        // The monitor's own work (a fix of a slow or broken page it opened by itself) still goes by its checks alone, as
+        // before: kept on purpose, it is the platform's own repair, not work a person asked for.
+        let monitor = LeanAsk { body: "Make the home page load faster.\n\n(equipe monitor, signal #41)", ..ask("Speed up the home page", server, true) };
+        assert!(lean(&both, &monitor).is_empty());
+        // Data the product served without sign-in: the security review, even when no server file changed — from the
+        // candidates on, for a squad with both reviewers and for one with the security reviewer alone.
+        let open = FlowsSeen { open: 1, ..passed };
+        let page: &'static [String] = Box::leak(s(&["src/App.tsx"]).into_boxed_slice());
+        for squad in [&both[..], &[Reviewer::Security][..]] {
+            let has = |r: Reviewer| squad.contains(&r);
+            let gate = |cheap: bool| lean(&candidates("engineer", TicketKind::Code, page, cheap, Some(&open), has), &LeanAsk { flows: Some(&open), ..ask("Build the booking page", page, cheap) });
+            assert_eq!(gate(true), [Reviewer::Security], "{squad:?}");
+            assert!(gate(false).is_empty(), "only with the cheap builder");
+        }
+        assert_eq!(cheap_floor(&LeanAsk { flows: Some(&open), ..ask("Build the booking page", page, true) }), Some("data the product reads answered without sign-in"));
+        // The floor adds the security review only: off the platform, a server change does not bring QA along.
+        let off = LeanAsk { platform: false, flows: Some(&passed), ..ask("Build the booking page", server, true) };
+        assert_eq!(lean(&both, &off), [Reviewer::Security]);
+        assert!(lean(&both, &LeanAsk { cheap: false, ..off }).is_empty());
+        // A small change on the platform whose scripts did not run: the security review, still no QA run.
+        assert_eq!(lean(&both, &ask("Change the button colour", server, true)), [Reviewer::Security]);
+    }
+
+    #[test]
+    fn the_access_probe_is_read_from_the_flows_when_the_platform_sends_it() {
+        let flows = |out: &str| read_flows(true, out).unwrap();
+        assert_eq!(flows(r#"{"ok":true,"flows":{"scenarios":2,"ran":4,"failed":0,"ambiguous":0}}"#).open, 0, "an older platform says nothing");
+        assert_eq!(flows(r#"{"ok":true,"flows":{"scenarios":2,"ran":4,"open":3}}"#).open, 3);
+        assert_eq!(flows(r#"{"ok":true,"flows":{"scenarios":2,"ran":4,"open":null}}"#).open, 0);
+        // A shape the engine does not know is read on the safe side: something was seen.
+        for odd in [r#""many""#, "-1", "1.5", "true", r#"["/api/x"]"#, "{}"] {
+            let f = flows(&format!(r#"{{"ok":true,"flows":{{"scenarios":2,"ran":4,"open":{odd}}}}}"#));
+            assert_eq!((f.open, f.scenarios, f.ran), (1, 2, 4), "{odd}");
+        }
     }
 
     #[test]
@@ -763,7 +1011,7 @@ mod tests {
     fn the_flows_of_a_qa_check_are_read_from_its_answer() {
         let qa = "mcp__equipe-platform__qa_check";
         let out = r#"{"ok":true,"checks":[],"flows":{"file":"e2e/scenarios.json","ran":4,"scenarios":2,"passed":4,"failed":0,"clear":0,"ambiguous":0,"widths":[390,1280]}}"#;
-        assert_eq!(flows_seen(qa, true, out), Some(GateSeen::Flows(FlowsSeen { scenarios: 2, ran: 4, failed: 0, ambiguous: 0, missing: false })));
+        assert_eq!(flows_seen(qa, true, out), Some(GateSeen::Flows(FlowsSeen { scenarios: 2, ran: 4, failed: 0, ambiguous: 0, missing: false, open: 0 })));
         assert!(matches!(flows_seen(qa, true, out), Some(GateSeen::Flows(f)) if f.passed()));
         let smoke = r#"{"ok":true,"flows":{"ran":2,"scenarios":1,"failed":0,"ambiguous":0,"missing":true}}"#;
         assert!(matches!(flows_seen(qa, true, smoke), Some(GateSeen::Flows(f)) if !f.passed()), "the home page alone is no evidence");
