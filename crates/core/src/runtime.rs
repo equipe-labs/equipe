@@ -6500,10 +6500,19 @@ runbooks and reports live there, and work across the projects or on running them
             }),
             _ => None,
         };
+        // The cost levers behind a switch that shape this lane, on a hosted team (`cost_levers::Lever`).
+        let lane_levers = match &session.member {
+            Some(m) if session.engine == Engine::Claude && cost_levers::credits_profile() => {
+                let kind = cost_levers::TurnKind::of(&m.role, session.work.is_some(), session.work.as_ref().is_some_and(|w| w.lite), false);
+                cost_levers::lane_levers(kind, &m.role, cost_levers::Lever::on)
+            }
+            _ => Vec::new(),
+        };
         let mcp_config = servers.as_ref().map(|servers| {
             // A key no longer goes in a config file: one an earlier equipe wrote goes.
             let _ = std::fs::remove_file(crate::squad_mcp::private_config_path(&self.config.home, id));
-            servers.claude_config()
+            let config = servers.claude_config();
+            if lane_levers.contains(&cost_levers::Lever::ToolsLoaded) { turn_plan::with_preload(&config) } else { config }
         });
         let home = squad.as_deref().map(|s| squad_home::path(&self.config.home, s));
         let memory = squad_memory::for_charter(&facts);
@@ -6948,8 +6957,18 @@ runbooks and reports live there, and work across the projects or on running them
                             added.push_str(&cost_levers::tier_headers(tm));
                         }
                         // Why a PM turn nobody spoke for ran: the ledger keeps it, so the next study can count wakes by cause.
+                        // Read from the wake's own words, not the briefing that rides along with it.
                         if kind == cost_levers::TurnKind::PmWake {
-                            added.push_str(&format!("\nx-equipe-wake: {}", cost_levers::wake_cause(&prompt)));
+                            added.push_str(&format!("\nx-equipe-wake: {}", cost_levers::turn_wake_cause(&prompt)));
+                        }
+                        // Which switched levers shaped this turn: a lane's own, or a PM turn carrying notes the PM lever held.
+                        let mut levers = lane_levers.clone();
+                        if matches!(kind, cost_levers::TurnKind::Pm | cost_levers::TurnKind::PmWake) && prompt.contains(cost_levers::QUIET_MARK) {
+                            levers.push(cost_levers::Lever::PmQuiet);
+                        }
+                        if let Some(line) = cost_levers::lever_header(&levers) {
+                            added.push('\n');
+                            added.push_str(&line);
                         }
                         let at = env.iter().position(|(k, _)| k == "ANTHROPIC_CUSTOM_HEADERS");
                         let existing = at.map(|i| env.remove(i).1).or_else(|| std::env::var("ANTHROPIC_CUSTOM_HEADERS").ok());
@@ -6958,6 +6977,9 @@ runbooks and reports live there, and work across the projects or on running them
                     env.extend(cost_levers::output_caps());
                     if direct_builder_lane {
                         env.extend(cost_levers::direct_lane_env());
+                    }
+                    if lane_levers.contains(&cost_levers::Lever::EarlyCompact) {
+                        env.push(cost_levers::early_compact_env());
                     }
                     // Claude Code's side calls (WebFetch's page reads above all) on its small
                     // model, not the turn's: behind the gateway it would use the turn's own.
