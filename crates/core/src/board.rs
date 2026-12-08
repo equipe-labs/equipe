@@ -1417,7 +1417,7 @@ Examples: accept a proposal — {\"id\": 12, \"status\": \"todo\"}; retitle — 
                     "owner": { "type": "string" },
                     "kind": KIND_SCHEMA.clone(),
                     "project": { "type": "string" },
-                    "app": { "type": "string", "description": "At any status: the product it is really for, by its app name (fern-studio), when it was filed under the wrong one." },
+                    "app": { "type": "string", "description": "At any status: the product it is really for, by its app name (fern-studio), when it was filed under the wrong one; \"none\" when it is for no one product." },
                     "depends_on": { "type": "array", "items": { "type": "integer" } },
                     "status": { "type": "string", "enum": ["todo", "cancelled", "proposed", "idea"] },
                     "why": { "type": "string", "description": "With status proposed, for an idea: why now, in one or two lines in the person's language — what in the business or on the board makes it timely. Shown on its card." },

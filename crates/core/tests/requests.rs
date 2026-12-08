@@ -346,6 +346,14 @@ async fn work_asked_for_with_a_project_picked_is_for_that_product_and_says_when_
     assert_eq!(ticket(1).await.app.as_deref(), Some("oak-books"));
     let bad = tool(&handle, "pm", "update_ticket", json!({ "id": 1, "app": "Oak Books" })).await;
     assert!(bad.is_error && bad.text.contains("app name"), "{bad:?}");
+    // For no one product: cleared, by "none" or null.
+    let cleared = tool(&handle, "pm", "update_ticket", json!({ "id": 1, "app": "none" })).await;
+    assert!(!cleared.is_error && cleared.text.contains("no one product"), "{cleared:?}");
+    assert_eq!(ticket(1).await.app, None);
+    tool(&handle, "pm", "update_ticket", json!({ "id": 1, "app": "oak-books" })).await;
+    let null = tool(&handle, "pm", "update_ticket", json!({ "id": 1, "app": null })).await;
+    assert!(!null.is_error, "{null:?}");
+    assert_eq!(ticket(1).await.app, None);
 
     handle.shutdown().await;
 }

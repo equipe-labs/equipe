@@ -11841,16 +11841,22 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 }
                 // The product it is for, corrected at any status: a ticket filed under the wrong product moves every
                 // note, card and check about it to the wrong project (CCB, 2026-12-08).
-                if let Some(app) = board::arg_str(&args, "app").map(str::trim).filter(|a| !a.is_empty()) {
-                    let app = crate::requests::app_name(app).ok_or_else(|| format!("`app` is a product's app name, like fern-studio — not {app}."))?;
+                // `"none"` (or null) clears it: work that is for no one product, or whose product is not known yet.
+                let clear = args.get("app").is_some_and(|v| v.is_null() || v.as_str().is_some_and(|a| a.trim() == "none"));
+                let named = board::arg_str(&args, "app").map(str::trim).filter(|a| !a.is_empty() && *a != "none");
+                if clear || named.is_some() {
+                    let app = match named {
+                        Some(app) => Some(crate::requests::app_name(app).ok_or_else(|| format!("`app` is a product's app name, like fern-studio, or \"none\" — not {app}."))?),
+                        None => None,
+                    };
                     let journal = self.journal(&squad).ok_or("The board can't be opened.")?;
-                    journal.correct_ticket_app(ticket_id, &app).map_err(|e| e.to_string())?;
+                    journal.correct_ticket_app(ticket_id, app.as_deref()).map_err(|e| e.to_string())?;
                     if let Some(ticket) = journal.ticket(ticket_id).ok().flatten() {
                         self.publish(Event::TicketChanged { squad: squad.clone(), ticket });
                     }
                     let other = args.as_object().is_some_and(|o| o.keys().any(|k| k != "id" && k != "app"));
                     if !other {
-                        return Ok(format!("T-{ticket_id} is now for {app}."));
+                        return Ok(match &app { Some(app) => format!("T-{ticket_id} is now for {app}."), None => format!("T-{ticket_id} is now for no one product.") });
                     }
                 }
                 // Held for the person's yes, or let go, at any status still open.
