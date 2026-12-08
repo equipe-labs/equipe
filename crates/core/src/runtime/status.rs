@@ -268,6 +268,12 @@ impl Runtime {
                 self.waiting_told.entry(squad.to_owned()).or_default().stale.extend(stale.into_iter().map(|k| (k, now)));
                 // Kept before the PM is handed it: a restart right after must not hand it again.
                 self.keep_waiting_told(squad, &before);
+                // Under the PM lever, read with the PM's next turn: they wait on the person, who has the notices already.
+                if crate::cost_levers::Lever::PmQuiet.on() {
+                    crate::daemon_log!("equipe: {squad}: {} things have waited on the person for hours; kept for the PM's next turn", newly.len());
+                    self.brief_pm(squad, format!("{} {text}", crate::cost_levers::QUIET_MARK), None);
+                    return;
+                }
                 crate::daemon_log!("equipe: {squad}: {} things have waited on the person for hours; the PM is told", newly.len());
                 self.hand_to_pm(squad, pm, text).await;
                 return;
