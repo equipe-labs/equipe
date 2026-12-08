@@ -310,7 +310,7 @@ enum Command {
         #[arg(long)]
         remove: bool,
     },
-    /// Open a shared link (`equipe://open/…` or `https://equipe.im/o/#…`) in the desktop app
+    /// Open a shared link (`equipe://open/…` or `https://equipe.app/o/#…`) in the desktop app
     Open {
         /// The link, as copied from equipe or a chat
         link: String,

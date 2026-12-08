@@ -1,5 +1,5 @@
 //! Shareable links in the app (`equipe://open/<squad>/<kind>/<id>?host=…`,
-//! or `https://equipe.im/o/#…`; the grammar is `equipe_core::protocol::deeplink`).
+//! or `https://equipe.app/o/#…`; the grammar is `equipe_core::protocol::deeplink`).
 //!
 //! Making one: the squad's name and the machine its daemon runs on — this
 //! Mac's names (its Tailscale name, its host name) for a daemon here, the
@@ -291,7 +291,7 @@ pub enum CopyAs {
     Link,
     /// `T-2391 title · equipe://open/…`
     Text,
-    /// `https://equipe.im/o/#…`
+    /// `https://equipe.app/o/#…`
     Web,
 }
 
@@ -498,7 +498,7 @@ mod tests {
         let l = DeepLink::new("web", Target::Ticket(2391), Some("mini".into()));
         assert_eq!(copied(&l, "T-2391 구글시트 4개 공유하기", CopyAs::Link), "equipe://open/web/ticket/T-2391?host=mini");
         assert_eq!(copied(&l, "T-2391 구글시트 4개 공유하기", CopyAs::Text), "T-2391 구글시트 4개 공유하기 · equipe://open/web/ticket/T-2391?host=mini");
-        assert_eq!(copied(&l, "x", CopyAs::Web), "https://equipe.im/o/#web/ticket/T-2391?host=mini");
+        assert_eq!(copied(&l, "x", CopyAs::Web), "https://equipe.app/o/#web/ticket/T-2391?host=mini");
     }
 
     #[test]

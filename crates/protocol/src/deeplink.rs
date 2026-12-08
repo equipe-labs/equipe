@@ -4,7 +4,7 @@
 //! Two forms say the same thing:
 //!
 //! - `equipe://open/<squad>/<kind>/<id>?host=<machine>` — what the app opens;
-//! - `https://equipe.im/o/#<squad>/<kind>/<id>?host=<machine>` — for chat apps
+//! - `https://equipe.app/o/#<squad>/<kind>/<id>?host=<machine>` — for chat apps
 //!   that don't make a custom scheme clickable. A fragment never reaches a
 //!   server; the page at that address only hands it back to the first form.
 //!
@@ -26,10 +26,9 @@ use std::ops::Range;
 /// The URL scheme the app registers.
 pub const SCHEME: &str = "equipe";
 
-/// Where the https form lives (the page reads `location.hash`). It stays on
-/// equipe.im until the page is served on equipe.app too; [`parse`] already
-/// reads both domains.
-pub const WEB_BASE: &str = "https://equipe.im/o/";
+/// Where the https form lives (the page reads `location.hash`). equipe.app is
+/// equipe's domain; [`parse`] still reads links made on equipe.im.
+pub const WEB_BASE: &str = "https://equipe.app/o/";
 
 /// What a link points at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,7 +99,7 @@ impl DeepLink {
         format!("{SCHEME}://open/{}", self.path())
     }
 
-    /// `https://equipe.im/o/#<squad>/<kind>/<id>?host=…`
+    /// `https://equipe.app/o/#<squad>/<kind>/<id>?host=…`
     pub fn web(&self) -> String {
         format!("{WEB_BASE}#{}", self.path())
     }
@@ -371,12 +370,12 @@ mod tests {
     #[test]
     fn the_formats_are_what_the_docs_say() {
         assert_eq!(ticket().uri(), "equipe://open/web/ticket/T-2391?host=mini");
-        assert_eq!(ticket().web(), "https://equipe.im/o/#web/ticket/T-2391?host=mini");
+        assert_eq!(ticket().web(), "https://equipe.app/o/#web/ticket/T-2391?host=mini");
         assert_eq!(DeepLink::new("web", Target::Status, None).uri(), "equipe://open/web/status");
         assert_eq!(DeepLink::new("web", Target::Design(2562), None).uri(), "equipe://open/web/design/T-2562");
         assert_eq!(parse("equipe://open/web/design/t2562?host=mini").unwrap().target, Target::Design(2562));
         assert_eq!(parse("equipe://open/web/design"), None);
-        assert_eq!(DeepLink::new("web", Target::NeedsYou, None).web(), "https://equipe.im/o/#web/needs-you");
+        assert_eq!(DeepLink::new("web", Target::NeedsYou, None).web(), "https://equipe.app/o/#web/needs-you");
     }
 
     #[test]
@@ -422,7 +421,7 @@ mod tests {
     fn the_https_form_on_either_domain_reads_the_same() {
         let link = ticket();
         let web = link.web();
-        for text in [web.replace("equipe.im", "equipe.app"), web.replace("https://equipe.im", "https://www.equipe.app"), web.replace("https://equipe.im", "equipe.app")] {
+        for text in [web.replace("equipe.app", "equipe.im"), web.replace("https://equipe.app", "https://www.equipe.app"), web.replace("https://equipe.app", "equipe.app"), web.replace("https://equipe.app", "https://www.equipe.im")] {
             assert_eq!(parse(&text).as_ref(), Some(&link), "{text}");
         }
         assert_eq!(parse("notequipe.app/o/#web/ticket/3"), None);
