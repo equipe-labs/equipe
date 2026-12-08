@@ -4726,10 +4726,12 @@ runbooks and reports live there, and work across the projects or on running them
         let mut all = self.routines(squad);
         routine.next_run = Some(routines::next_run(routine.when, self.now_secs(), &routines::Local));
         let full = all.len() >= MAX_ROUTINES;
-        match all.iter_mut().find(|r| r.id == routine.id && routine.id != 0) {
+        let id = match all.iter_mut().find(|r| r.id == routine.id && routine.id != 0) {
             Some(old) => {
                 routine.last_run = old.last_run;
+                let id = routine.id;
                 *old = routine;
+                id
             }
             None if full => {
                 let message = say!(self, "error.routines_full", max = MAX_ROUTINES);
@@ -4738,9 +4740,37 @@ runbooks and reports live there, and work across the projects or on running them
             None => {
                 routine.id = all.iter().map(|r| r.id).max().unwrap_or(0) + 1;
                 routine.last_run = None;
+                let id = routine.id;
                 all.push(routine);
+                id
             }
+        };
+        // The person made or saved it: theirs, never a default the host may turn off.
+        if let Some(Err(err)) = self.journal(squad).map(|j| j.add_person_routine(id)) {
+            crate::daemon_log!("equipe: {squad}: routine {id} wasn't marked as the person's: {err}");
         }
+        self.keep_routines(squad, all);
+    }
+
+    /// The host's switch for the default routines (`crate::default_routines`) applied to
+    /// `squad`: off, the defaults still on are turned off once; on again, they come back.
+    fn host_routines(&mut self, squad: &str, off: bool, now: u64) {
+        let Some(journal) = self.journal(squad) else { return };
+        let held = journal.routines_held_by_host();
+        if !off && held.is_empty() {
+            return;
+        }
+        let marked: Vec<u32> = [journal.design_review_routine(), journal.retro_routine()].into_iter().flatten().collect();
+        let person = journal.person_routines();
+        let (all, keep, changed) = crate::default_routines::apply(journal.routines(), off, &held, &marked, &person, now, &routines::Local);
+        if !changed {
+            return;
+        }
+        if let Err(err) = journal.set_routines_held_by_host(&keep) {
+            crate::daemon_log!("equipe: {squad}: the routines the host holds weren't kept: {err}");
+            return;
+        }
+        crate::daemon_log!("equipe: {squad}: default routines {} by the host", if off { "turned off" } else { "back on" });
         self.keep_routines(squad, all);
     }
 
@@ -4827,14 +4857,19 @@ runbooks and reports live there, and work across the projects or on running them
         true
     }
 
-    /// Each minute: the routines due, run; a run missed for long, let go.
+    /// Each minute: the host's switch for the default routines, then the routines due, run;
+    /// a run missed for long (a default one: by more than `default_routines::LATE`), let go.
     async fn run_due_routines(&mut self) {
         let now = self.now_secs();
+        let off = crate::default_routines::host_off();
         let squads: Vec<String> = self.journals.keys().cloned().collect();
         for squad in squads {
+            self.host_routines(&squad, off, now);
             let all = self.routines(&squad);
+            let (marked, person) = self.journal(&squad).map_or((Vec::new(), Vec::new()), |j| ([j.design_review_routine(), j.retro_routine()].into_iter().flatten().collect(), j.person_routines()));
             for r in &all {
-                match routines::due(r, now) {
+                let default = crate::default_routines::is_default(r, &marked, &person);
+                match crate::default_routines::due(r, now, default) {
                     routines::Due::Run => {
                         self.run_routine(&squad, r.id, now).await;
                     }

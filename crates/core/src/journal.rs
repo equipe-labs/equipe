@@ -2160,6 +2160,30 @@ impl Journal {
         self.set_meta("retro_routine", &id.map(|id| id.to_string()).unwrap_or_default())
     }
 
+    /// The default routines the host turned off (`crate::default_routines`), by id: the
+    /// ones it turns on again when the host's switch is on again.
+    pub fn routines_held_by_host(&self) -> Vec<u32> {
+        self.meta("routines_held_by_host").and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default()
+    }
+
+    pub fn set_routines_held_by_host(&self, ids: &[u32]) -> Result<()> {
+        self.set_meta("routines_held_by_host", &serde_json::to_string(ids).unwrap_or_else(|_| "[]".into()))
+    }
+
+    /// The routines the person made or saved, by id: never a default the host may turn off.
+    pub fn person_routines(&self) -> Vec<u32> {
+        self.meta("person_routines").and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default()
+    }
+
+    pub fn add_person_routine(&self, id: u32) -> Result<()> {
+        let mut ids = self.person_routines();
+        if ids.contains(&id) {
+            return Ok(());
+        }
+        ids.push(id);
+        self.set_meta("person_routines", &serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into()))
+    }
+
     /// When the PM was last woken over an empty board, in unix seconds.
     pub fn idle_woken_at(&self) -> Option<u64> {
         self.meta("idle_woken_at").and_then(|at| at.parse().ok())
@@ -5088,6 +5112,13 @@ mod tests {
         assert_eq!(j.retro_routine(), Some(3));
         j.set_retro_routine(None).unwrap();
         assert_eq!(j.retro_routine(), None);
+        assert!(j.routines_held_by_host().is_empty());
+        j.set_routines_held_by_host(&[1, 3]).unwrap();
+        assert_eq!(j.routines_held_by_host(), vec![1, 3]);
+        assert!(j.person_routines().is_empty());
+        j.add_person_routine(4).unwrap();
+        j.add_person_routine(4).unwrap();
+        assert_eq!(j.person_routines(), vec![4]);
     }
 
     #[test]
