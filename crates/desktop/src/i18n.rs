@@ -72,7 +72,7 @@ mod tests {
     }
 
     fn t_now() -> &'static str {
-        crate::t!("sidebar.language")
+        equipe_core::t!("sidebar.language")
     }
 
     #[test]
