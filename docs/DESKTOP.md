@@ -660,7 +660,7 @@ this decision" as a link:
 
 ```
 equipe://open/<squad>/<kind>/<id>?host=<machine>
-https://equipe.im/o/#<squad>/<kind>/<id>?host=<machine>
+https://equipe.app/o/#<squad>/<kind>/<id>?host=<machine>
 ```
 
 Kinds: `ticket` (`T-2391`), `conversation` (a kept conversation's session id),
@@ -671,7 +671,7 @@ for a window connected over SSH, the name that window connects by. The
 receiving app compares only the first label (`mini` = `mini.tail1234.ts.net`).
 The https form exists because chat apps often don't make a custom scheme
 clickable; the fragment never reaches a server, and `docs/site-open-page/index.html`
-is the static page for `equipe.im/o/` that hands it back to `equipe://`.
+is the static page for `equipe.app/o/` that hands it back to `equipe://`.
 
 Grammar and tolerance (trailing punctuation, `<…>`, Markdown, quotes) are in
 `crates/protocol/src/deeplink.rs`; what the app does is in

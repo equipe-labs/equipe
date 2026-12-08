@@ -1,5 +1,5 @@
 //! `equipe open <link>`: open a shared link (`equipe://open/…`, or its
-//! `https://equipe.im/o/#…` form, as pasted from a chat app) in the desktop
+//! `https://equipe.app/o/#…` form, as pasted from a chat app) in the desktop
 //! app — launching it, or bringing it forward on the place the link names.
 //! The app registers the `equipe` URL scheme, so the system does the
 //! launching; the app decides which of its machines and squads the link is

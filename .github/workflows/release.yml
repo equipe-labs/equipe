@@ -552,7 +552,7 @@ jobs:
           git clone -q "https://x-access-token:${TAP_TOKEN}@github.com/equipe-labs/homebrew-tap.git" tap
           cd tap
           git config user.name "equipe release"
-          git config user.email "release@equipe.im"
+          git config user.email "ops@equipe.app"
           git commit -q --allow-empty -m "access check"
           git push --dry-run origin HEAD:refs/heads/access-check
 
@@ -660,7 +660,7 @@ jobs:
           fi
           cd tap
           git config user.name "equipe release"
-          git config user.email "release@equipe.im"
+          git config user.email "ops@equipe.app"
           git add Formula/equipe.rb Casks/equipe.rb
           git commit -m "equipe ${version}"
           git push
