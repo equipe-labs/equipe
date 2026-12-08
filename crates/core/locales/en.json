@@ -996,6 +996,7 @@
   "autonomy.kind.production_data": "Writing to live data",
   "autonomy.kind.deploy": "Production deploys after a landing",
   "autonomy.kind.sprint": "Small, low-risk sprint items",
+  "autonomy.kind.initiative": "New work the team thinks of itself",
   "autonomy.kind.sign_in": "Sign-ins and credentials",
   "autonomy.kind.money": "Payments and money",
   "autonomy.kind.deletion": "Permanent deletion",

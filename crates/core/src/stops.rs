@@ -102,14 +102,81 @@ pub fn named_by(stop: &Stop, title: &str, body: &str) -> bool {
 
 /// The stop a new ticket would break, if any: one it comes of (a ticket of
 /// `lineage` — what it was made while working, what it follows up — is in
-/// the stopped chain), serves (`request`), or is named by.
+/// the stopped chain), serves (`request`), or is named by. Its product and
+/// label aren't known here: a stop of one project, or of kinds of work only,
+/// isn't matched ([`stopping_in`] is).
 pub fn stopping<'a>(stops: &'a [Stop], title: &str, body: &str, lineage: &[TicketId], request: Option<RequestId>) -> Option<&'a Stop> {
-    stops.iter().find(|s| !s.all && (lineage.iter().any(|t| s.tickets.contains(t)) || (request.is_some() && s.request == request) || named_by(s, title, body)))
+    stopping_in(stops, title, body, lineage, request, None, None)
 }
 
-/// The pause of all work in force, if any (the newest).
+/// [`stopping`], knowing the new ticket's product (`app`) and label: a stop of
+/// one project covers only that project's work, and a stop of kinds of work
+/// (`kinds`) covers each ticket with one of those labels.
+pub fn stopping_in<'a>(stops: &'a [Stop], title: &str, body: &str, lineage: &[TicketId], request: Option<RequestId>, app: Option<&str>, label: Option<&str>) -> Option<&'a Stop> {
+    stops.iter().find(|s| {
+        !s.all
+            && in_scope(s, app)
+            && (lineage.iter().any(|t| s.tickets.contains(t)) || (request.is_some() && s.request == request) || named_by(s, title, body) || of_kind(s, label))
+    })
+}
+
+/// Whether work of product `app` is under `stop`: a team-wide stop covers
+/// everything, one of a project only that project's work.
+pub fn in_scope(stop: &Stop, app: Option<&str>) -> bool {
+    stop.app.as_deref().is_none_or(|a| app.is_some_and(|x| x.eq_ignore_ascii_case(a)))
+}
+
+/// Whether a ticket labelled `label` is of one of `stop`'s kinds of work.
+pub fn of_kind(stop: &Stop, label: Option<&str>) -> bool {
+    label.is_some_and(|l| stop.kinds.iter().any(|k| k.trim().eq_ignore_ascii_case(l.trim())))
+}
+
+/// Whether a ticket titled `title`, of product `app`, goes on under `pause`
+/// all the same: the pause names it among what goes on ([`Stop::except`]).
+pub fn excepted(pause: &Stop, title: &str, app: Option<&str>) -> bool {
+    pause.except.iter().map(|e| e.trim()).filter(|e| !e.is_empty()).any(|e| match e.strip_prefix("app:") {
+        Some(name) => app.is_some_and(|a| a.eq_ignore_ascii_case(name.trim())),
+        None => {
+            let words: Vec<&str> = e.split_whitespace().collect();
+            !words.is_empty() && words.iter().all(|w| has_word(title, w))
+        }
+    })
+}
+
+/// The pause of all the team's work in force, if any (the newest). A pause
+/// of one project isn't one: it holds only that project's tickets
+/// ([`pause_for`]).
 pub fn pause(stops: &[Stop]) -> Option<&Stop> {
-    stops.iter().rev().find(|s| s.all)
+    stops.iter().rev().find(|s| s.all && s.app.is_none())
+}
+
+/// The pause that holds work of product `app`, if any: the newest of the
+/// team's and that project's.
+pub fn pause_for<'a>(stops: &'a [Stop], app: Option<&str>) -> Option<&'a Stop> {
+    stops.iter().rev().find(|s| s.all && in_scope(s, app))
+}
+
+/// What a pause is lifted for, in part (`stop_work` with `lift` and `only`):
+/// `except` with `only` added once each. A stop of a kind of work drops the
+/// terms in `only` instead ([`narrowed`]).
+pub fn widened_except(pause: &Stop, only: &[String]) -> Vec<String> {
+    let mut out = pause.except.clone();
+    for o in only.iter().map(|o| o.trim()).filter(|o| !o.is_empty()) {
+        if !out.iter().any(|e| e.eq_ignore_ascii_case(o)) {
+            out.push(o.to_owned());
+        }
+    }
+    out
+}
+
+/// A stop of a kind of work with `only` taken out of what it covers: its terms
+/// and kinds left. `None` when nothing would be left (lift it whole).
+pub fn narrowed(stop: &Stop, only: &[String]) -> Option<(Vec<String>, Vec<String>)> {
+    let gone = |x: &String| only.iter().any(|o| o.trim().eq_ignore_ascii_case(x.trim()));
+    let terms: Vec<String> = stop.terms.iter().filter(|t| !gone(t)).cloned().collect();
+    let kinds: Vec<String> = stop.kinds.iter().filter(|k| !gone(k)).cloned().collect();
+    let left = !terms.is_empty() || !kinds.is_empty() || !stop.paths.is_empty() || stop.request.is_some() || !stop.tickets.is_empty();
+    left.then_some((terms, kinds))
 }
 
 /// Whether a ticket may go on while `pause` holds: only work for what the
@@ -172,8 +239,16 @@ pub fn context(stops: &[Stop]) -> Option<String> {
                 } else {
                     format!(" — except T-{}, which go on as usual: started, landed and put live", s.keep.iter().map(u32::to_string).collect::<Vec<_>>().join(", T-"))
                 };
-                let e = if s.keep.is_empty() { "" } else { " else" };
-                return format!("- S-{} “{}” (since {}): ALL work is paused{kept} — start nothing{e}, land nothing{e}, deploy nothing{e} until the person says go; work for what they ask after it goes on", s.id, s.words, since(s));
+                let excepted = if s.except.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — except work titled with {}, which goes on as usual", s.except.iter().map(|t| format!("“{t}”")).collect::<Vec<_>>().join(" or "))
+                };
+                let e = if s.keep.is_empty() && s.except.is_empty() { "" } else { " else" };
+                if let Some(app) = &s.app {
+                    return format!("- S-{} “{}” (since {}): all work on {app} is paused{kept}{excepted} — start nothing{e} for {app} until the person says go; other projects go on", s.id, s.words, since(s));
+                }
+                return format!("- S-{} “{}” (since {}): ALL work is paused{kept}{excepted} — start nothing{e}, land nothing{e}, deploy nothing{e} until the person says go; work for what they ask after it goes on", s.id, s.words, since(s));
             }
             let mut what = Vec::new();
             if !s.terms.is_empty() {
@@ -188,7 +263,11 @@ pub fn context(stops: &[Stop]) -> Option<String> {
             if !s.tickets.is_empty() {
                 what.push(format!("follow-ups of T-{}", s.tickets.iter().map(u32::to_string).collect::<Vec<_>>().join(", T-")));
             }
-            format!("- S-{} “{}” (since {}): {}", s.id, s.words, since(s), what.join("; "))
+            if !s.kinds.is_empty() {
+                what.push(format!("tickets labelled {}", s.kinds.join(" or ")));
+            }
+            let on = s.app.as_ref().map(|a| format!(" (only on {a})")).unwrap_or_default();
+            format!("- S-{} “{}” (since {}){on}: {}", s.id, s.words, since(s), what.join("; "))
         })
         .collect();
     Some(format!(
@@ -222,6 +301,10 @@ pub fn create_table(conn: &Connection) -> rusqlite::Result<()> {
     let _ = conn.execute("ALTER TABLE stops ADD COLUMN all_work INTEGER NOT NULL DEFAULT 0", []);
     let _ = conn.execute("ALTER TABLE stops ADD COLUMN heads TEXT NOT NULL DEFAULT ''", []);
     let _ = conn.execute("ALTER TABLE stops ADD COLUMN keep TEXT NOT NULL DEFAULT ''", []);
+    // Stops of one project, of kinds of work, and pauses lifted in part (suggest first, 2026-12).
+    let _ = conn.execute("ALTER TABLE stops ADD COLUMN app TEXT", []);
+    let _ = conn.execute("ALTER TABLE stops ADD COLUMN kinds TEXT NOT NULL DEFAULT ''", []);
+    let _ = conn.execute("ALTER TABLE stops ADD COLUMN except_terms TEXT NOT NULL DEFAULT ''", []);
     Ok(())
 }
 
@@ -244,7 +327,7 @@ impl Store<'_> {
     /// Keep a new stop, in force from `stop.since`; its number.
     pub fn create(&self, stop: &Stop) -> rusqlite::Result<StopId> {
         self.0.execute(
-            "INSERT INTO stops (words, terms, paths, request, tickets, by, since, cancelled, all_work, keep) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO stops (words, terms, paths, request, tickets, by, since, cancelled, all_work, keep, app, kinds, except_terms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 stop.words,
                 stop.terms.join("\n"),
@@ -255,7 +338,10 @@ impl Store<'_> {
                 stop.since as i64,
                 joined(&stop.cancelled),
                 stop.all as i64,
-                joined(&stop.keep)
+                joined(&stop.keep),
+                stop.app,
+                stop.kinds.join("\n"),
+                stop.except.join("\n")
             ],
         )?;
         Ok(self.0.last_insert_rowid() as StopId)
@@ -264,6 +350,24 @@ impl Store<'_> {
     /// The tickets `stop` cancelled.
     pub fn set_cancelled(&self, stop: StopId, cancelled: &[TicketId]) -> rusqlite::Result<()> {
         self.0.execute("UPDATE stops SET cancelled = ?2 WHERE id = ?1", params![stop as i64, joined(cancelled)])?;
+        Ok(())
+    }
+
+    /// What a pause lets go on ([`Stop::except`]), now.
+    pub fn set_except(&self, stop: StopId, except: &[String]) -> rusqlite::Result<()> {
+        self.0.execute("UPDATE stops SET except_terms = ?2 WHERE id = ?1", params![stop as i64, except.join("\n")])?;
+        Ok(())
+    }
+
+    /// The project a stop is of (`None`: the whole team's).
+    pub fn set_app(&self, stop: StopId, app: Option<&str>) -> rusqlite::Result<()> {
+        self.0.execute("UPDATE stops SET app = ?2 WHERE id = ?1", params![stop as i64, app])?;
+        Ok(())
+    }
+
+    /// What a stop of a kind of work covers, now: its terms and kinds.
+    pub fn set_covers(&self, stop: StopId, terms: &[String], kinds: &[String]) -> rusqlite::Result<()> {
+        self.0.execute("UPDATE stops SET terms = ?2, kinds = ?3 WHERE id = ?1", params![stop as i64, terms.join("\n"), kinds.join("\n")])?;
         Ok(())
     }
 
@@ -280,7 +384,7 @@ impl Store<'_> {
 
     /// Those in force, the oldest first.
     pub fn in_force(&self) -> Vec<Stop> {
-        let Ok(mut stmt) = self.0.prepare("SELECT id, words, terms, paths, request, tickets, by, since, cancelled, refused, all_work, keep FROM stops WHERE lifted_at IS NULL ORDER BY id") else {
+        let Ok(mut stmt) = self.0.prepare("SELECT id, words, terms, paths, request, tickets, by, since, cancelled, refused, all_work, keep, app, kinds, except_terms FROM stops WHERE lifted_at IS NULL ORDER BY id") else {
             return Vec::new();
         };
         stmt.query_map([], |r| {
@@ -297,6 +401,9 @@ impl Store<'_> {
                 refused: r.get::<_, i64>(9)?.max(0) as u32,
                 all: r.get::<_, i64>(10)? != 0,
                 keep: ids(&r.get::<_, String>(11)?),
+                app: r.get::<_, Option<String>>(12)?.filter(|a| !a.trim().is_empty()),
+                kinds: lines(&r.get::<_, String>(13)?),
+                except: lines(&r.get::<_, String>(14)?),
             })
         })
         .and_then(|rows| rows.collect())
@@ -356,6 +463,9 @@ mod tests {
             refused: 0,
             all: false,
             keep: Vec::new(),
+            app: None,
+            kinds: Vec::new(),
+            except: Vec::new(),
         }
     }
 
@@ -437,6 +547,66 @@ mod tests {
         assert_eq!(store.heads_in_force(), [(id, 29, "a1b2c3d4e5f6".to_owned())]);
         store.lift(id, 5).unwrap();
         assert!(store.heads_in_force().is_empty(), "a lifted stop holds nothing back");
+    }
+
+    #[test]
+    fn stop_everything_except_the_app_stores_and_lift_a_pause_in_part() {
+        // A paying customer (2026-12): "stop everything else you have built so far" also held the app-store work he wanted.
+        let pause = Stop { all: true, since: 1_000, except: vec!["app store".into()], ..stop(&[], &[], &[], None) };
+        assert!(excepted(&pause, "Submit the App Store listing", None));
+        assert!(excepted(&pause, "App Store screenshots in Korean", Some("shop")));
+        assert!(!excepted(&pause, "Blog post about spring menus", None), "everything else waits");
+        // Lifted in part: the PM never has to lift everything for one thing to go on.
+        let wider = Stop { except: widened_except(&pause, &["play store".into(), "App Store".into()]), ..pause.clone() };
+        assert_eq!(wider.except, vec!["app store".to_owned(), "play store".to_owned()], "once each");
+        assert!(excepted(&wider, "Play Store release notes", None));
+        // A whole product goes on by its name.
+        let by_app = Stop { except: vec!["app:freeish-mobile".into()], ..pause.clone() };
+        assert!(excepted(&by_app, "Anything at all", Some("freeish-mobile")));
+        assert!(!excepted(&by_app, "Anything at all", Some("free-football")));
+        let said = context(std::slice::from_ref(&wider)).unwrap();
+        assert!(said.contains("except work titled with “app store” or “play store”") && said.contains("start nothing else"), "{said}");
+    }
+
+    #[test]
+    fn a_stop_or_pause_of_one_project_and_of_kinds_of_work() {
+        let shop = Stop { app: Some("shop".into()), ..stop(&["gallery"], &[], &[], None) };
+        let stops = [shop.clone()];
+        assert!(stopping_in(&stops, "Gallery spacing", "", &[], None, Some("shop"), None).is_some());
+        assert!(stopping_in(&stops, "Gallery spacing", "", &[], None, Some("blog"), None).is_none(), "another project goes on");
+        assert!(stopping(&stops, "Gallery spacing", "", &[], None).is_none(), "a project's stop needs the ticket's project");
+        let polish = Stop { kinds: vec!["design".into()], ..stop(&[], &[], &[], None) };
+        let stops = [polish.clone()];
+        assert!(stopping_in(&stops, "Softer shadows", "", &[], None, None, Some("design")).is_some(), "a kind of work, by its label");
+        assert!(stopping_in(&stops, "Fix the checkout", "", &[], None, None, Some("fix")).is_none());
+        assert!(context(&stops).unwrap().contains("tickets labelled design"));
+        // A pause of one project holds only it; the team's pause is the team's.
+        let project_pause = Stop { all: true, app: Some("shop".into()), since: 5, ..stop(&[], &[], &[], None) };
+        let stops = [project_pause];
+        assert!(pause(&stops).is_none(), "not a pause of all the team's work");
+        assert!(pause_for(&stops, Some("shop")).is_some());
+        assert!(pause_for(&stops, Some("blog")).is_none());
+        assert!(context(&stops).unwrap().contains("all work on shop is paused"));
+        // A stop of a kind of work narrowed in part, and lifted whole once nothing is left of it.
+        let two = Stop { terms: vec!["gallery".into(), "newsletter".into()], ..stop(&[], &[], &[], None) };
+        assert_eq!(narrowed(&two, &["Newsletter".into()]), Some((vec!["gallery".to_owned()], Vec::new())));
+        assert_eq!(narrowed(&Stop { terms: vec!["gallery".into()], ..stop(&[], &[], &[], None) }, &["gallery".into()]), None);
+    }
+
+    #[test]
+    fn the_new_fields_are_kept_with_the_stop() {
+        let conn = Connection::open_in_memory().unwrap();
+        create_table(&conn).unwrap();
+        let store = Store(&conn);
+        let id = store.create(&Stop { all: true, app: Some("shop".into()), except: vec!["app store".into()], ..stop(&[], &[], &[], None) }).unwrap();
+        let kept = store.get(id).unwrap();
+        assert_eq!((kept.app.as_deref(), kept.except.clone()), (Some("shop"), vec!["app store".to_owned()]));
+        store.set_except(id, &["app store".into(), "play store".into()]).unwrap();
+        assert_eq!(store.get(id).unwrap().except.len(), 2);
+        let k = store.create(&Stop { kinds: vec!["design".into()], ..stop(&["gallery"], &[], &[], None) }).unwrap();
+        store.set_covers(k, &[], &["design".into()]).unwrap();
+        let kept = store.get(k).unwrap();
+        assert!(kept.terms.is_empty() && kept.kinds == vec!["design".to_owned()] && kept.app.is_none());
     }
 
     #[test]

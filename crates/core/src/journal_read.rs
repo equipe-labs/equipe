@@ -270,7 +270,7 @@ mod tests {
     }
 
     fn stop(by: &str, since: u64, cancelled: Vec<TicketId>) -> Stop {
-        Stop { id: 0, words: format!("stop it, {by}"), terms: Vec::new(), paths: Vec::new(), request: None, tickets: Vec::new(), by: by.into(), since, cancelled, refused: 0, all: false, keep: Vec::new() }
+        Stop { id: 0, words: format!("stop it, {by}"), terms: Vec::new(), paths: Vec::new(), request: None, tickets: Vec::new(), by: by.into(), since, cancelled, refused: 0, all: false, keep: Vec::new(), app: None, kinds: Vec::new(), except: Vec::new() }
     }
 
     #[test]

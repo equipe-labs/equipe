@@ -25,6 +25,7 @@ pub fn kind_label(kind: Kind) -> &'static str {
         Kind::ProductionData => t!("autonomy.kind_production_data"),
         Kind::Deploy => t!("autonomy.kind_deploy"),
         Kind::Sprint => t!("autonomy.kind_sprint"),
+        Kind::Initiative => t!("autonomy.kind_initiative"),
         Kind::SignIn => t!("autonomy.kind_sign_in"),
         Kind::Money => t!("autonomy.kind_money"),
         Kind::Deletion => t!("autonomy.kind_deletion"),
@@ -43,6 +44,7 @@ fn kind_desc(kind: Kind) -> &'static str {
         Kind::Internal => t!("autonomy.desc_internal"),
         Kind::Deploy => t!("autonomy.desc_deploy"),
         Kind::Sprint => t!("autonomy.desc_sprint"),
+        Kind::Initiative => t!("autonomy.desc_initiative"),
         _ => t!("autonomy.desc_production_data"),
     }
 }

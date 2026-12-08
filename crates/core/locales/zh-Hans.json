@@ -984,6 +984,7 @@
   "autonomy.kind.production_data": "写入线上数据",
   "autonomy.kind.deploy": "合入后的生产部署",
   "autonomy.kind.sprint": "冲刺中小而低风险的事项",
+  "autonomy.kind.initiative": "团队自己想到的新工作",
   "autonomy.kind.sign_in": "登录与凭据",
   "autonomy.kind.money": "付款与资金",
   "autonomy.kind.deletion": "永久删除",

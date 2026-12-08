@@ -6951,6 +6951,18 @@ runbooks and reports live there, and work across the projects or on running them
                         if kind == cost_levers::TurnKind::PmWake {
                             added.push_str(&format!("\nx-equipe-wake: {}", cost_levers::wake_cause(&prompt)));
                         }
+                        // What the turn is for (`work_kind`): the ledger tells quality checks and outages from the person's
+                        // own work and from work nobody asked for (suggest first: the owner decides how checks are billed).
+                        let work = match ticket.zip(journal) {
+                            Some((t, j)) => {
+                                let review = kind == cost_levers::TurnKind::DesignQa || j.independent_review(t).is_some();
+                                let asked = j.requests().of_ticket(t).is_some();
+                                j.ticket(t).ok().flatten().map_or(crate::work_kind::WorkKind::Unasked, |tk| crate::work_kind::of_ticket(asked, review, &tk.created_by, &tk.title, tk.label))
+                            }
+                            None => crate::work_kind::of_turn(m.role == crate::roles::PM, kind == cost_levers::TurnKind::PmWake, platform_note, cost_levers::wake_cause(&prompt)),
+                        };
+                        added.push('\n');
+                        added.push_str(&work.header());
                         let at = env.iter().position(|(k, _)| k == "ANTHROPIC_CUSTOM_HEADERS");
                         let existing = at.map(|i| env.remove(i).1).or_else(|| std::env::var("ANTHROPIC_CUSTOM_HEADERS").ok());
                         env.push(("ANTHROPIC_CUSTOM_HEADERS".to_owned(), cost_levers::merged(existing.as_deref(), &added)));
@@ -11576,7 +11588,8 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                     lineage.extend(of_work.iter().flat_map(|f| [f.parent, f.root]));
                     let serves = named_request.or_else(|| working.and_then(|w| self.journal(&squad).and_then(|j| j.requests().of_ticket(w))));
                     let stops = self.stops_in_force(&squad);
-                    if let Some(stop) = crate::stops::stopping(&stops, title, body, &lineage, serves).cloned()
+                    let app_named = board::arg_str(&args, "app").map(str::trim).filter(|a| !a.is_empty());
+                    if let Some(stop) = crate::stops::stopping_in(&stops, title, body, &lineage, serves, app_named, label.map(|l| l.key())).cloned()
                         && (working.is_some() || !self.asked_again(id, &stop))
                     {
                         self.stop_refused(&squad, &stop, title);
@@ -11685,7 +11698,13 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 {
                     return Ok(reply);
                 }
-                // Work nobody asked for waits for the person's yes, with its cost (`scope_gate`).
+                // Work nobody asked for waits for the person's yes, with its cost (`scope_gate`). Once the squad's level
+                // for its own work is set (suggest first: the cloud's work dial), that level decides.
+                let initiative = if crate::scope_gate::suggest_first_off(std::env::var(crate::scope_gate::SUGGEST_FIRST_ENV).ok().as_deref()) {
+                    None
+                } else {
+                    self.autonomy_store(&squad).policy.initiative
+                };
                 let gate = if idea {
                     None
                 } else {
@@ -11707,6 +11726,7 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                         severity: board::arg_str(&args, "severity"),
                         estimate,
                         direct: cost_levers::direct(),
+                        initiative,
                     };
                     crate::scope_gate::gated(&ask).then_some(estimate)
                 };

@@ -153,6 +153,7 @@ pub mod visuals;
 pub mod wake_gate;
 pub mod worth_asking;
 pub mod watchdog;
+pub mod work_kind;
 pub mod worktree;
 
 /// A line for the daemon's log — its standard error, `~/.equipe/daemon.log`.

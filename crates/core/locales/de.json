@@ -996,6 +996,7 @@
   "autonomy.kind.production_data": "Schreiben in Live-Daten",
   "autonomy.kind.deploy": "Produktions-Deploys nach dem Landen",
   "autonomy.kind.sprint": "Kleine, risikoarme Sprint-Punkte",
+  "autonomy.kind.initiative": "Neue Arbeit, die sich das Team selbst ausdenkt",
   "autonomy.kind.sign_in": "Anmeldungen und Zugangsdaten",
   "autonomy.kind.money": "Zahlungen und Geld",
   "autonomy.kind.deletion": "Endgültiges Löschen",

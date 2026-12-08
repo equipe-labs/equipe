@@ -17,8 +17,16 @@
 //! person is never told it unless they ask what something costs (owner,
 //! 2026-11-26: no estimated costs in chat).
 //!
+//! Suggest first (owner, 2026-12-08; docs/SUGGEST-FIRST.md): once the squad's
+//! autonomy for its own work is set ([`Ask::initiative`], the cloud's work
+//! dial), that level decides instead of `hands_off`: ask — everything the team
+//! starts by itself waits as a proposal, but a broken finding or a tiny fix of
+//! the person's own work (quality on what they asked); decide-and-tell — the
+//! rule above; just-do — nothing waits. Unset, it is as it was.
+//!
 //! No runtime types here: the rules and the words.
 
+use equipe_protocol::autonomy::Level;
 use equipe_protocol::title::TicketLabel;
 
 /// What a million tokens of a member's turns cost a customer, all in (input,
@@ -76,12 +84,36 @@ pub struct Ask<'a> {
     /// The hosted squad builds directly (`crate::cost_levers::direct`): only a broken finding (S1/S2) made while
     /// working the person's request goes on by itself; any other finding or follow-up waits for their yes.
     pub direct: bool,
+    /// The squad's level for its own new work ([`equipe_protocol::autonomy::Kind::Initiative`]),
+    /// when it was set; `None` keeps the rule as it was. [`suggest_first_off`] turns it off everywhere.
+    pub initiative: Option<Level>,
+}
+
+/// The kill switch: `EQUIPE_SUGGEST_FIRST=off` (or `0`, `false`, `no`) reads every squad's
+/// level for its own work as unset, so the gate is as it was before suggest first.
+pub const SUGGEST_FIRST_ENV: &str = "EQUIPE_SUGGEST_FIRST";
+
+pub fn suggest_first_off(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "off" | "0" | "false" | "no"))
 }
 
 /// Whether a new ticket waits for the person's yes.
 pub fn gated(a: &Ask<'_>) -> bool {
-    if !a.hands_off || a.serves_request || a.from_plan || a.by_person {
+    if a.serves_request || a.from_plan || a.by_person {
         return false;
+    }
+    match a.initiative {
+        Some(Level::JustDo) => return false,
+        Some(Level::Ask) => {
+            // Only what keeps the person's own work sound goes on: a broken finding on it, or a fix of it too small to matter.
+            let broken = matches!(a.severity.map(str::trim), Some("S1" | "S2"));
+            let fix = a.label == Some(TicketLabel::Fix) || a.severity.is_some();
+            return !(a.of_requested_work && (broken || (fix && a.estimate < TINY_USD)));
+        }
+        // Decide and tell: the rule below, whoever the squad is for.
+        Some(Level::Tell) => {}
+        None if !a.hands_off => return false,
+        None => {}
     }
     // Made while working the person's request: its follow-ups and findings go on, but not a new feature of
     // its own (gogaegi, 2026-11-28: one line asked for a Korean booking page; its engineer opened "the page
@@ -214,6 +246,44 @@ mod tests {
         assert!(!gated(&Ask { label: None, ..english }));
         // The person asked for it: it goes on.
         assert!(!gated(&Ask { serves_request: true, ..english }));
+    }
+
+    #[test]
+    fn suggest_first_the_squads_level_for_its_own_work_decides_once_set() {
+        let own = Ask { estimate: 3.0, ..Ask::default() };
+        let at = |level| Ask { initiative: Some(level), ..own };
+        // Ask ("Suggest only"): everything the team thinks of waits, on any squad, tiny fixes included.
+        assert!(gated(&at(Level::Ask)));
+        assert!(gated(&Ask { label: Some(TicketLabel::Fix), estimate: 0.05, ..at(Level::Ask) }), "a tiny fix nobody asked for waits too");
+        assert!(gated(&Ask { label: Some(TicketLabel::Fix), severity: Some("S1"), ..at(Level::Ask) }), "broken, but not the person's work: a suggestion");
+        assert!(gated(&Ask { of_requested_work: true, label: Some(TicketLabel::Feature), ..at(Level::Ask) }), "a new feature off their request waits");
+        assert!(gated(&Ask { of_requested_work: true, severity: Some("S3"), ..at(Level::Ask) }), "polish of their work waits");
+        // Quality of what they asked for goes on: a broken finding on it, or a tiny fix of it.
+        assert!(!gated(&Ask { of_requested_work: true, severity: Some("S2"), ..at(Level::Ask) }));
+        assert!(!gated(&Ask { of_requested_work: true, label: Some(TicketLabel::Fix), estimate: 0.1, ..at(Level::Ask) }));
+        // What they asked, planned or filed goes on at every level.
+        for ok in [Ask { serves_request: true, ..at(Level::Ask) }, Ask { from_plan: true, ..at(Level::Ask) }, Ask { by_person: true, ..at(Level::Ask) }] {
+            assert!(!gated(&ok), "{ok:?}");
+        }
+        // Decide and tell: the hosted rule, even on a squad that isn't hands-off.
+        assert!(gated(&at(Level::Tell)));
+        assert!(!gated(&Ask { label: Some(TicketLabel::Fix), estimate: 0.1, ..at(Level::Tell) }), "a tiny fix goes on");
+        assert!(!gated(&Ask { of_requested_work: true, ..at(Level::Tell) }));
+        // Just do ("Run on its own"): nothing waits.
+        assert!(!gated(&Ask { hands_off: true, ..at(Level::JustDo) }));
+        // Unset: exactly as before.
+        assert!(!gated(&own));
+        assert!(gated(&Ask { hands_off: true, ..own }));
+    }
+
+    #[test]
+    fn the_kill_switch_reads_off_in_its_usual_words() {
+        for v in ["off", "OFF", "0", "false", " no "] {
+            assert!(suggest_first_off(Some(v)), "{v}");
+        }
+        for v in [None, Some(""), Some("on"), Some("1")] {
+            assert!(!suggest_first_off(v), "{v:?}");
+        }
     }
 
     #[test]
