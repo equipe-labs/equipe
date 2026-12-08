@@ -218,14 +218,14 @@ pub fn lever_header(levers: &[Lever]) -> Option<String> {
 /// lever fired.
 pub const QUIET_MARK: &str = "Kept for your next message, no turn of its own:";
 
-/// The board tools a lane in `role` uses on nearly every ticket, loaded up front under [`Lever::ToolsLoaded`]: the
-/// hand-in and its estimate and notes for a builder, the verdict for a reviewer. Few on purpose: every tool loaded is
+/// The board tools a lane in `role` uses on nearly every ticket, loaded up front under [`Lever::ToolsLoaded`]: its
+/// checklist, the hand-in, its estimate and notes for a builder, the verdict for a reviewer. Few on purpose: every tool loaded is
 /// re-read on every call, and the board's whole list is about 16k tokens. The PM's conversation is not a lane.
 pub fn preloaded_tools(role: &str) -> &'static [&'static str] {
     match crate::roles::canonical(role) {
         r if r == roles::PM => &[],
         "qa" | roles::SECURITY => &["review_verdict", "comment"],
-        r if roles::builds(r) => &["submit_for_review", "estimate", "comment"],
+        r if roles::builds(r) => &["check_steps", "submit_for_review", "estimate", "comment"],
         _ => &[],
     }
 }
