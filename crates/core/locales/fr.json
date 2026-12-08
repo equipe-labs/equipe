@@ -996,6 +996,7 @@
   "autonomy.kind.production_data": "Écriture dans les données en production",
   "autonomy.kind.deploy": "Déploiements en production après intégration",
   "autonomy.kind.sprint": "Petits éléments de sprint peu risqués",
+  "autonomy.kind.initiative": "Nouveau travail imaginé par l’équipe",
   "autonomy.kind.sign_in": "Connexions et identifiants",
   "autonomy.kind.money": "Paiements et argent",
   "autonomy.kind.deletion": "Suppression définitive",

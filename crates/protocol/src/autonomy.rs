@@ -47,6 +47,13 @@ pub enum Kind {
     /// Starting the small, low-risk items of a proposed sprint without the
     /// person's tap (docs/SPRINTS.md): never marketing, never over budget.
     Sprint,
+    /// New work the team thinks of by itself — a ticket a member or the PM
+    /// files that serves none of the person's requests (docs/SUGGEST-FIRST.md).
+    /// Ask: it waits as a proposal the person starts with one tap.
+    /// Decide-and-tell: a small, safe fix goes on and the person is told;
+    /// anything bigger waits. Just-do: it runs. Quality checks on asked work
+    /// and outage fixes never come under it.
+    Initiative,
     /// Signing in, accounts and credentials: keys, tokens, passwords, sign-ups.
     SignIn,
     /// Money: payments, plans, billing, budgets.
@@ -65,7 +72,7 @@ pub enum Kind {
 
 impl Kind {
     /// The kinds the person sets a level for.
-    pub const SET: [Kind; 6] = [Kind::Design, Kind::Merge, Kind::Internal, Kind::ProductionData, Kind::Deploy, Kind::Sprint];
+    pub const SET: [Kind; 7] = [Kind::Design, Kind::Merge, Kind::Internal, Kind::ProductionData, Kind::Deploy, Kind::Sprint, Kind::Initiative];
     /// The kinds that always ask, in every squad, whatever its policy.
     pub const FLOOR: [Kind; 6] = [Kind::SignIn, Kind::Money, Kind::Deletion, Kind::Outside, Kind::Security, Kind::Legal];
 
@@ -89,6 +96,7 @@ impl Kind {
             Kind::ProductionData => "production_data",
             Kind::Deploy => "deploy",
             Kind::Sprint => "sprint",
+            Kind::Initiative => "initiative",
             Kind::SignIn => "sign_in",
             Kind::Money => "money",
             Kind::Deletion => "deletion",
@@ -114,6 +122,7 @@ impl Kind {
             "production_data" | "production" | "prod" | "data" | "live_data" => Kind::ProductionData,
             "deploy" | "deploys" | "go_live" | "production_deploy" => Kind::Deploy,
             "sprint" | "sprints" | "sprint_items" => Kind::Sprint,
+            "initiative" | "own_work" | "unasked" | "self_started" => Kind::Initiative,
             "sign_in" | "signin" | "login" | "credentials" | "account" | "accounts" => Kind::SignIn,
             "money" | "payment" | "payments" | "billing" => Kind::Money,
             "deletion" | "delete" | "permanent_deletion" => Kind::Deletion,
@@ -277,6 +286,12 @@ pub struct Policy {
     /// lets them start on their own.
     #[serde(default)]
     pub sprint: Level,
+    /// New work the team thinks of by itself ([`Kind::Initiative`]). `None`
+    /// until it is set (on a hosted team, by the cloud's work dial): then the
+    /// gate for work nobody asked for stays as it was (`crate`-side
+    /// `scope_gate`), so a squad that never set it behaves as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initiative: Option<Level>,
     /// Minutes a decide-and-tell choice waits for the person before the
     /// member takes its recommendation; a low-impact one doesn't wait.
     #[serde(default = "window")]
@@ -285,7 +300,7 @@ pub struct Policy {
 
 impl Default for Policy {
     fn default() -> Self {
-        Self { design: Level::Tell, merge: Level::JustDo, internal: Level::JustDo, production_data: Level::Ask, deploy: Level::JustDo, sprint: Level::Ask, window_minutes: WINDOW_MINUTES }
+        Self { design: Level::Tell, merge: Level::JustDo, internal: Level::JustDo, production_data: Level::Ask, deploy: Level::JustDo, sprint: Level::Ask, initiative: None, window_minutes: WINDOW_MINUTES }
     }
 }
 
@@ -314,6 +329,8 @@ impl Policy {
             Kind::ProductionData => self.production_data,
             Kind::Deploy => self.deploy,
             Kind::Sprint => self.sprint,
+            // Not set: shown as asking (the dial's starting point); the gate reads `initiative` itself.
+            Kind::Initiative => self.initiative.unwrap_or(Level::Ask),
             _ => Level::Ask,
         }
     }
@@ -328,6 +345,10 @@ impl Policy {
             Kind::ProductionData => &mut self.production_data,
             Kind::Deploy => &mut self.deploy,
             Kind::Sprint => &mut self.sprint,
+            Kind::Initiative => {
+                self.initiative = Some(level);
+                return Ok(());
+            }
             _ if level == Level::Ask => return Ok(()),
             _ => return Err(Refused::Floor(kind)),
         };
@@ -657,6 +678,25 @@ mod tests {
         assert_eq!(Kind::parse("sign-in"), Some(Kind::SignIn));
         assert_eq!(Kind::parse("go live"), Some(Kind::Deploy));
         assert_eq!(Kind::parse("whatever"), None);
+    }
+
+    #[test]
+    fn initiative_is_unset_until_set_and_then_kept_through_serde() {
+        let mut p = Policy::default();
+        assert_eq!(p.initiative, None, "a squad that never set it behaves as before");
+        assert_eq!(p.level(Kind::Initiative), Level::Ask);
+        assert!(!serde_json::to_string(&p).unwrap().contains("initiative"), "left out until set");
+        for level in Level::ALL {
+            p.set(Kind::Initiative, level).unwrap();
+            assert_eq!(p.initiative, Some(level));
+            let back: Policy = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+            assert_eq!(back.initiative, Some(level));
+        }
+        // A policy written before the kind existed reads as unset.
+        let old: Policy = serde_json::from_str(r#"{"design":"decide_and_tell","sprint":"ask"}"#).unwrap();
+        assert_eq!(old.initiative, None);
+        assert!(!Kind::Initiative.is_floor());
+        assert_eq!(Kind::parse("initiative"), Some(Kind::Initiative));
     }
 
     #[test]

@@ -93,7 +93,7 @@ impl Runtime {
             if titles.is_empty() { rules::terms_of(&[words.as_str()]) } else { rules::terms_of(&titles) }
         };
         let keep = if all { keep } else { Vec::new() };
-        let mut stop = Stop { id: 0, words, terms, paths, request, tickets: chain, by: by.to_owned(), since: now_secs(), cancelled: Vec::new(), refused: 0, all, keep };
+        let mut stop = Stop { id: 0, words, terms, paths, request, tickets: chain, by: by.to_owned(), since: now_secs(), cancelled: Vec::new(), refused: 0, all, keep, app: None, kinds: Vec::new(), except: Vec::new() };
         stop.id = journal.stops().create(&stop).map_err(|e| e.to_string())?;
         // Its open tickets go now: whoever works one stops.
         let open: Vec<TicketId> = tickets.iter().filter(|t| !t.status.is_closed()).map(|t| t.id).collect();
@@ -289,11 +289,17 @@ done so far is kept, and they can ask for it again here any time. No tools, no o
         rules::pause(&self.stops_in_force(squad)).cloned()
     }
 
-    /// The pause `ticket` waits for: one is in force and the ticket doesn't
-    /// serve what the person asked after it began.
+    /// The pause `ticket` waits for: one is in force for its project (the
+    /// team's, or that project's), the ticket isn't among what it lets go on
+    /// ([`Stop::except`]), and it doesn't serve what the person asked after it began.
     pub(super) fn pause_holding(&self, squad: &str, ticket: TicketId) -> Option<Stop> {
-        let pause = self.pause_in_force(squad)?;
         let journal = self.journals.get(squad)?;
+        let made = journal.ticket(ticket).ok().flatten();
+        let app = made.as_ref().and_then(|t| t.app.clone());
+        let pause = rules::pause_for(&self.stops_in_force(squad), app.as_deref()).cloned()?;
+        if made.as_ref().is_some_and(|t| rules::excepted(&pause, &t.title, app.as_deref())) {
+            return None;
+        }
         // An independent review serves what the change it checks serves (one made before reviews joined their request too).
         let request = journal.requests().of_ticket(ticket).or_else(|| journal.independent_review(ticket).and_then(|r| journal.requests().of_ticket(r.ticket)));
         // What the person kept going ("stop the other work"): it, and the rest of its request.
@@ -307,7 +313,7 @@ done so far is kept, and they can ask for it again here any time. No tools, no o
     /// Before a dispatch: while a pause holds, only tickets for what the person
     /// asked since start.
     pub(super) fn hold_for_pause(&self, squad: &str, tickets: &mut Vec<Ticket>) {
-        if self.pause_in_force(squad).is_none() {
+        if !self.stops_in_force(squad).iter().any(|s| s.all) {
             return;
         }
         tickets.retain(|t| t.status != TicketStatus::Todo || self.pause_holding(squad, t.id).is_none());
@@ -413,6 +419,52 @@ words that it is ready and waits for their go — never merge or deploy it befor
         let _ = self.internal.send(Internal::Dispatch);
     }
 
+    /// A stop just made, narrowed to one project, kinds of work, or with what a
+    /// pause lets go on: kept, the screens told. Waiting work it lets go on starts.
+    fn scope_stop(&mut self, squad: &str, mut stop: Stop, app: Option<String>, kinds: Vec<String>, except: Vec<String>) -> Stop {
+        let Some(journal) = self.journals.get(squad) else { return stop };
+        let _ = journal.stops().set_app(stop.id, app.as_deref());
+        if !kinds.is_empty() {
+            let _ = journal.stops().set_covers(stop.id, &stop.terms, &kinds);
+        }
+        if !except.is_empty() {
+            let _ = journal.stops().set_except(stop.id, &except);
+        }
+        stop.app = app;
+        stop.kinds = kinds;
+        stop.except = except;
+        crate::daemon_log!("equipe: {squad}: stop S-{} scoped: app {:?}, kinds {:?}, goes on {:?}", stop.id, stop.app, stop.kinds, stop.except);
+        self.publish_stops(squad);
+        let _ = self.internal.send(Internal::Dispatch);
+        stop
+    }
+
+    /// `stop_work` with `lift` and `only`: the person let part of the stopped
+    /// work go on ("go ahead with the app stores"). A pause keeps holding the
+    /// rest, with `only` among what goes on; a stop of a kind of work stops
+    /// covering `only` (lifted whole once nothing of it is left).
+    fn lift_in_part(&mut self, squad: &str, id: StopId, only: &[String]) -> Result<String, String> {
+        let stop = self.journals.get(squad).and_then(|j| j.stops().get(id)).ok_or_else(|| format!("S-{id} isn't in force."))?;
+        let journal = self.journals.get(squad).ok_or("The board can't be opened.")?;
+        if stop.all {
+            let except = rules::widened_except(&stop, only);
+            journal.stops().set_except(id, &except).map_err(|e| e.to_string())?;
+            let line = format!("The person let part of the paused work go on (S-{id}): work titled with {} starts as usual; the rest still waits for their go.", only.join(", "));
+            self.brief_pm(squad, line, None);
+            self.publish_stops(squad);
+            self.carry_on_after_pause(squad);
+            return Ok(format!("S-{id} still holds the rest; work titled with {} goes on now. Tell the person in one plain line.", only.join(" or ")));
+        }
+        match rules::narrowed(&stop, only) {
+            Some((terms, kinds)) => {
+                journal.stops().set_covers(id, &terms, &kinds).map_err(|e| e.to_string())?;
+                self.publish_stops(squad);
+                Ok(format!("S-{id} no longer covers {}; the rest of it stays stopped.", only.join(", ")))
+            }
+            None => self.lift_by_words(squad, id),
+        }
+    }
+
     /// `stop_work` with `lift`: the person said go (or lifts a stop) in their own words.
     fn lift_by_words(&mut self, squad: &str, id: StopId) -> Result<String, String> {
         let stop = self.journals.get(squad).and_then(|j| j.stops().get(id)).ok_or_else(|| format!("S-{id} isn't in force."))?;
@@ -468,9 +520,17 @@ words that it is ready and waits for their go — never merge or deploy it befor
             return Err("Only the person stops a kind of work, in their own words to you. If you think something should stop, ask them.".into());
         }
         let args = &call.arguments;
+        let only = board::arg_strs(args, "only");
         if let Some(id) = board::arg_id(args, "lift") {
+            if !only.is_empty() {
+                return self.lift_in_part(&call.squad, id as StopId, &only);
+            }
             return self.lift_by_words(&call.squad, id as StopId);
         }
+        // A stop or pause of one project, of kinds of work, and what a pause lets go on (suggest first, 2026-12).
+        let app = board::arg_str(args, "app").map(str::trim).filter(|a| !a.is_empty()).map(str::to_owned);
+        let kinds: Vec<String> = board::arg_strs(args, "kinds").into_iter().filter(|k| equipe_protocol::title::TicketLabel::parse(k).is_some()).collect();
+        let except = board::arg_strs(args, "except");
         let words = board::arg_str(args, "words").map(str::trim).filter(|w| !w.is_empty()).ok_or("Give `words`: what the person said to stop, in their words.")?;
         let terms = board::arg_strs(args, "terms");
         let paths = board::arg_strs(args, "paths");
@@ -487,7 +547,7 @@ words that it is ready and waits for their go — never merge or deploy it befor
         }
         // "Stop the other work": what they talk about goes on, everything else waits — never the reverse.
         let others = rules::stops_the_others(words);
-        if others && keep.is_empty() {
+        if others && keep.is_empty() && except.is_empty() {
             return Err("The person said to stop the OTHER work: what they are talking about goes on, and is not what to stop. Call again with \
 `scope: \"all\"` and `keep`: the tickets they want to go on (the one they mean, its drafts or options). Everything else then waits for their go."
                 .into());
@@ -498,12 +558,13 @@ words that it is ready and waits for their go — never merge or deploy it befor
         // "Pause everything", in the PM's call or in the person's own words: all of the team's work.
         let all = board::arg_str(args, "scope") == Some("all")
             || !keep.is_empty()
+            || !except.is_empty()
             || rules::pauses_all(words)
             || self.person_said_to(member).iter().any(|(text, at)| now.saturating_sub(*at) <= crate::requests::ASKED_WITHIN && rules::pauses_all(text));
-        if !all && terms.is_empty() && paths.is_empty() && request.is_none() && ticket.is_none() {
+        if !all && terms.is_empty() && paths.is_empty() && request.is_none() && ticket.is_none() && kinds.is_empty() && app.is_none() {
             return Err("Say what it covers: `terms` (words its tickets' titles have, e.g. \"component gallery\"), `paths`, a `ticket` of it or its `request` — or `scope: \"all\"` when they pause all work.".into());
         }
-        if all && let Some(pause) = self.pause_in_force(&call.squad) {
+        if all && app.is_none() && except.is_empty() && let Some(pause) = self.pause_in_force(&call.squad) {
             if ticket.is_some() || request.is_some() {
                 let _ = self.stop_work(&call.squad, &call.member, words, terms, paths, request, ticket, false, Vec::new()).await?;
             }
@@ -511,7 +572,25 @@ words that it is ready and waits for their go — never merge or deploy it befor
         }
         // Others stopped: the kept work is no chain to cancel.
         let (request, ticket) = if keep.is_empty() { (request, ticket) } else { (None, None) };
-        let stop = self.stop_work(&call.squad, &call.member, words, terms, paths, request, ticket, all, keep).await?;
+        let mut stop = self.stop_work(&call.squad, &call.member, words, terms, paths, request, ticket, all, keep).await?;
+        if app.is_some() || !kinds.is_empty() || !except.is_empty() {
+            stop = self.scope_stop(&call.squad, stop, app, kinds, except);
+        }
+        if stop.all && let Some(app) = &stop.app {
+            return Ok(format!(
+                "Paused all work on {app} as S-{}: nothing new starts for it until the person says go; the other projects go on{}. Tell them in one plain line.",
+                stop.id,
+                if stop.except.is_empty() { String::new() } else { format!(", and so does work titled with {}", stop.except.iter().map(|t| format!("“{t}”")).collect::<Vec<_>>().join(" or ")) }
+            ));
+        }
+        if stop.all && !stop.except.is_empty() {
+            return Ok(format!(
+                "Paused all work but what is titled with {} as S-{}: that goes on as usual; everything else waits for the person's go (`stop_work` with `lift` {}, or `lift` with `only` to let more go on). Tell them in one plain line what goes on and what waits.",
+                stop.except.iter().map(|t| format!("“{t}”")).collect::<Vec<_>>().join(" or "),
+                stop.id,
+                stop.id
+            ));
+        }
         if stop.all {
             return Ok(format!(
                 "Paused all work as S-{}. {}; nothing starts, lands or goes live until the person says go (`stop_work` with `lift`: {}). Tell them in plain words what was under way and that it waits for their go.",

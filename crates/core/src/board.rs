@@ -934,7 +934,11 @@ equipe cancels the open tickets of it and turns away new ones — yours, anyone'
 the stop. Say what it covers: `terms` its tickets' titles have, `paths`, a `ticket` of its chain or its `request`. When they \
 pause all work (\"pause everything\", \"don't start anything new\", \"wait for my go-ahead\"), give `scope: \"all\"` (with the \
 `ticket`s they named, which are cancelled): nothing starts, lands or goes live — equipe's own checks and reviews too — until \
-they say go; then call it with `lift` and the stop's number.",
+they say go; then call it with `lift` and the stop's number. Part of the work only: `app` for one project's work (\
+\"pause the shop\"), `kinds` for kinds of work by label (\"no more design polish\": [\"design\"]), and with `scope: \"all\"`, \
+`except` for what goes on all the same (\"stop everything except the app stores\": [\"app store\"], or \"app:<name>\" for a \
+project). When they let part of it go on later, call with `lift` and `only` (the words or kinds that go on): never lift \
+everything for one thing.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -946,6 +950,10 @@ they say go; then call it with `lift` and the stop's number.",
                     "scope": { "type": "string", "enum": ["all"], "description": "\"all\": they paused all of the team's work until they say go." },
                     "keep": { "type": "array", "items": { "type": "integer" }, "description": "With scope all, when they said to stop the OTHER work, the rest, everything but one thing: the tickets that go on (the one they are talking about). Never put what they want to go on in `ticket`." },
                     "lift": { "type": "integer", "description": "The person said go, or lifted a stop, in their own words: the stop's number (2 for S-2)." },
+                    "only": { "type": "array", "items": { "type": "string" }, "description": "With `lift`: only this part goes on (words its titles have, a label, or app:<name>); the rest stays stopped." },
+                    "app": { "type": "string", "description": "Only this project's work (its app name, like fern-studio)." },
+                    "kinds": { "type": "array", "items": { "type": "string", "enum": ["feature", "design", "fix", "chore", "deploy", "check"] }, "description": "Kinds of work it covers, by ticket label." },
+                    "except": { "type": "array", "items": { "type": "string" }, "description": "With scope all: what goes on all the same, by words its titles have (\"app store\") or app:<name>." },
                 },
                 "required": [],
             },

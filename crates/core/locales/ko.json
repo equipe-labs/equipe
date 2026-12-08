@@ -984,6 +984,7 @@
   "autonomy.kind.production_data": "운영 데이터 쓰기",
   "autonomy.kind.deploy": "랜딩 후 프로덕션 배포",
   "autonomy.kind.sprint": "스프린트의 작고 위험 낮은 항목",
+  "autonomy.kind.initiative": "팀이 스스로 떠올린 새 작업",
   "autonomy.kind.sign_in": "로그인·자격 증명",
   "autonomy.kind.money": "결제·돈",
   "autonomy.kind.deletion": "영구 삭제",

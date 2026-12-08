@@ -280,6 +280,19 @@ pub struct Stop {
     /// and the rest of the person's requests they serve, go on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keep: Vec<TicketId>,
+    /// Only this product's work (its app name): a stop, or a pause, of one
+    /// project. `None`: the whole team's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// Kinds of work it covers, by ticket label (`feature`, `design`, `fix`,
+    /// `chore`, `deploy`, `check`): "no more design polish".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<String>,
+    /// Under a pause: work that goes on anyway, by words its titles have
+    /// ("app store") or `app:<name>` for a whole product — "stop everything
+    /// except the app stores", or a pause lifted for part of the work.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub except: Vec<String>,
 }
 
 fn is_zero(n: &u32) -> bool {
