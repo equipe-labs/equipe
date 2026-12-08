@@ -6,9 +6,14 @@
 //! said, the daemon's events, and each member's Claude Code transcripts.
 //!
 //! The engine is the person's own installed CLI with its normal login:
-//! `HOME` and every other variable are left as they are; only `EQUIPE_HOME`
+//! `HOME` and the engine's own variables are left as they are; `EQUIPE_HOME`
 //! points at the run's home. Nothing here reads, copies or passes on a
-//! credential.
+//! credential. What members could publish with is taken away
+//! ([`no_publishing`]): git and `gh` get a config of the run's own, with no
+//! credential helper, no GitHub token and no SSH key or agent, so a member
+//! under test can't push, make a repository or turn on a site with the
+//! person's accounts (on 2026-12-01 a landing-page run made a public
+//! repository and a Pages site with the person's `gh` login).
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -172,10 +177,12 @@ impl Daemon {
         }
         let own = std::env::var_os("ZDOTDIR").filter(|d| !d.is_empty()).or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
         let zdot = variant_zdotdir(&bin, &home.parent().unwrap_or(home).join("zdot"), &own);
+        let offline = no_publishing(&home.parent().unwrap_or(home).join("publish"));
         // Run from the run's own folder: a member's command that loses its
         // way (a relative path, outside its sandbox) lands there, never in
         // the checkout the eval was started from.
-        let child = Process::new(binary)
+        let mut daemon = Process::new(binary);
+        daemon
             .current_dir(home.parent().unwrap_or(home))
             .args(["daemon", "run"])
             .env("PATH", path)
@@ -183,7 +190,14 @@ impl Daemon {
             .env("EQUIPE_HOME", home)
             .env("EQUIPE_LANG", "en")
             .env("EQUIPE_TELEMETRY", "off")
-            .env("EQUIPE_TRIAL_IDLE_SECS", "900")
+            .env("EQUIPE_TRIAL_IDLE_SECS", "900");
+        for name in PUBLISH_SECRETS {
+            daemon.env_remove(name);
+        }
+        for (name, value) in &offline {
+            daemon.env(name, value);
+        }
+        let child = daemon
             .stdin(Stdio::null())
             .stdout(out.try_clone().unwrap())
             .stderr(out)
@@ -263,6 +277,39 @@ exit $status
     std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 }
 
+/// What git and `gh` could publish with: a GitHub token, an SSH agent.
+/// Never in a member's environment.
+pub const PUBLISH_SECRETS: &[&str] = &["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "SSH_AUTH_SOCK"];
+
+/// The environment that keeps a run's members from publishing with the
+/// person's accounts, its files under `dir`: git reads only a config of the
+/// run's own (an identity, no credential helper; the system config, where
+/// macOS keeps `osxkeychain`, is not read), never prompts, and connects over
+/// SSH with no key and no agent; `gh` reads an empty config folder, so it is
+/// signed in nowhere. Local git (commits, branches, worktrees) works as
+/// before. The engine's own login (Claude Code, Codex) is not touched.
+pub fn no_publishing(dir: &Path) -> Vec<(String, String)> {
+    let gh = dir.join("gh");
+    std::fs::create_dir_all(&gh).unwrap();
+    let config = dir.join("gitconfig");
+    std::fs::write(&config, "[user]\n\tname = Quality Gate\n\temail = quality-gate@example.com\n[credential]\n\thelper =\n").unwrap();
+    let ssh = "ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityFile=/dev/null -o IdentityAgent=none";
+    [
+        ("GIT_CONFIG_GLOBAL", config.to_string_lossy().into_owned()),
+        ("GIT_CONFIG_NOSYSTEM", "1".into()),
+        ("GIT_TERMINAL_PROMPT", "0".into()),
+        ("GCM_INTERACTIVE", "never".into()),
+        ("GIT_ASKPASS", "/usr/bin/false".into()),
+        ("SSH_ASKPASS", "/usr/bin/false".into()),
+        ("GIT_SSH_COMMAND", ssh.into()),
+        ("GH_CONFIG_DIR", gh.to_string_lossy().into_owned()),
+        ("GH_PROMPT_DISABLED", "1".into()),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect()
+}
+
 /// A zsh startup folder that reads the person's own files and then puts
 /// `bin` first again. Codex runs a member's commands in a login shell
 /// (`zsh -lc`), whose profile can put an installed equipe's folder before
@@ -271,9 +318,12 @@ exit $status
 /// `own` is where the person's own files are (their `ZDOTDIR`, else home).
 pub fn variant_zdotdir(bin: &Path, dir: &Path, own: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
+    // The person's profile may export a GitHub token or point git elsewhere again: taken back after it.
+    let offline = no_publishing(&dir.join("publish"));
+    let again: String = PUBLISH_SECRETS.iter().map(|n| format!("unset {n}\n")).chain(offline.iter().map(|(k, v)| format!("export {k}='{v}'\n"))).collect();
     for name in [".zshenv", ".zprofile", ".zshrc", ".zlogin"] {
         let own = own.join(name);
-        let text = format!("[ -f '{}' ] && . '{}'\nexport PATH='{}':\"$PATH\"\n", own.display(), own.display(), bin.display());
+        let text = format!("[ -f '{}' ] && . '{}'\nexport PATH='{}':\"$PATH\"\n{again}", own.display(), own.display(), bin.display());
         std::fs::write(dir.join(name), text).unwrap();
     }
     dir.to_owned()

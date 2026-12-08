@@ -1166,6 +1166,65 @@ fn a_login_shell_whose_profile_puts_another_equipe_first_still_finds_the_variant
 }
 
 #[test]
+fn members_cannot_publish_with_the_persons_git_or_gh() {
+    // 2026-12-01: a landing-page run made a public repository and a Pages
+    // site with the person's own `gh` login. A member's git and gh get the
+    // run's own config: no credential helper, no token, no SSH key or agent.
+    let dir = scratch("publish");
+    let env = harness::no_publishing(&dir.join("publish"));
+    let isolated = |program: &str| {
+        let mut c = std::process::Command::new(program);
+        for name in harness::PUBLISH_SECRETS {
+            c.env_remove(name);
+        }
+        c.envs(env.iter().map(|(k, v)| (k, v))).current_dir(&dir).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        c
+    };
+    // git hands out no stored GitHub credential (the person's keychain helper is not read).
+    let mut fill = isolated("git").args(["credential", "fill"]).spawn().unwrap();
+    std::io::Write::write_all(fill.stdin.as_mut().unwrap(), b"protocol=https\nhost=github.com\n\n").unwrap();
+    let filled = fill.wait_with_output().unwrap();
+    assert!(!filled.status.success(), "git found a GitHub credential for the member (output withheld)");
+    let helpers = isolated("git").args(["config", "--get-all", "credential.helper"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&helpers.stdout).trim().is_empty(), "no credential helper");
+    assert_eq!(env.iter().find(|(k, _)| k == "GIT_SSH_COMMAND").map(|(_, v)| v.contains("IdentityAgent=none") && v.contains("BatchMode=yes")), Some(true));
+    // Local git still works, as the run's own identity.
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [&["init", "-q", "-b", "main"][..], &["commit", "-q", "--allow-empty", "-m", "x"]] {
+        assert!(isolated("git").args(args).current_dir(&repo).status().unwrap().success(), "git {args:?}");
+    }
+    let who = isolated("git").args(["log", "-1", "--format=%ae"]).current_dir(&repo).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&who.stdout).trim(), "quality-gate@example.com");
+    // gh is signed in nowhere (when this machine has gh at all).
+    if let Ok(status) = isolated("gh").args(["auth", "status"]).output() {
+        assert!(!status.status.success(), "gh is signed in for the member (output withheld)");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_login_shell_whose_profile_exports_a_github_token_still_has_none() {
+    let dir = scratch("zdot-token");
+    let (bin, home) = (dir.join("bin"), dir.join("home"));
+    for d in [&bin, &home] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(home.join(".zshenv"), "export GH_TOKEN=from-profile\nexport GIT_CONFIG_GLOBAL=/elsewhere\n").unwrap();
+    let zdot = harness::variant_zdotdir(&bin, &dir.join("zdot"), &home);
+    let Ok(out) = std::process::Command::new("zsh").args(["-lc", "echo \"[$GH_TOKEN]\"; echo $GIT_CONFIG_GLOBAL; echo $GH_CONFIG_DIR"]).env("ZDOTDIR", &zdot).env("HOME", &home).env("PATH", "/usr/bin:/bin").output() else {
+        let _ = std::fs::remove_dir_all(&dir);
+        return; // no zsh here
+    };
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines.first(), Some(&"[]"), "the profile's token is taken back");
+    assert!(lines.get(1).is_some_and(|l| l.starts_with(&*dir.to_string_lossy()) && l.ends_with("gitconfig")), "{said}");
+    assert!(lines.get(2).is_some_and(|l| l.ends_with("/gh")), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn bytecode_python_leaves_is_not_counted_as_changed() {
     // Running the tests writes `__pycache__/` beside the code wherever Python
     // isn't told to keep it elsewhere (CI's runners do): the grader's trace,
