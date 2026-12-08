@@ -6424,6 +6424,34 @@ fn screenshot_turn() -> String {
     format!("case \"$*\" in *\"You're on T-\"*) echo 'pretend png' > shot.png; echo 'pretend png' > built-390.png; sleep 2;; esac\n{}", answering("working on it"))
 }
 
+/// [`recording_claude`] with [`screenshot_turn`]'s turns held open while the
+/// test holds them ([`hold_turns`], held from the start): a hand-in the test
+/// makes "in the member's turn" finds the turn still running however long its
+/// checks take (the risk-batch precheck runs a process before taking it),
+/// instead of racing the turn's two seconds on a loaded machine.
+fn held_recording_claude() -> (PathBuf, PathBuf) {
+    let calls = scratch("calls");
+    let hold = calls.join("hold");
+    std::fs::write(&hold, "").unwrap();
+    let turn = format!(
+        "case \"$*\" in *\"You're on T-\"*) echo 'pretend png' > shot.png; echo 'pretend png' > built-390.png; sleep 2; i=0; while [ -e '{}' ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done;; esac\n{}",
+        hold.display(),
+        answering("working on it")
+    );
+    let record = format!("{}{turn}", RECORD_CALL.replace("{dir}", &calls.display().to_string()));
+    (fake_claude(true, &record), calls)
+}
+
+/// Hold the turns of [`held_recording_claude`] (its `recorded` folder) open again.
+fn hold_turns(recorded: &Path) {
+    std::fs::write(recorded.join("hold"), "").unwrap();
+}
+
+/// Let the turns of [`held_recording_claude`] end.
+fn release_turns(recorded: &Path) {
+    let _ = std::fs::remove_file(recorded.join("hold"));
+}
+
 /// Wait until `file` exists.
 async fn exists(file: &Path) {
     for _ in 0..LOOKS {
@@ -6673,7 +6701,7 @@ const SPEC_BODY: &str = "Per the spec in design/settings.md.";
 /// The same with the squad's design QA in `mode`, its journal set up by `setup` first.
 async fn hand_in_in_mode(mode: equipe_core::design_qa::Mode, gate: equipe_core::design_qa::GateMode, report: serde_json::Value, body: &str, setup: impl FnOnce(&Journal)) -> (Handle, UnboundedReceiver<Event>, PathBuf, PathBuf) {
     let site = repo();
-    let (claude, recorded) = recording_claude(&screenshot_turn());
+    let (claude, recorded) = held_recording_claude();
     let home = squad_home(&[&site]);
     let bin = precheck_stand_in_for(&home, mode, gate, report);
     setup(&Journal::for_squad(&home, "acme").unwrap());
@@ -6691,6 +6719,7 @@ async fn hand_in_in_mode(mode: equipe_core::design_qa::Mode, gate: equipe_core::
         "images": ["shot.png"],
         "screen_checks": ["languages", "widths", "light_dark", "large_text"],
     })).await;
+    release_turns(&recorded);
     assert!(!handed.is_error, "{handed:?}");
     (handle, events, recorded, home)
 }
@@ -6787,10 +6816,11 @@ async fn with_the_gate_on_a_definite_failure_goes_back_to_its_engineer_without_a
 }
 
 /// The squad in `mode` with `report` standing in for the precheck, T-1 started on the frontend, and its
-/// `submit_for_review` answer — before any assertion on it.
+/// `submit_for_review` answer — before any assertion on it. T-1's turn is held open
+/// until the test lets it end ([`release_turns`]).
 async fn submit_in_mode(mode: equipe_core::design_qa::Mode, gate: equipe_core::design_qa::GateMode, report: serde_json::Value) -> (Handle, UnboundedReceiver<Event>, PathBuf, PathBuf, ToolResult) {
     let site = repo();
-    let (claude, recorded) = recording_claude(&screenshot_turn());
+    let (claude, recorded) = held_recording_claude();
     let home = squad_home(&[&site]);
     let bin = precheck_stand_in_for(&home, mode, gate, report);
     let (handle, mut events) = runtime::start(Config { equipe_binary: Some(bin), ..config(&claude, &home, false) });
@@ -6841,6 +6871,7 @@ async fn in_risk_batch_a_definite_failure_is_refused_in_the_engineers_own_turn_a
         "screen_checks": ["languages", "widths", "light_dark", "large_text"],
         "waive_findings": "The clipped label is a decorative badge; its full text is in aria-label.",
     })).await;
+    release_turns(&recorded);
     assert!(!waived.is_error, "{waived:?}");
     // A designer is needed now: only now its design QA ticket, with the run and report moved to it.
     let qa = until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 2, .. })).await;
@@ -6869,7 +6900,8 @@ async fn in_risk_batch_a_definite_failure_is_refused_in_the_engineers_own_turn_a
 #[tokio::test]
 async fn in_risk_batch_a_clean_precheck_before_the_hand_in_is_reused_after_it() {
     use equipe_core::design_qa::{GateMode, Mode};
-    let (handle, mut events, _recorded, home, handed) = submit_in_mode(Mode::RiskBatch, GateMode::Shadow, precheck_report(true, serde_json::json!([]))).await;
+    let (handle, mut events, recorded, home, handed) = submit_in_mode(Mode::RiskBatch, GateMode::Shadow, precheck_report(true, serde_json::json!([]))).await;
+    release_turns(&recorded);
     assert!(!handed.is_error && handed.text.contains("Handed in T-1"), "{handed:?}");
     // Its precheck after the hand-in ran on the tree its commit holds: the run before it is reused, nothing rendered twice.
     until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::Review)).await;
@@ -6943,7 +6975,7 @@ fn first_version_report() -> serde_json::Value {
 #[tokio::test]
 async fn a_first_version_a_designer_sent_back_is_rechecked_by_its_precheck_not_another_designer_round() {
     use equipe_core::design_qa::{GateMode, Mode};
-    let (handle, mut events, _recorded, home) = hand_in_in_mode(Mode::RiskBatch, GateMode::Shadow, first_version_report(), "Build the booking site.", |_| {}).await;
+    let (handle, mut events, recorded, home) = hand_in_in_mode(Mode::RiskBatch, GateMode::Shadow, first_version_report(), "Build the booking site.", |_| {}).await;
     // Round 1: new screens, a designer looks now.
     until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 2, .. })).await;
     let run = Journal::for_squad(&home, "acme").unwrap().design_qa_run(2).unwrap();
@@ -6951,6 +6983,8 @@ async fn a_first_version_a_designer_sent_back_is_rechecked_by_its_precheck_not_a
     let sent = tool(&handle, "designer", "design_qa", serde_json::json!({ "verdict": "changes", "findings": "One real defect.", "checked": ["390"], "blockers": ["The two choice cards in the booking form show no text."] })).await;
     assert!(!sent.is_error, "{sent:?}");
     let again = until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
+    // Its turn held open for the hand-in below, which its precheck runs before taking.
+    hold_turns(&recorded);
     let Some(Event::WorkStarted { workspace: Some(ws), .. }) = again.last() else { panic!("{again:#?}") };
     // Round 2: fixed (a new commit) and handed in again. The same new screens were seen on round 1: no second designer turn.
     std::fs::write(ws.path.join("choice-cards.txt"), "labels drawn").unwrap();
@@ -6963,6 +6997,7 @@ async fn a_first_version_a_designer_sent_back_is_rechecked_by_its_precheck_not_a
         "images": ["shot.png"],
         "screen_checks": ["languages", "widths", "light_dark", "large_text"],
     })).await;
+    release_turns(&recorded);
     assert!(!handed.is_error, "{handed:?}");
     let seen = until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::Review && ticket.design_qa.is_none())).await;
     assert!(!seen.iter().any(|e| matches!(e, Event::WorkStarted { ticket: 3, .. })), "no second designer round");
