@@ -116,6 +116,23 @@ is not resumed by its answer.
 With the switch off nothing of a change is read for it and nothing is sent: the review rule is exactly what it is
 without it (above). The platform holds its own switches; the engine's only decides whether it asks.
 
+## Levers behind a switch (off by default)
+
+`cost_levers::Lever`: each is its own switch, on a hosted team that builds directly, read at each turn like the cheap
+builder's: `1` (or `0`) in the team machine's home folder file, else the fleet's environment, else off. With a switch
+off nothing changes. A call a lever shaped carries `x-equipe-lever` (its codes, comma-separated) in the ledger, so the
+platform's report can tell it fired and what those calls cost.
+
+| lever | code | team file | fleet env | what it does |
+|---|---|---|---|---|
+| PM notes for the person | `pm_quiet` | `~/.equipe-pm-quiet` | `EQUIPE_PM_QUIET` | The person's waits gone stale reach the PM with its next turn, not in a turn of their own: they ask nothing of the PM, and the person has equipe's notices and escalations for them already. The turn that reads them is tagged. |
+| Everyday tools up front | `tools_loaded` | `~/.equipe-tools-loaded` | `EQUIPE_TOOLS_LOADED` | A builder's or reviewer's lane gets the few board tools it uses on nearly every ticket (`cost_levers::preloaded_tools`: the hand-in, its estimate and notes; a reviewer's verdict) in its prompt from the first call (`equipe mcp --preload` marks them `anthropic/alwaysLoad`), instead of behind Claude Code's tool search, which spends a whole call, the conversation read again, to fetch each. The rest of the board stays behind the search: it is about 16k tokens, re-read on every call. |
+| Earlier compaction | `early_compact` | `~/.equipe-early-compact` | `EQUIPE_EARLY_COMPACT` | A builder's or reviewer's lane compacts its conversation at 100k tokens (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`) instead of near the model's whole window, so a long lane's later calls re-read less. The designer's lanes, the PM and desks are left as they are. The most likely of the three to cost quality: a compacted lane works from a summary. |
+
+Measurement, not a switch: a PM wake's cause (`x-equipe-wake`) is read from the wake's own words. What equipe gathered
+for the PM since its last turn rides along with whatever woke it, and its hand-ins and landings no longer make a
+routine or a failure count as `hand_in`; a turn that is only that briefing is `briefing`.
+
 ## Tried and not applied
 
 - **Routine screens on the standard tier (Sonnet) when a hosted team's ticket names the fixed stack.** Cost per

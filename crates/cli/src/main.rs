@@ -269,6 +269,9 @@ enum Command {
         /// A light design QA session: only its few tools (`design_qa`, `design_review`, `qa_pictures`, `comment`)
         #[arg(long, hide = true)]
         qa_lite: bool,
+        /// A lane whose everyday board tools load up front, not behind the engine's tool search (`cost_levers::Lever::ToolsLoaded`)
+        #[arg(long, hide = true)]
+        preload: bool,
         /// The ticket run this server serves (`session:ticket:generation`):
         /// every call says it, and the daemon takes a call that changes the
         /// ticket only from the run that holds it now
@@ -932,9 +935,9 @@ async fn run(cli: Cli) -> ExitCode {
             }
         }
         Command::Mcp { action: Some(action), .. } => mcp_action(action).await,
-        Command::Mcp { action: None, server, squad: Some(squad), member: Some(member), role: Some(role), home: Some(home), helpers, branding, qa_lite, run } => {
+        Command::Mcp { action: None, server, squad: Some(squad), member: Some(member), role: Some(role), home: Some(home), helpers, branding, qa_lite, preload, run } => {
             let run = run.as_deref().and_then(protocol::rpc::RunKey::parse);
-            serve_mcp(&server, squad, member, role, home, helpers, branding, qa_lite, run).await
+            serve_mcp(&server, squad, member, role, home, helpers, branding, qa_lite, preload, run).await
         }
         Command::Mcp { .. } => Err(Failure::new(t!("mcp.usage"))),
         // Answered in `main`, before anything starts.
@@ -1043,7 +1046,7 @@ async fn run(cli: Cli) -> ExitCode {
 /// `equipe mcp`: a member's board tools, as a stdio MCP server. Every call goes
 /// to the daemon, which decides; stdout carries only the protocol.
 #[allow(clippy::too_many_arguments)]
-async fn serve_mcp(server: &str, squad: String, member: String, role: String, home: std::path::PathBuf, helpers: bool, branding: bool, qa_lite: bool, run: Option<protocol::rpc::RunKey>) -> CmdResult {
+async fn serve_mcp(server: &str, squad: String, member: String, role: String, home: std::path::PathBuf, helpers: bool, branding: bool, qa_lite: bool, preload: bool, run: Option<protocol::rpc::RunKey>) -> CmdResult {
     use equipe_core::mcp::{self, Step};
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
@@ -1060,6 +1063,9 @@ async fn serve_mcp(server: &str, squad: String, member: String, role: String, ho
         let mut tools = equipe_core::helpers::with_board(&role, helpers);
         if branding && role == "designer" {
             tools.push(equipe_core::board::design_tools_tool());
+        }
+        if preload {
+            equipe_core::cost_levers::mark_preloaded(&role, &mut tools);
         }
         (mcp::BOARD, tools)
     };

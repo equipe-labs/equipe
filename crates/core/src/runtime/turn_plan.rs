@@ -70,6 +70,19 @@ pub(super) fn with_server_notes(charter: String, outside: &[(McpServer, Credenti
     }
 }
 
+/// A Claude Code `--mcp-config` whose board server marks the lane's everyday tools to load up front
+/// (`equipe mcp --preload`, [`crate::cost_levers::Lever::ToolsLoaded`]); unchanged if it can't be read.
+pub(super) fn with_preload(config: &str) -> String {
+    let Ok(mut v) = serde_json::from_str::<Value>(config) else { return config.to_owned() };
+    match v["mcpServers"][MCP_SERVER]["args"].as_array_mut() {
+        Some(args) => {
+            args.push(json!("--preload"));
+            v.to_string()
+        }
+        None => config.to_owned(),
+    }
+}
+
 /// The MCP servers a member with the board's tools gets this turn: equipe's
 /// own (the board, and the browser, desktop, design and phone where it has
 /// them) and the squad's outside servers, through equipe's proxy.
@@ -588,6 +601,32 @@ mod tests {
         for name in [MCP_SERVER, browser::SERVER, "browser_work", DESKTOP_SERVER, DESIGN_SERVER, crate::phone::SERVER, "linear"] {
             assert!(claude.iter().any(|k| *k == name), "{name} missing from {claude:?}");
         }
+    }
+
+    #[test]
+    fn a_lane_under_the_tools_lever_asks_its_board_server_to_preload() {
+        let m = member("engineer", "engineer");
+        let servers = Servers {
+            binary: Path::new("/opt/equipe"),
+            squad: "acme",
+            member: &m,
+            home: Path::new("/home/equipe"),
+            branding: false,
+            lite: false,
+            run: Some("7:3:1"),
+            browser: Some(9222),
+            profile_browsers: &[],
+            desktop: false,
+            design: None,
+            phone: false,
+            outside: &[],
+        };
+        let plain: Value = serde_json::from_str(&servers.claude_config()).unwrap();
+        let preloaded: Value = serde_json::from_str(&with_preload(&servers.claude_config())).unwrap();
+        assert_eq!(preloaded[MCP_SERVER]["args"], Value::Null, "still under mcpServers");
+        assert_eq!(preloaded["mcpServers"][MCP_SERVER]["args"].as_array().and_then(|a| a.last()), Some(&json!("--preload")));
+        assert_eq!(preloaded["mcpServers"][browser::SERVER], plain["mcpServers"][browser::SERVER], "other servers as they were");
+        assert_eq!(with_preload("not json"), "not json");
     }
 
     #[test]

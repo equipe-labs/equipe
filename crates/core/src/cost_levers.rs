@@ -152,6 +152,133 @@ pub fn review_judge() -> bool {
     cheap_builder_said(home.and_then(|h| std::fs::read_to_string(h.join(REVIEW_JUDGE_FILE)).ok()).as_deref(), std::env::var(REVIEW_JUDGE_ENV).ok().as_deref())
 }
 
+/// A cost lever behind a switch of its own, off unless turned on, on a hosted team that builds directly
+/// (docs/COST-LEVERS.md "Levers behind a switch"). Each is switched like [`cheap_builder`]: `1` or `0` in the team
+/// machine's file ([`Lever::file`], read at each turn, no restart), else the fleet's environment ([`Lever::env`]). A
+/// call a lever shaped says so in the ledger ([`lever_header`]), so the platform's report can tell that it fired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lever {
+    /// A PM note that asks nothing of the PM, only of the person (the person's waits gone stale), goes with the PM's
+    /// next turn instead of starting one of its own: the person is told those by equipe's own notices already.
+    PmQuiet,
+    /// The board tools a lane uses on nearly every ticket ([`preloaded_tools`]) come in its prompt up front instead of
+    /// behind Claude Code's tool search, which spends a whole call (the conversation read again) to fetch each.
+    ToolsLoaded,
+    /// A builder's or checker's lane compacts its conversation at [`EARLY_COMPACT_WINDOW`] tokens instead of near the
+    /// model's whole window: every later call re-reads less.
+    EarlyCompact,
+}
+
+impl Lever {
+    pub const ALL: [Lever; 3] = [Lever::PmQuiet, Lever::ToolsLoaded, Lever::EarlyCompact];
+
+    /// Its code in the ledger's `x-equipe-lever` (the gateway keeps only these).
+    pub fn code(self) -> &'static str {
+        match self {
+            Lever::PmQuiet => "pm_quiet",
+            Lever::ToolsLoaded => "tools_loaded",
+            Lever::EarlyCompact => "early_compact",
+        }
+    }
+
+    /// The fleet's switch, in the daemon's environment.
+    pub fn env(self) -> &'static str {
+        match self {
+            Lever::PmQuiet => "EQUIPE_PM_QUIET",
+            Lever::ToolsLoaded => "EQUIPE_TOOLS_LOADED",
+            Lever::EarlyCompact => "EQUIPE_EARLY_COMPACT",
+        }
+    }
+
+    /// One team's switch, in the team machine's home folder; it wins over the environment.
+    pub fn file(self) -> &'static str {
+        match self {
+            Lever::PmQuiet => ".equipe-pm-quiet",
+            Lever::ToolsLoaded => ".equipe-tools-loaded",
+            Lever::EarlyCompact => ".equipe-early-compact",
+        }
+    }
+
+    /// Whether it is on for this team: a hosted team that builds directly, and its switch says on.
+    pub fn on(self) -> bool {
+        if !direct() {
+            return false;
+        }
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        cheap_builder_said(home.and_then(|h| std::fs::read_to_string(h.join(self.file())).ok()).as_deref(), std::env::var(self.env()).ok().as_deref())
+    }
+}
+
+/// The ledger line for the levers that shaped a turn's calls: `None` when none did.
+pub fn lever_header(levers: &[Lever]) -> Option<String> {
+    (!levers.is_empty()).then(|| format!("x-equipe-lever: {}", levers.iter().map(|l| l.code()).collect::<Vec<_>>().join(",")))
+}
+
+/// What marks a PM note [`Lever::PmQuiet`] held for the PM's next turn, in its briefing: that turn's calls say the
+/// lever fired.
+pub const QUIET_MARK: &str = "Kept for your next message, no turn of its own:";
+
+/// The board tools a lane in `role` uses on nearly every ticket, loaded up front under [`Lever::ToolsLoaded`]: the
+/// hand-in and its estimate and notes for a builder, the verdict for a reviewer. Few on purpose: every tool loaded is
+/// re-read on every call, and the board's whole list is about 16k tokens. The PM's conversation is not a lane.
+pub fn preloaded_tools(role: &str) -> &'static [&'static str] {
+    match crate::roles::canonical(role) {
+        r if r == roles::PM => &[],
+        "qa" | roles::SECURITY => &["review_verdict", "comment"],
+        r if roles::builds(r) => &["submit_for_review", "estimate", "comment"],
+        _ => &[],
+    }
+}
+
+/// Claude Code's mark that keeps an MCP tool out of its tool search, in the prompt from the first call.
+pub const ALWAYS_LOAD: &str = "anthropic/alwaysLoad";
+
+/// `tools` (the board's, as its server lists them) with [`preloaded_tools`] of `role` marked [`ALWAYS_LOAD`].
+pub fn mark_preloaded(role: &str, tools: &mut [serde_json::Value]) {
+    let names = preloaded_tools(role);
+    for tool in tools.iter_mut().filter(|t| t["name"].as_str().is_some_and(|n| names.contains(&n))) {
+        tool["_meta"][ALWAYS_LOAD] = serde_json::Value::Bool(true);
+    }
+}
+
+/// The context size, in tokens, at which a lane compacts under [`Lever::EarlyCompact`]. Hosted lanes average 70-80k
+/// tokens a call, so only long lanes reach it; Claude Code's own point is near the model's whole window.
+pub const EARLY_COMPACT_WINDOW: u32 = 100_000;
+
+/// Claude Code's environment for [`Lever::EarlyCompact`].
+pub fn early_compact_env() -> (String, String) {
+    ("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_owned(), EARLY_COMPACT_WINDOW.to_string())
+}
+
+/// Which levers shape a lane in `role` of `kind`, from whether each is on (`on`): [`Lever::ToolsLoaded`] for a lane
+/// with tools to preload, [`Lever::EarlyCompact`] for a builder's or checker's lane. The PM, desks, a designer's lanes
+/// and design QA keep everything as it is: the designer's long look at its own pictures is the work.
+pub fn lane_levers(kind: TurnKind, role: &str, on: impl Fn(Lever) -> bool) -> Vec<Lever> {
+    if kind != TurnKind::Ticket || role == roles::PM || role == "designer" {
+        return Vec::new();
+    }
+    let mut levers = Vec::new();
+    if !preloaded_tools(role).is_empty() && on(Lever::ToolsLoaded) {
+        levers.push(Lever::ToolsLoaded);
+    }
+    if on(Lever::EarlyCompact) {
+        levers.push(Lever::EarlyCompact);
+    }
+    levers
+}
+
+/// Why a PM turn nobody spoke for ran, read from the words of the wake itself: what equipe gathered for the PM since
+/// its last turn (`[equipe: since your last turn — ...]`, a hand-in or a landing among it) rides along with whatever
+/// woke it and is left out, so a routine with a hand-in in its briefing counts as the routine. A turn that is only its
+/// briefing is `briefing`.
+pub fn turn_wake_cause(prompt: &str) -> &'static str {
+    const BRIEFING: &str = "[equipe: since your last turn";
+    let Some(at) = prompt.find(BRIEFING) else { return wake_cause(prompt) };
+    let end = prompt[at..].find("]\n\n").map_or(prompt.len(), |e| at + e + 3);
+    let rest = format!("{}{}", &prompt[..at], &prompt[end..]);
+    if rest.trim().is_empty() { "briefing" } else { wake_cause(&rest) }
+}
+
 /// [`cheap_builder`]'s switch (and [`review_judge`]'s): the team's file when it says on or off, else the fleet's
 /// environment, else off.
 fn cheap_builder_said(file: Option<&str>, env: Option<&str>) -> bool {
@@ -588,6 +715,65 @@ mod tests {
         assert!(cheap_builder_said(Some("on\n"), Some("0")), "one team turned on under a fleet that is off");
         assert!(!cheap_builder_said(Some("0"), Some("1")), "one team kept off under a fleet that is on");
         assert!(cheap_builder_said(Some("?"), Some("yes")), "a file that says neither leaves it to the fleet");
+    }
+
+    #[test]
+    fn levers_are_off_unless_switched_and_say_so_in_the_ledger() {
+        // The same switch as the cheap builder's: a team's file wins over the fleet, off when neither says.
+        assert!(!cheap_builder_said(None, None));
+        for l in Lever::ALL {
+            assert!(l.code().len() <= 24 && l.code().chars().all(|c| c.is_ascii_lowercase() || c == '_'), "the gateway keeps its own list: {}", l.code());
+            assert!(l.env().starts_with("EQUIPE_") && l.file().starts_with(".equipe-"));
+        }
+        assert_eq!(lever_header(&[]), None);
+        assert_eq!(lever_header(&[Lever::ToolsLoaded, Lever::EarlyCompact]).as_deref(), Some("x-equipe-lever: tools_loaded,early_compact"));
+        assert_eq!(lever_header(&[Lever::PmQuiet]).as_deref(), Some("x-equipe-lever: pm_quiet"));
+    }
+
+    #[test]
+    fn a_lane_preloads_only_the_board_tools_it_uses_on_nearly_every_ticket() {
+        for role in ["engineer", "frontend", "backend", "mobile", "qa", "security"] {
+            let names = preloaded_tools(role);
+            assert!(!names.is_empty(), "{role}");
+            let mut tools = crate::board::tools_for(role);
+            for name in names {
+                assert!(tools.iter().any(|t| t["name"] == *name), "{role} has no {name}");
+            }
+            mark_preloaded(role, &mut tools);
+            let marked: Vec<&str> = tools.iter().filter(|t| t["_meta"][ALWAYS_LOAD] == true).filter_map(|t| t["name"].as_str()).collect();
+            assert_eq!(marked.len(), names.len(), "{role}: {marked:?}");
+            // Few on purpose: a small part of the board's list, which is re-read on every call.
+            let all = serde_json::to_string(&tools).unwrap().len();
+            let kept: usize = tools.iter().filter(|t| t["_meta"][ALWAYS_LOAD] == true).map(|t| serde_json::to_string(t).unwrap().len()).sum();
+            assert!(kept * 4 < all, "{role}: {kept} of {all} characters loaded up front");
+        }
+        assert!(preloaded_tools("pm").is_empty(), "the PM's conversation is not a lane");
+        assert!(preloaded_tools("designer").is_empty(), "a designer's lane is its own kind (design), left as it is");
+    }
+
+    #[test]
+    fn lane_levers_shape_builders_and_checkers_lanes_only() {
+        let all = |_| true;
+        assert_eq!(lane_levers(TurnKind::Ticket, "engineer", all), vec![Lever::ToolsLoaded, Lever::EarlyCompact]);
+        assert_eq!(lane_levers(TurnKind::Ticket, "qa", all), vec![Lever::ToolsLoaded, Lever::EarlyCompact]);
+        assert_eq!(lane_levers(TurnKind::Ticket, "engineer", |l| l == Lever::EarlyCompact), vec![Lever::EarlyCompact]);
+        assert!(lane_levers(TurnKind::Ticket, "engineer", |_| false).is_empty(), "off: nothing changes");
+        for kind in [TurnKind::Pm, TurnKind::PmWake, TurnKind::Desk, TurnKind::Design, TurnKind::DesignQa] {
+            assert!(lane_levers(kind, "engineer", all).is_empty(), "{kind:?}");
+        }
+        assert_eq!(early_compact_env(), ("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_owned(), "100000".to_owned()));
+    }
+
+    #[test]
+    fn a_wake_is_told_by_its_own_words_not_the_briefing_riding_with_it() {
+        let briefing = "[equipe: since your last turn —\n- T-3 handed in: the booking form\n- T-4 landed]\n\n";
+        assert_eq!(turn_wake_cause(&format!("{briefing}[Routine · Weekly check-in] look at the week")), "routine");
+        assert_eq!(turn_wake_cause(&format!("{briefing}[equipe: main is red: the build fails]")), "failure");
+        assert_eq!(turn_wake_cause(briefing), "briefing");
+        assert_eq!(turn_wake_cause("[equipe: T-4 is handed in and ready for you. Check it]"), "ready_to_accept");
+        assert_eq!(turn_wake_cause(&format!("[equipe: previewing x]\n\n{briefing}[equipe self-watch] stalled")), "self_watch");
+        // Before: the hand-in in the briefing was taken as the cause.
+        assert_eq!(wake_cause(&format!("{briefing}[Routine · Weekly check-in]")), "hand_in");
     }
 
     #[test]
