@@ -11714,10 +11714,16 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                     ticket.status = TicketStatus::Proposed;
                 }
                 // The product it is for: as its maker names it, else as the person's request or the ticket it came of says.
+                // Work that serves a request takes the request's product, or the ticket of that request it came of —
+                // never the one its maker happened to be on: a PM busy with one product's ticket filed another
+                // product's request under it (CCB, 2026-12-08).
                 let working = self.sessions.get(&id).and_then(|s| s.work.as_ref().map(|w| w.ticket));
                 ticket.app = match board::arg_str(&args, "app").map(str::trim).filter(|a| !a.is_empty()) {
                     Some(app) => Some(crate::requests::app_name(app).ok_or_else(|| format!("`app` is a product's app name, like fern-studio — not {app}."))?),
-                    None => self.app_for(&squad, serving.map(|(r, _, _)| r), serving.and_then(|(_, parent, _)| parent).or(working)),
+                    None => match serving {
+                        Some((request, parent, _)) => self.app_for(&squad, Some(request), parent),
+                        None => self.app_for(&squad, None, working),
+                    },
                 };
                 let journal = self.journal(&squad).ok_or("The board can't be opened.")?;
                 let new_id = journal.create_ticket(&ticket).map_err(|e| e.to_string())?;
@@ -11831,6 +11837,20 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                     let other = args.as_object().is_some_and(|o| o.keys().any(|k| k != "id" && k != "plan_title"));
                     if !other {
                         return Ok(format!("R-{request}'s plan is now called “{name}”."));
+                    }
+                }
+                // The product it is for, corrected at any status: a ticket filed under the wrong product moves every
+                // note, card and check about it to the wrong project (CCB, 2026-12-08).
+                if let Some(app) = board::arg_str(&args, "app").map(str::trim).filter(|a| !a.is_empty()) {
+                    let app = crate::requests::app_name(app).ok_or_else(|| format!("`app` is a product's app name, like fern-studio — not {app}."))?;
+                    let journal = self.journal(&squad).ok_or("The board can't be opened.")?;
+                    journal.correct_ticket_app(ticket_id, &app).map_err(|e| e.to_string())?;
+                    if let Some(ticket) = journal.ticket(ticket_id).ok().flatten() {
+                        self.publish(Event::TicketChanged { squad: squad.clone(), ticket });
+                    }
+                    let other = args.as_object().is_some_and(|o| o.keys().any(|k| k != "id" && k != "app"));
+                    if !other {
+                        return Ok(format!("T-{ticket_id} is now for {app}."));
                     }
                 }
                 // Held for the person's yes, or let go, at any status still open.

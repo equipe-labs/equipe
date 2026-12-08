@@ -329,6 +329,24 @@ async fn work_asked_for_with_a_project_picked_is_for_that_product_and_says_when_
     let odd = tool(&handle, "pm", "create_ticket", json!({ "title": "Tidy more", "body": "-", "owner": "pm", "kind": "task", "app": "Docs Site", "request": 0 })).await;
     assert!(odd.is_error && odd.text.contains("app name"), "{odd:?}");
 
+    // Work for another request, written with no project picked, is not for the product its maker happens to be on
+    // (CCB, 2026-12-08: another product's fix filed under the one the PM was busy with).
+    // The person puts it on the board themselves, with no project picked: a request of its own (R-2).
+    let draft = TicketDraft { title: "Put the other app on my phone".into(), body: "-".into(), ..Default::default() };
+    handle.send(Command::CreateTicket { squad: "acme".into(), draft });
+    until(&mut events, |e| matches!(e, Event::RequestChanged { .. })).await;
+    let other = tool_on(&handle, "frontend", 1, "create_ticket", json!({ "title": "Phone preview of the other app", "body": "-", "owner": "qa", "kind": "task", "request": 2, "separate_why": "Another request" })).await;
+    assert!(!other.is_error && other.text.contains("R-2"), "{other:?}");
+    let id = other.text.split("T-").nth(1).and_then(|x| x.split(|c: char| !c.is_ascii_digit()).next()).and_then(|n| n.parse::<u32>().ok()).expect("its number");
+    assert_eq!(ticket(id).await.app, None, "{other:?}");
+
+    // Filed under the wrong product: the PM corrects it, at any status.
+    let fixed = tool(&handle, "pm", "update_ticket", json!({ "id": 1, "app": "oak-books" })).await;
+    assert!(!fixed.is_error && fixed.text.contains("oak-books"), "{fixed:?}");
+    assert_eq!(ticket(1).await.app.as_deref(), Some("oak-books"));
+    let bad = tool(&handle, "pm", "update_ticket", json!({ "id": 1, "app": "Oak Books" })).await;
+    assert!(bad.is_error && bad.text.contains("app name"), "{bad:?}");
+
     handle.shutdown().await;
 }
 

@@ -2248,7 +2248,7 @@ impl Journal {
             "UPDATE tickets SET title = ?1, body = ?2, status = ?3, owner = ?4, assignee = ?5, project = ?6,
                                 depends_on = ?7, branch = ?8, note = ?9, updated_at = ?10, merged = ?12, kind = ?13,
                                 off_main = ?14, priority = ?15, rank = ?16, remaining = ?17, images = ?18, design_qa = ?19, plan = ?20, label = ?21,
-                                app = COALESCE(?22, app), summary = ?23, extra = ?24,
+                                app = COALESCE(app, ?22), summary = ?23, extra = ?24,
                                 started_at = CASE WHEN started_at IS NULL AND ?3 = 'in_progress' THEN ?10 ELSE started_at END
              WHERE id = ?11",
             params![
@@ -2279,6 +2279,12 @@ impl Journal {
             ],
         )?;
         Ok(())
+    }
+
+    /// The product ticket `id` is for ([`Ticket::app`]), replacing a wrong one
+    /// (`update_ticket`'s `app`). Whether the ticket exists.
+    pub fn correct_ticket_app(&self, id: TicketId, app: &str) -> Result<bool> {
+        Ok(self.conn.execute("UPDATE tickets SET app = ?1 WHERE id = ?2", params![app, id])? > 0)
     }
 
     /// The product ticket `id` is for ([`Ticket::app`]), when it has none yet.
@@ -4910,6 +4916,12 @@ mod tests {
         j.create_ticket(&ticket("Copy")).unwrap();
         assert!(j.set_ticket_app(2, "fern-studio").unwrap());
         assert_eq!(j.ticket(2).unwrap().unwrap().app.as_deref(), Some("fern-studio"));
+        // Filed under the wrong product: the PM corrects it, and a copy saved from before the correction keeps it.
+        let stale = j.ticket(2).unwrap().unwrap();
+        assert!(j.correct_ticket_app(2, "oak-books").unwrap());
+        j.save_ticket(&stale).unwrap();
+        assert_eq!(j.ticket(2).unwrap().unwrap().app.as_deref(), Some("oak-books"));
+        assert!(!j.correct_ticket_app(999, "oak-books").unwrap());
     }
 
     #[test]
