@@ -1186,6 +1186,9 @@ fn fake_stops() -> Vec<equipe_core::protocol::requests::Stop> {
         refused: 6,
         all: false,
         keep: vec![],
+        app: None,
+        kinds: vec![],
+        except: vec![],
     }]
 }
 
