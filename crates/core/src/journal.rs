@@ -2242,13 +2242,16 @@ impl Journal {
         Ok(id as TicketId)
     }
 
-    /// Write a ticket's fields back.
+    /// Write a ticket's fields back. Never its product ([`Ticket::app`]): that is
+    /// written only by `create_ticket`, [`Journal::set_ticket_app`] and
+    /// [`Journal::correct_ticket_app`], so a copy of the ticket read before a
+    /// correction or a clear never writes the old product back.
     pub fn save_ticket(&self, t: &Ticket) -> Result<()> {
         self.conn.execute(
             "UPDATE tickets SET title = ?1, body = ?2, status = ?3, owner = ?4, assignee = ?5, project = ?6,
                                 depends_on = ?7, branch = ?8, note = ?9, updated_at = ?10, merged = ?12, kind = ?13,
                                 off_main = ?14, priority = ?15, rank = ?16, remaining = ?17, images = ?18, design_qa = ?19, plan = ?20, label = ?21,
-                                app = COALESCE(app, ?22), summary = ?23, extra = ?24,
+                                summary = ?22, extra = ?23,
                                 started_at = CASE WHEN started_at IS NULL AND ?3 = 'in_progress' THEN ?10 ELSE started_at END
              WHERE id = ?11",
             params![
@@ -2273,7 +2276,6 @@ impl Journal {
                 t.design_qa,
                 t.plan,
                 t.label.map(|l| l.key()),
-                t.app,
                 t.summary,
                 t.extra,
             ],
@@ -4924,6 +4926,27 @@ mod tests {
         assert!(!j.correct_ticket_app(999, Some("oak-books")).unwrap());
         assert!(j.correct_ticket_app(2, None).unwrap());
         assert_eq!(j.ticket(2).unwrap().unwrap().app, None);
+    }
+
+    #[test]
+    fn a_cleared_product_stays_cleared_when_a_copy_from_before_is_saved() {
+        let home = temp_home();
+        let j = Journal::for_squad(&home, "acme").unwrap();
+        j.create_ticket(&Ticket { app: Some("fern-studio".into()), ..ticket("Logo") }).unwrap();
+        let mut stale = j.ticket(1).unwrap().unwrap();
+        assert_eq!(stale.app.as_deref(), Some("fern-studio"));
+        // The PM clears the product (update_ticket `app: "none"`); a lane still holds the copy from before.
+        assert!(j.correct_ticket_app(1, None).unwrap());
+        stale.status = TicketStatus::InProgress;
+        j.save_ticket(&stale).unwrap();
+        let t = j.ticket(1).unwrap().unwrap();
+        assert_eq!(t.app, None, "the old copy never brings the cleared product back");
+        assert_eq!(t.status, TicketStatus::InProgress, "its other fields are saved");
+        // Nor does a copy naming another product: only set_ticket_app / correct_ticket_app write it.
+        j.save_ticket(&Ticket { app: Some("oak-books".into()), ..t }).unwrap();
+        assert_eq!(j.ticket(1).unwrap().unwrap().app, None);
+        assert!(j.set_ticket_app(1, "oak-books").unwrap(), "an empty product can be set again");
+        assert_eq!(j.ticket(1).unwrap().unwrap().app.as_deref(), Some("oak-books"));
     }
 
     #[test]
