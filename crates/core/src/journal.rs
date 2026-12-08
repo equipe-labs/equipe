@@ -2281,9 +2281,9 @@ impl Journal {
         Ok(())
     }
 
-    /// The product ticket `id` is for ([`Ticket::app`]), replacing a wrong one
-    /// (`update_ticket`'s `app`). Whether the ticket exists.
-    pub fn correct_ticket_app(&self, id: TicketId, app: &str) -> Result<bool> {
+    /// The product ticket `id` is for ([`Ticket::app`]), replacing a wrong one,
+    /// or none (`update_ticket`'s `app`). Whether the ticket exists.
+    pub fn correct_ticket_app(&self, id: TicketId, app: Option<&str>) -> Result<bool> {
         Ok(self.conn.execute("UPDATE tickets SET app = ?1 WHERE id = ?2", params![app, id])? > 0)
     }
 
@@ -4918,10 +4918,12 @@ mod tests {
         assert_eq!(j.ticket(2).unwrap().unwrap().app.as_deref(), Some("fern-studio"));
         // Filed under the wrong product: the PM corrects it, and a copy saved from before the correction keeps it.
         let stale = j.ticket(2).unwrap().unwrap();
-        assert!(j.correct_ticket_app(2, "oak-books").unwrap());
+        assert!(j.correct_ticket_app(2, Some("oak-books")).unwrap());
         j.save_ticket(&stale).unwrap();
         assert_eq!(j.ticket(2).unwrap().unwrap().app.as_deref(), Some("oak-books"));
-        assert!(!j.correct_ticket_app(999, "oak-books").unwrap());
+        assert!(!j.correct_ticket_app(999, Some("oak-books")).unwrap());
+        assert!(j.correct_ticket_app(2, None).unwrap());
+        assert_eq!(j.ticket(2).unwrap().unwrap().app, None);
     }
 
     #[test]
