@@ -148,7 +148,7 @@ pub fn drawn_on<'a>(tokens: &'a [Token], token: &Token) -> Option<&'a Token> {
 /// the background.
 pub fn measure(tokens: &[Token], token: &Token, mode: Option<&str>, dark: bool) -> Option<f64> {
     let own = color(token.value_in(mode))?;
-    let (base, ink) = if dark { (Color::rgb(0x0A0A0C), Color::rgb(0xEFEDE7)) } else { (Color::WHITE, Color::rgb(0x15161A)) };
+    let (base, ink) = if dark { (Color::rgb(0x0A0A0C), Color::rgb(0xECECEC)) } else { (Color::WHITE, Color::rgb(0x0D0D0D)) };
     let bg = background(tokens, mode, base);
     if let Some(under) = sibling_fill(tokens, token).or_else(|| drawn_on(tokens, token)).and_then(|t| color(t.value_in(mode))) {
         return Some(ratio(own, over(under, bg)));

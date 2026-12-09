@@ -128,7 +128,7 @@ fn quadrants_in_the_dark(svg: &str) -> String {
         ("\"#f6f6ff\"", "\"#1e2026\""),
         ("\"#fbfbff\"", "\"#1b1c21\""),
         ("\"#c7c7f1\"", "\"#4a4c55\""),
-        ("\"#131300\"", "\"#cfccc4\""),
+        ("\"#131300\"", "\"#cbcbcb\""),
     ];
     LIGHT_TO_DARK.iter().fold(svg.to_owned(), |svg, (light, dark)| svg.replace(light, dark))
 }
@@ -263,8 +263,8 @@ mod tests {
     fn a_flowchart_is_dressed_in_the_status_classes_and_the_themes_colours() {
         let flow = "flowchart LR\n  A(\"✓ done\"):::ok --> B(\"● going\"):::work";
         let (light, dark) = (svg(flow, false).unwrap(), svg(flow, true).unwrap());
-        assert!(light.contains("#E4EDE6") && light.contains("#1F6B33"), "ok: light tint and border");
-        assert!(dark.contains("#232D28") && dark.contains("#7FCB8E"), "ok: dark tint and border");
+        assert!(light.contains("#EDF3EF") && light.contains("#1F6B33"), "ok: light tint and border");
+        assert!(dark.contains("#2C3633") && dark.contains("#7FCB8E"), "ok: dark tint and border");
         // Classes of its own are left as they were meant; other kinds of diagram take none.
         let own = "flowchart LR\n  A:::mine --> B\n  classDef mine fill:#123456";
         assert!(svg(own, false).unwrap().contains("#123456"));
@@ -328,7 +328,7 @@ mod tests {
         for light in ["#ECECFF", "#f1f1ff", "#f6f6ff", "#fbfbff", "#131300"] {
             assert!(!dark.contains(light), "{light} left in the dark");
         }
-        assert!(dark.contains("#cfccc4"), "the axis labels in the theme's words");
+        assert!(dark.contains("#cbcbcb"), "the axis labels in the theme's words");
         assert!(svg(source, false).expect("drawn").contains("#131300"), "a light screen keeps them");
     }
 

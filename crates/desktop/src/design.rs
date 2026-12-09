@@ -196,7 +196,7 @@ pub fn light_mode(system: &DesignSystem) -> Option<&str> {
 
 /// The system's own background in light and in dark: what its logos sit on.
 pub fn backgrounds(system: &DesignSystem) -> (values::Color, values::Color) {
-    let light = contrast::background(&system.tokens, light_mode(system), values::Color::rgb(0xF6F5F1));
+    let light = contrast::background(&system.tokens, light_mode(system), values::Color::WHITE);
     let dark = match dark_mode(system) {
         Some(mode) => contrast::background(&system.tokens, Some(mode), values::Color::rgb(0x0A0A0C)),
         None => values::Color::rgb(0x0A0A0C),

@@ -65,35 +65,37 @@ Source: the brand part (§0–§7) is carried over as is from the T-144 brand gu
 ## Brand 2. Colour
 
 ### 2.1 Principles
-1. **Only two kinds of colour: the brand blue (just one) and the semantic colours.** Everything else is warm neutrals (bone·void).
+1. **Only two kinds of colour: the brand blue (just one) and the semantic colours.** Everything else is neutral grey: no ivory, cream or beige tint in either mode (owner, 2026-12-10). Bone `#EFEDE7` survives only as the mark's letter.
 2. Light and dark use the same **role names**. Only the values differ per mode.
 3. Text pairs meet WCAG 2.x AA (4.5:1), graphics (focus ring·dot·icons) 3:1 or more. A status is never told by colour alone (words·icons with it).
 4. BRAND.md's "no second accent colour" becomes "**one blue** is the only colour (+ semantic colours)" (per D2 A·B. C keeps BRAND.md as is).
 
-### 2.2 Role tokens (2.0.0 — the desktop palette as shipped, T-699)
+### 2.2 Role tokens (neutral greys since 2026-12-10 — the same as the cloud app)
 
-T-144 chose A (one blue, warm neutrals). The desktop then re-tuned that palette on screen (a lifted dark page, one
-warm neutral, a calmer blue), and tokens 2.0.0 take those values as the reference. Full list and the map to
+T-144 chose A (one blue, warm neutrals). The desktop then re-tuned that palette on screen (T-699, tokens 2.0.0). On
+2026-12-10 every grey turned neutral (owner, 2026-12-10: no ivory, a ChatGPT-like white): light mode is a pure white
+page with neutral grey surfaces, dark mode the cloud app's soft zinc base, the same values as equipe-cloud's
+`runtime/agent/theme.js`. The hues are unchanged (the light `wait` orange a hair deeper, for 4.5:1 on the selected row). Full list and the map to
 `theme.rs`: `docs/t699-palette-map.md`; every value lives in `tokens/semantic.color.{light,dark}.json`.
 
 | Role | Light | Dark | Use |
 |---|---|---|---|
-| `bg` | `#FAF9F6` | `#151513` | page·app background |
-| `side` (hover · selected) | `#F3F2EF` (`#EEEDE8` · `#E7E6E1`) | `#100F0E` (`#1C1C1A` · `#272624`) | desktop sidebar, solid row fills |
-| `surface` · `raised` | `#FFFFFF` | `#1F1E1C` | cards·sheets·fields |
-| `popover` (hover) | `#FFFFFF` (`#F2F1EE`) | `#252422` (`#2F2E2B`) | menus·popovers, solid |
-| `sunken` | `#F2F1ED` | `#1B1A19` | code·pressed surfaces |
-| `text` | `#181713` | `#F3F0E9` | titles·controls·body |
-| `prose` | `#24231F` | `#E5E2DB` | reading text — a shade softer than `text` |
-| `text-soft` | `#45443E` | `#CCC8C2` | secondary text a step above `muted` |
-| `muted` | `#62605A` | `#A2A09A` | secondary text·meta |
+| `bg` | `#FFFFFF` | `#17181C` | page·app background |
+| `side` (hover · selected) | `#F9F9F9` (`#ECECEC` · `#E3E3E3`) | `#111216` (`#1C1D22` · `#27282E`) | desktop sidebar, solid row fills |
+| `surface` · `raised` | `#FFFFFF` | `#202126` | cards·sheets·fields |
+| `popover` (hover) | `#FFFFFF` (`#F4F4F4`) | `#27282E` (`#32333A`) | menus·popovers, solid |
+| `sunken` | `#F4F4F4` | `#1C1D22` | code·pressed surfaces |
+| `text` | `#0D0D0D` | `#ECECEC` | titles·controls·body |
+| `prose` | `#1A1A1A` | `#E3E3E3` | reading text — a shade softer than `text` |
+| `text-soft` | `#363636` | `#CBCBCB` | secondary text a step above `muted` |
+| `muted` | `#5D5D5D` | `#A6A8AE` | secondary text·meta |
 | `accent` · `focus` | `#2160AB` | `#7EB8F3` | links·text buttons·selection·focus |
-| `onAccent` | `#FAF9F6` | `#151513` | text on a filled accent surface |
-| `action` (hover · pressed) | `#181713` (`#2C2B27` · `#050504`) | `#ECEAE4` (`#FFFFFF` · `#D6D3CC`) | the main button: the text colour inverted |
+| `onAccent` | `#FFFFFF` | `#17181C` | text on a filled accent surface |
+| `action` (hover · pressed) | `#0D0D0D` (`#2B2B2B` · `#050505`) | `#ECECEC` (`#FFFFFF` · `#D4D4D4`) | the main button: the text colour inverted |
 | `dot` | `#3F6FF5` | `#3F6FF5` | **the brand dot** (a logo-only graphic, not a text colour) |
-| `ok` / `work` / `wait` / `err` | `#1F6B33` / `#865901` / `#B83A0B` / `#AA2A27` | `#7FCB8E` / `#EABA67` / `#FF7A45` / `#F2857D` | done / in progress / your turn·waiting for permission / error |
+| `ok` / `work` / `wait` / `err` | `#1F6B33` / `#865901` / `#B6390B` / `#AA2A27` | `#7FCB8E` / `#EABA67` / `#FF7A45` / `#F2857D` | done / in progress / your turn·waiting for permission / error |
 | `errFill` (hover · pressed) | `#EEE0DE` (`#EBD9D7` · `#E9D2CF`) | `#352728` (`#3C2A2B` · `#442E2E`) | opaque fill behind `err` text — the soft destructive button (Deny) |
-| `tooltip` | `#232220` | `#2F2E2C` | a small dark chip in either mode; text `#F3F0E9`, hint `#A9A7A1` |
+| `tooltip` | `#232323` | `#32333A` | a small dark chip in either mode; text `#ECECEC`, hint `#A8A8A8` |
 | `line` | `rgba(0,0,0,.10)` | `rgba(255,255,255,.10)` | hairline (decoration — not subject to text contrast) |
 | `member-0…7` | OKLCH 0.49 0.12 | OKLCH 0.80 0.11 | member·project colours, one lightness so no member is louder |
 

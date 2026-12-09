@@ -7,216 +7,216 @@ The disabled state (`opacity.disabled` 0.4) is a WCAG 1.4.3 exception and is lef
 
 | Foreground | Background | Contrast | Needed | Result | Use |
 |---|---|---|---|---|---|
-| `text` #181713 | `bg` #FAF9F6 | 17.04:1 | 4.5:1 | ✅ | body text on page |
-| `text` #181713 | `surface` #FFFFFF | 17.94:1 | 4.5:1 | ✅ | text on card·field |
-| `text` #181713 | `raised` #FFFFFF | 17.94:1 | 4.5:1 | ✅ | text on popover·sheet |
-| `text` #181713 | `sunken` #F2F1ED | 15.87:1 | 4.5:1 | ✅ | text on code·pressed surface |
-| `muted` #62605A | `bg` #FAF9F6 | 5.97:1 | 4.5:1 | ✅ | secondary text on page |
-| `muted` #62605A | `surface` #FFFFFF | 6.29:1 | 4.5:1 | ✅ | secondary text·placeholder on card/field |
-| `muted` #62605A | `raised` #FFFFFF | 6.29:1 | 4.5:1 | ✅ | secondary text on sheet |
-| `muted` #62605A | `sunken` #F2F1ED | 5.56:1 | 4.5:1 | ✅ | secondary text on pressed surface (neutral badge) |
-| `accent` #2160AB | `bg` #FAF9F6 | 6.00:1 | 4.5:1 | ✅ | link·text button on page |
+| `text` #0D0D0D | `bg` #FFFFFF | 19.44:1 | 4.5:1 | ✅ | body text on page |
+| `text` #0D0D0D | `surface` #FFFFFF | 19.44:1 | 4.5:1 | ✅ | text on card·field |
+| `text` #0D0D0D | `raised` #FFFFFF | 19.44:1 | 4.5:1 | ✅ | text on popover·sheet |
+| `text` #0D0D0D | `sunken` #F4F4F4 | 17.67:1 | 4.5:1 | ✅ | text on code·pressed surface |
+| `muted` #5D5D5D | `bg` #FFFFFF | 6.58:1 | 4.5:1 | ✅ | secondary text on page |
+| `muted` #5D5D5D | `surface` #FFFFFF | 6.58:1 | 4.5:1 | ✅ | secondary text·placeholder on card/field |
+| `muted` #5D5D5D | `raised` #FFFFFF | 6.58:1 | 4.5:1 | ✅ | secondary text on sheet |
+| `muted` #5D5D5D | `sunken` #F4F4F4 | 5.99:1 | 4.5:1 | ✅ | secondary text on pressed surface (neutral badge) |
+| `accent` #2160AB | `bg` #FFFFFF | 6.31:1 | 4.5:1 | ✅ | link·text button on page |
 | `accent` #2160AB | `surface` #FFFFFF | 6.31:1 | 4.5:1 | ✅ | link on card |
 | `accent` #2160AB | `raised` #FFFFFF | 6.31:1 | 4.5:1 | ✅ | link on sheet |
 | `accent` #2160AB | `surface` + `accent-bg` #EEF3F8 | 5.64:1 | 4.5:1 | ✅ | selected chip·row text (accent on accent-bg) |
-| `text` #181713 | `surface` + `accent-bg` #EEF3F8 | 16.01:1 | 4.5:1 | ✅ | selected row body text |
-| `muted` #62605A | `surface` + `accent-bg` #EEF3F8 | 5.61:1 | 4.5:1 | ✅ | selected row secondary text |
-| `on-accent` #FAF9F6 | `accent` #2160AB | 6.00:1 | 4.5:1 | ✅ | filled brand button text (web marketing) |
-| `on-action` #FAF9F6 | `action` #181713 | 17.04:1 | 4.5:1 | ✅ | primary button text |
-| `on-action` #FAF9F6 | `action-hover` #2C2B27 | 13.46:1 | 4.5:1 | ✅ | primary button hover |
-| `on-action` #FAF9F6 | `action-pressed` #050504 | 19.37:1 | 4.5:1 | ✅ | primary button pressed |
+| `text` #0D0D0D | `surface` + `accent-bg` #EEF3F8 | 17.35:1 | 4.5:1 | ✅ | selected row body text |
+| `muted` #5D5D5D | `surface` + `accent-bg` #EEF3F8 | 5.88:1 | 4.5:1 | ✅ | selected row secondary text |
+| `on-accent` #FFFFFF | `accent` #2160AB | 6.31:1 | 4.5:1 | ✅ | filled brand button text (web marketing) |
+| `on-action` #FFFFFF | `action` #0D0D0D | 19.44:1 | 4.5:1 | ✅ | primary button text |
+| `on-action` #FFFFFF | `action-hover` #2B2B2B | 14.16:1 | 4.5:1 | ✅ | primary button hover |
+| `on-action` #FFFFFF | `action-pressed` #050505 | 20.38:1 | 4.5:1 | ✅ | primary button pressed |
 | `on-err` #FFFFFF | `err` #AA2A27 | 6.84:1 | 4.5:1 | ✅ | destructive button text |
 | `err` #AA2A27 | `err-fill` #EEE0DE | 5.33:1 | 4.5:1 | ✅ | soft destructive button text (Deny) |
 | `err` #AA2A27 | `err-fill-hover` #EBD9D7 | 5.03:1 | 4.5:1 | ✅ | soft destructive button hover |
 | `err` #AA2A27 | `err-fill-pressed` #E9D2CF | 4.75:1 | 4.5:1 | ✅ | soft destructive button pressed |
-| `text` #181713 | `bg` + `hover` #EEEDEA | 15.36:1 | 4.5:1 | ✅ | text on row hover |
-| `text` #181713 | `surface` + `hover` #F3F3F3 | 16.16:1 | 4.5:1 | ✅ | text on row hover inside a card |
-| `muted` #62605A | `surface` + `hover` #F3F3F3 | 5.67:1 | 4.5:1 | ✅ | secondary text on row hover |
-| `text` #181713 | `bg` + `pressed` #E2E2DF | 13.79:1 | 4.5:1 | ✅ | text on pressed row |
-| `accent` #2160AB | `bg` + `pressed` #E2E2DF | 4.85:1 | 4.5:1 | ✅ | pressed text button |
-| `ok` #1F6B33 | `bg` #FAF9F6 | 6.22:1 | 4.5:1 | ✅ | done text on page |
-| `work` #865901 | `bg` #FAF9F6 | 5.79:1 | 4.5:1 | ✅ | in-progress text on page |
-| `wait` #B83A0B | `bg` #FAF9F6 | 5.47:1 | 4.5:1 | ✅ | your-turn text on page |
-| `err` #AA2A27 | `bg` #FAF9F6 | 6.50:1 | 4.5:1 | ✅ | error text on page |
+| `text` #0D0D0D | `bg` + `hover` #F3F3F3 | 17.52:1 | 4.5:1 | ✅ | text on row hover |
+| `text` #0D0D0D | `surface` + `hover` #F3F3F3 | 17.52:1 | 4.5:1 | ✅ | text on row hover inside a card |
+| `muted` #5D5D5D | `surface` + `hover` #F3F3F3 | 5.93:1 | 4.5:1 | ✅ | secondary text on row hover |
+| `text` #0D0D0D | `bg` + `pressed` #E7E7E7 | 15.72:1 | 4.5:1 | ✅ | text on pressed row |
+| `accent` #2160AB | `bg` + `pressed` #E7E7E7 | 5.11:1 | 4.5:1 | ✅ | pressed text button |
+| `ok` #1F6B33 | `bg` #FFFFFF | 6.54:1 | 4.5:1 | ✅ | done text on page |
+| `work` #865901 | `bg` #FFFFFF | 6.10:1 | 4.5:1 | ✅ | in-progress text on page |
+| `wait` #B6390B | `bg` #FFFFFF | 5.87:1 | 4.5:1 | ✅ | your-turn text on page |
+| `err` #AA2A27 | `bg` #FFFFFF | 6.84:1 | 4.5:1 | ✅ | error text on page |
 | `ok` #1F6B33 | `surface` #FFFFFF | 6.54:1 | 4.5:1 | ✅ | done text on card |
 | `work` #865901 | `surface` #FFFFFF | 6.10:1 | 4.5:1 | ✅ | in-progress text on card |
-| `wait` #B83A0B | `surface` #FFFFFF | 5.76:1 | 4.5:1 | ✅ | your-turn text on card |
+| `wait` #B6390B | `surface` #FFFFFF | 5.87:1 | 4.5:1 | ✅ | your-turn text on card |
 | `err` #AA2A27 | `surface` #FFFFFF | 6.84:1 | 4.5:1 | ✅ | error text on card |
 | `ok` #1F6B33 | `raised` #FFFFFF | 6.54:1 | 4.5:1 | ✅ | done on sheet |
-| `wait` #B83A0B | `raised` #FFFFFF | 5.76:1 | 4.5:1 | ✅ | your turn on sheet |
+| `wait` #B6390B | `raised` #FFFFFF | 5.87:1 | 4.5:1 | ✅ | your turn on sheet |
 | `err` #AA2A27 | `raised` #FFFFFF | 6.84:1 | 4.5:1 | ✅ | error on sheet (field error text) |
 | `ok` #1F6B33 | `surface` + `ok-bg` #EDF3EF | 5.84:1 | 4.5:1 | ✅ | badge ok (on card) |
 | `work` #865901 | `surface` + `work-bg` #F6F2EB | 5.46:1 | 4.5:1 | ✅ | badge work (on card) |
-| `wait` #B83A0B | `surface` + `wait-bg` #F9F0EC | 5.12:1 | 4.5:1 | ✅ | badge wait (on card) |
+| `wait` #B6390B | `surface` + `wait-bg` #F9EFEC | 5.21:1 | 4.5:1 | ✅ | badge wait (on card) |
 | `err` #AA2A27 | `surface` + `err-bg` #F8EEEE | 6.03:1 | 4.5:1 | ✅ | badge err (on card) |
-| `ok` #1F6B33 | `bg` + `ok-bg` #E9EEE7 | 5.55:1 | 4.5:1 | ✅ | badge ok (on page) |
-| `work` #865901 | `bg` + `work-bg` #F1ECE3 | 5.20:1 | 4.5:1 | ✅ | badge work (on page) |
-| `wait` #B83A0B | `bg` + `wait-bg` #F5EAE4 | 4.87:1 | 4.5:1 | ✅ | badge wait (on page) |
-| `err` #AA2A27 | `bg` + `err-bg` #F4E9E6 | 5.74:1 | 4.5:1 | ✅ | badge·banner err (on page) |
-| `on-inverse` #FAF9F6 | `inverse` #181713 | 17.04:1 | 4.5:1 | ✅ | toast text |
-| `inverse-accent` #7EB8F3 | `inverse` #181713 | 8.57:1 | 4.5:1 | ✅ | toast action |
-| `focus` #2160AB | `bg` #FAF9F6 | 6.00:1 | 3:1 | ✅ | focus ring on page |
+| `ok` #1F6B33 | `bg` + `ok-bg` #EDF3EF | 5.84:1 | 4.5:1 | ✅ | badge ok (on page) |
+| `work` #865901 | `bg` + `work-bg` #F6F2EB | 5.46:1 | 4.5:1 | ✅ | badge work (on page) |
+| `wait` #B6390B | `bg` + `wait-bg` #F9EFEC | 5.21:1 | 4.5:1 | ✅ | badge wait (on page) |
+| `err` #AA2A27 | `bg` + `err-bg` #F8EEEE | 6.03:1 | 4.5:1 | ✅ | badge·banner err (on page) |
+| `on-inverse` #FFFFFF | `inverse` #0D0D0D | 19.44:1 | 4.5:1 | ✅ | toast text |
+| `inverse-accent` #7EB8F3 | `inverse` #0D0D0D | 9.29:1 | 4.5:1 | ✅ | toast action |
+| `focus` #2160AB | `bg` #FFFFFF | 6.31:1 | 3:1 | ✅ | focus ring on page |
 | `focus` #2160AB | `surface` #FFFFFF | 6.31:1 | 3:1 | ✅ | focus ring on card |
 | `focus` #2160AB | `raised` #FFFFFF | 6.31:1 | 3:1 | ✅ | focus ring on sheet |
-| `focus` #2160AB | `sunken` #F2F1ED | 5.59:1 | 3:1 | ✅ | focus ring on pressed surface |
-| `border-strong` #86847E | `bg` #FAF9F6 | 3.55:1 | 3:1 | ✅ | field·secondary button border on page |
-| `border-strong` #86847E | `surface` #FFFFFF | 3.74:1 | 3:1 | ✅ | field border on card |
-| `border-strong` #86847E | `raised` #FFFFFF | 3.74:1 | 3:1 | ✅ | sheet handle·field on sheet |
+| `focus` #2160AB | `sunken` #F4F4F4 | 5.74:1 | 3:1 | ✅ | focus ring on pressed surface |
+| `border-strong` #858585 | `bg` #FFFFFF | 3.69:1 | 3:1 | ✅ | field·secondary button border on page |
+| `border-strong` #858585 | `surface` #FFFFFF | 3.69:1 | 3:1 | ✅ | field border on card |
+| `border-strong` #858585 | `raised` #FFFFFF | 3.69:1 | 3:1 | ✅ | sheet handle·field on sheet |
 | `accent` #2160AB | `surface` + `accent-bg` #EEF3F8 | 5.64:1 | 3:1 | ✅ | selected chip border |
-| `wait` #B83A0B | `surface` #FFFFFF | 5.76:1 | 3:1 | ✅ | decision card border (wait) |
+| `wait` #B6390B | `surface` #FFFFFF | 5.87:1 | 3:1 | ✅ | decision card border (wait) |
 | `err` #AA2A27 | `surface` #FFFFFF | 6.84:1 | 3:1 | ✅ | error field border |
-| `dot` #3F6FF5 | `bg` #FAF9F6 | 4.15:1 | 3:1 | ✅ | brand dot on page (graphic·logo only) |
+| `dot` #3F6FF5 | `bg` #FFFFFF | 4.37:1 | 3:1 | ✅ | brand dot on page (graphic·logo only) |
 | `dot` #3F6FF5 | `surface` #FFFFFF | 4.37:1 | 3:1 | ✅ | brand dot on card |
 | `dot` #3F6FF5 | `raw.neutral.950` #0A0A0C | 4.52:1 | 3:1 | ✅ | brand dot on icon tile (void) |
-| `prose` #24231F | `bg` #FAF9F6 | 14.94:1 | 4.5:1 | ✅ | reading text on page |
-| `prose` #24231F | `raised` #FFFFFF | 15.73:1 | 4.5:1 | ✅ | reading text on card |
-| `text-soft` #45443E | `bg` #FAF9F6 | 9.28:1 | 4.5:1 | ✅ | text-soft on page |
-| `text-soft` #45443E | `raised` #FFFFFF | 9.77:1 | 4.5:1 | ✅ | text-soft on card |
-| `text-soft` #45443E | `side-selected` #E7E6E1 | 7.82:1 | 4.5:1 | ✅ | text-soft on the open sidebar row |
-| `text` #181713 | `side` #F3F2EF | 16.02:1 | 4.5:1 | ✅ | text on side |
-| `muted` #62605A | `side` #F3F2EF | 5.62:1 | 4.5:1 | ✅ | secondary text on side |
-| `text` #181713 | `side-hover` #EEEDE8 | 15.30:1 | 4.5:1 | ✅ | text on side-hover |
-| `muted` #62605A | `side-hover` #EEEDE8 | 5.36:1 | 4.5:1 | ✅ | secondary text on side-hover |
-| `text` #181713 | `side-selected` #E7E6E1 | 14.35:1 | 4.5:1 | ✅ | text on side-selected |
-| `muted` #62605A | `side-selected` #E7E6E1 | 5.03:1 | 4.5:1 | ✅ | secondary text on side-selected |
-| `text` #181713 | `popover` #FFFFFF | 17.94:1 | 4.5:1 | ✅ | text on popover |
-| `muted` #62605A | `popover` #FFFFFF | 6.29:1 | 4.5:1 | ✅ | secondary text on popover |
-| `text` #181713 | `popover-hover` #F2F1EE | 15.88:1 | 4.5:1 | ✅ | text on popover-hover |
-| `muted` #62605A | `popover-hover` #F2F1EE | 5.57:1 | 4.5:1 | ✅ | secondary text on popover-hover |
-| `work` #865901 | `side` #F3F2EF | 5.45:1 | 4.5:1 | ✅ | work status on side |
-| `work` #865901 | `side-selected` #E7E6E1 | 4.88:1 | 4.5:1 | ✅ | work status on side-selected |
-| `wait` #B83A0B | `side` #F3F2EF | 5.14:1 | 4.5:1 | ✅ | wait status on side |
-| `wait` #B83A0B | `side-selected` #E7E6E1 | 4.61:1 | 4.5:1 | ✅ | wait status on side-selected |
-| `err` #AA2A27 | `side` #F3F2EF | 6.11:1 | 4.5:1 | ✅ | err status on side |
-| `err` #AA2A27 | `side-selected` #E7E6E1 | 5.47:1 | 4.5:1 | ✅ | err status on side-selected |
-| `accent` #2160AB | `side` #F3F2EF | 5.64:1 | 4.5:1 | ✅ | accent status on side |
-| `accent` #2160AB | `side-selected` #E7E6E1 | 5.05:1 | 4.5:1 | ✅ | accent status on side-selected |
-| `on-tooltip` #F3F0E9 | `tooltip` #232220 | 13.97:1 | 4.5:1 | ✅ | tooltip text |
-| `on-tooltip-muted` #A9A7A1 | `tooltip` #232220 | 6.61:1 | 4.5:1 | ✅ | tooltip key hint |
+| `prose` #1A1A1A | `bg` #FFFFFF | 17.40:1 | 4.5:1 | ✅ | reading text on page |
+| `prose` #1A1A1A | `raised` #FFFFFF | 17.40:1 | 4.5:1 | ✅ | reading text on card |
+| `text-soft` #363636 | `bg` #FFFFFF | 12.08:1 | 4.5:1 | ✅ | text-soft on page |
+| `text-soft` #363636 | `raised` #FFFFFF | 12.08:1 | 4.5:1 | ✅ | text-soft on card |
+| `text-soft` #363636 | `side-selected` #E3E3E3 | 9.42:1 | 4.5:1 | ✅ | text-soft on the open sidebar row |
+| `text` #0D0D0D | `side` #F9F9F9 | 18.46:1 | 4.5:1 | ✅ | text on side |
+| `muted` #5D5D5D | `side` #F9F9F9 | 6.25:1 | 4.5:1 | ✅ | secondary text on side |
+| `text` #0D0D0D | `side-hover` #ECECEC | 16.45:1 | 4.5:1 | ✅ | text on side-hover |
+| `muted` #5D5D5D | `side-hover` #ECECEC | 5.57:1 | 4.5:1 | ✅ | secondary text on side-hover |
+| `text` #0D0D0D | `side-selected` #E3E3E3 | 15.14:1 | 4.5:1 | ✅ | text on side-selected |
+| `muted` #5D5D5D | `side-selected` #E3E3E3 | 5.13:1 | 4.5:1 | ✅ | secondary text on side-selected |
+| `text` #0D0D0D | `popover` #FFFFFF | 19.44:1 | 4.5:1 | ✅ | text on popover |
+| `muted` #5D5D5D | `popover` #FFFFFF | 6.58:1 | 4.5:1 | ✅ | secondary text on popover |
+| `text` #0D0D0D | `popover-hover` #F4F4F4 | 17.67:1 | 4.5:1 | ✅ | text on popover-hover |
+| `muted` #5D5D5D | `popover-hover` #F4F4F4 | 5.99:1 | 4.5:1 | ✅ | secondary text on popover-hover |
+| `work` #865901 | `side` #F9F9F9 | 5.79:1 | 4.5:1 | ✅ | work status on side |
+| `work` #865901 | `side-selected` #E3E3E3 | 4.75:1 | 4.5:1 | ✅ | work status on side-selected |
+| `wait` #B6390B | `side` #F9F9F9 | 5.57:1 | 4.5:1 | ✅ | wait status on side |
+| `wait` #B6390B | `side-selected` #E3E3E3 | 4.57:1 | 4.5:1 | ✅ | wait status on side-selected |
+| `err` #AA2A27 | `side` #F9F9F9 | 6.50:1 | 4.5:1 | ✅ | err status on side |
+| `err` #AA2A27 | `side-selected` #E3E3E3 | 5.33:1 | 4.5:1 | ✅ | err status on side-selected |
+| `accent` #2160AB | `side` #F9F9F9 | 6.00:1 | 4.5:1 | ✅ | accent status on side |
+| `accent` #2160AB | `side-selected` #E3E3E3 | 4.92:1 | 4.5:1 | ✅ | accent status on side-selected |
+| `on-tooltip` #ECECEC | `tooltip` #232323 | 13.30:1 | 4.5:1 | ✅ | tooltip text |
+| `on-tooltip-muted` #A8A8A8 | `tooltip` #232323 | 6.61:1 | 4.5:1 | ✅ | tooltip key hint |
 | `switch-knob` #FFFFFF | `switch-on` #2160AB | 6.31:1 | 3:1 | ✅ | switch knob on the on track |
-| `member-0` #835600 | `bg` #FAF9F6 | 6.05:1 | 4.5:1 | ✅ | member colour 0 as words on bg |
-| `member-0` #835600 | `side-selected` #E7E6E1 | 5.10:1 | 4.5:1 | ✅ | member colour 0 as words on side-selected |
-| `member-1` #943C6B | `bg` #FAF9F6 | 6.40:1 | 4.5:1 | ✅ | member colour 1 as words on bg |
-| `member-1` #943C6B | `side-selected` #E7E6E1 | 5.39:1 | 4.5:1 | ✅ | member colour 1 as words on side-selected |
-| `member-2` #0065A4 | `bg` #FAF9F6 | 5.87:1 | 4.5:1 | ✅ | member colour 2 as words on bg |
-| `member-2` #0065A4 | `side-selected` #E7E6E1 | 4.95:1 | 4.5:1 | ✅ | member colour 2 as words on side-selected |
-| `member-3` #0D7435 | `bg` #FAF9F6 | 5.59:1 | 4.5:1 | ✅ | member colour 3 as words on bg |
-| `member-3` #0D7435 | `side-selected` #E7E6E1 | 4.71:1 | 4.5:1 | ✅ | member colour 3 as words on side-selected |
-| `member-4` #674EA1 | `bg` #FAF9F6 | 6.27:1 | 4.5:1 | ✅ | member colour 4 as words on bg |
-| `member-4` #674EA1 | `side-selected` #E7E6E1 | 5.28:1 | 4.5:1 | ✅ | member colour 4 as words on side-selected |
-| `member-5` #006F68 | `bg` #FAF9F6 | 5.74:1 | 4.5:1 | ✅ | member colour 5 as words on bg |
-| `member-5` #006F68 | `side-selected` #E7E6E1 | 4.84:1 | 4.5:1 | ✅ | member colour 5 as words on side-selected |
-| `member-6` #984500 | `bg` #FAF9F6 | 6.26:1 | 4.5:1 | ✅ | member colour 6 as words on bg |
-| `member-6` #984500 | `side-selected` #E7E6E1 | 5.27:1 | 4.5:1 | ✅ | member colour 6 as words on side-selected |
-| `member-7` #5F6700 | `bg` #FAF9F6 | 5.82:1 | 4.5:1 | ✅ | member colour 7 as words on bg |
-| `member-7` #5F6700 | `side-selected` #E7E6E1 | 4.90:1 | 4.5:1 | ✅ | member colour 7 as words on side-selected |
+| `member-0` #835600 | `bg` #FFFFFF | 6.37:1 | 4.5:1 | ✅ | member colour 0 as words on bg |
+| `member-0` #835600 | `side-selected` #E3E3E3 | 4.96:1 | 4.5:1 | ✅ | member colour 0 as words on side-selected |
+| `member-1` #943C6B | `bg` #FFFFFF | 6.74:1 | 4.5:1 | ✅ | member colour 1 as words on bg |
+| `member-1` #943C6B | `side-selected` #E3E3E3 | 5.25:1 | 4.5:1 | ✅ | member colour 1 as words on side-selected |
+| `member-2` #0065A4 | `bg` #FFFFFF | 6.18:1 | 4.5:1 | ✅ | member colour 2 as words on bg |
+| `member-2` #0065A4 | `side-selected` #E3E3E3 | 4.82:1 | 4.5:1 | ✅ | member colour 2 as words on side-selected |
+| `member-3` #0D7435 | `bg` #FFFFFF | 5.89:1 | 4.5:1 | ✅ | member colour 3 as words on bg |
+| `member-3` #0D7435 | `side-selected` #E3E3E3 | 4.59:1 | 4.5:1 | ✅ | member colour 3 as words on side-selected |
+| `member-4` #674EA1 | `bg` #FFFFFF | 6.60:1 | 4.5:1 | ✅ | member colour 4 as words on bg |
+| `member-4` #674EA1 | `side-selected` #E3E3E3 | 5.14:1 | 4.5:1 | ✅ | member colour 4 as words on side-selected |
+| `member-5` #006F68 | `bg` #FFFFFF | 6.05:1 | 4.5:1 | ✅ | member colour 5 as words on bg |
+| `member-5` #006F68 | `side-selected` #E3E3E3 | 4.71:1 | 4.5:1 | ✅ | member colour 5 as words on side-selected |
+| `member-6` #984500 | `bg` #FFFFFF | 6.59:1 | 4.5:1 | ✅ | member colour 6 as words on bg |
+| `member-6` #984500 | `side-selected` #E3E3E3 | 5.14:1 | 4.5:1 | ✅ | member colour 6 as words on side-selected |
+| `member-7` #5F6700 | `bg` #FFFFFF | 6.13:1 | 4.5:1 | ✅ | member colour 7 as words on bg |
+| `member-7` #5F6700 | `side-selected` #E3E3E3 | 4.78:1 | 4.5:1 | ✅ | member colour 7 as words on side-selected |
 
 ## Dark
 
 | Foreground | Background | Contrast | Needed | Result | Use |
 |---|---|---|---|---|---|
-| `text` #F3F0E9 | `bg` #151513 | 16.07:1 | 4.5:1 | ✅ | body text on page |
-| `text` #F3F0E9 | `surface` #1F1E1C | 14.64:1 | 4.5:1 | ✅ | text on card·field |
-| `text` #F3F0E9 | `raised` #1F1E1C | 14.64:1 | 4.5:1 | ✅ | text on popover·sheet |
-| `text` #F3F0E9 | `sunken` #1B1A19 | 15.27:1 | 4.5:1 | ✅ | text on code·pressed surface |
-| `muted` #A2A09A | `bg` #151513 | 6.99:1 | 4.5:1 | ✅ | secondary text on page |
-| `muted` #A2A09A | `surface` #1F1E1C | 6.37:1 | 4.5:1 | ✅ | secondary text·placeholder on card/field |
-| `muted` #A2A09A | `raised` #1F1E1C | 6.37:1 | 4.5:1 | ✅ | secondary text on sheet |
-| `muted` #A2A09A | `sunken` #1B1A19 | 6.65:1 | 4.5:1 | ✅ | secondary text on pressed surface (neutral badge) |
-| `accent` #7EB8F3 | `bg` #151513 | 8.74:1 | 4.5:1 | ✅ | link·text button on page |
-| `accent` #7EB8F3 | `surface` #1F1E1C | 7.96:1 | 4.5:1 | ✅ | link on card |
-| `accent` #7EB8F3 | `raised` #1F1E1C | 7.96:1 | 4.5:1 | ✅ | link on sheet |
-| `accent` #7EB8F3 | `surface` + `accent-bg` #2B3136 | 6.32:1 | 4.5:1 | ✅ | selected chip·row text (accent on accent-bg) |
-| `text` #F3F0E9 | `surface` + `accent-bg` #2B3136 | 11.61:1 | 4.5:1 | ✅ | selected row body text |
-| `muted` #A2A09A | `surface` + `accent-bg` #2B3136 | 5.05:1 | 4.5:1 | ✅ | selected row secondary text |
-| `on-accent` #151513 | `accent` #7EB8F3 | 8.74:1 | 4.5:1 | ✅ | filled brand button text (web marketing) |
-| `on-action` #151513 | `action` #ECEAE4 | 15.20:1 | 4.5:1 | ✅ | primary button text |
-| `on-action` #151513 | `action-hover` #FFFFFF | 18.28:1 | 4.5:1 | ✅ | primary button hover |
-| `on-action` #151513 | `action-pressed` #D6D3CC | 12.23:1 | 4.5:1 | ✅ | primary button pressed |
-| `on-err` #151513 | `err` #F2857D | 7.34:1 | 4.5:1 | ✅ | destructive button text |
+| `text` #ECECEC | `bg` #17181C | 15.02:1 | 4.5:1 | ✅ | body text on page |
+| `text` #ECECEC | `surface` #202126 | 13.60:1 | 4.5:1 | ✅ | text on card·field |
+| `text` #ECECEC | `raised` #202126 | 13.60:1 | 4.5:1 | ✅ | text on popover·sheet |
+| `text` #ECECEC | `sunken` #1C1D22 | 14.24:1 | 4.5:1 | ✅ | text on code·pressed surface |
+| `muted` #A6A8AE | `bg` #17181C | 7.46:1 | 4.5:1 | ✅ | secondary text on page |
+| `muted` #A6A8AE | `surface` #202126 | 6.76:1 | 4.5:1 | ✅ | secondary text·placeholder on card/field |
+| `muted` #A6A8AE | `raised` #202126 | 6.76:1 | 4.5:1 | ✅ | secondary text on sheet |
+| `muted` #A6A8AE | `sunken` #1C1D22 | 7.08:1 | 4.5:1 | ✅ | secondary text on pressed surface (neutral badge) |
+| `accent` #7EB8F3 | `bg` #17181C | 8.48:1 | 4.5:1 | ✅ | link·text button on page |
+| `accent` #7EB8F3 | `surface` #202126 | 7.68:1 | 4.5:1 | ✅ | link on card |
+| `accent` #7EB8F3 | `raised` #202126 | 7.68:1 | 4.5:1 | ✅ | link on sheet |
+| `accent` #7EB8F3 | `surface` + `accent-bg` #2B333F | 6.06:1 | 4.5:1 | ✅ | selected chip·row text (accent on accent-bg) |
+| `text` #ECECEC | `surface` + `accent-bg` #2B333F | 10.73:1 | 4.5:1 | ✅ | selected row body text |
+| `muted` #A6A8AE | `surface` + `accent-bg` #2B333F | 5.33:1 | 4.5:1 | ✅ | selected row secondary text |
+| `on-accent` #17181C | `accent` #7EB8F3 | 8.48:1 | 4.5:1 | ✅ | filled brand button text (web marketing) |
+| `on-action` #17181C | `action` #ECECEC | 15.02:1 | 4.5:1 | ✅ | primary button text |
+| `on-action` #17181C | `action-hover` #FFFFFF | 17.74:1 | 4.5:1 | ✅ | primary button hover |
+| `on-action` #17181C | `action-pressed` #D4D4D4 | 11.97:1 | 4.5:1 | ✅ | primary button pressed |
+| `on-err` #17181C | `err` #F2857D | 7.12:1 | 4.5:1 | ✅ | destructive button text |
 | `err` #F2857D | `err-fill` #352728 | 5.72:1 | 4.5:1 | ✅ | soft destructive button text (Deny) |
 | `err` #F2857D | `err-fill-hover` #3C2A2B | 5.41:1 | 4.5:1 | ✅ | soft destructive button hover |
 | `err` #F2857D | `err-fill-pressed` #442E2E | 5.03:1 | 4.5:1 | ✅ | soft destructive button pressed |
-| `text` #F3F0E9 | `bg` + `hover` #262624 | 13.40:1 | 4.5:1 | ✅ | text on row hover |
-| `text` #F3F0E9 | `surface` + `hover` #2F2E2C | 11.94:1 | 4.5:1 | ✅ | text on row hover inside a card |
-| `muted` #A2A09A | `surface` + `hover` #2F2E2C | 5.20:1 | 4.5:1 | ✅ | secondary text on row hover |
-| `text` #F3F0E9 | `bg` + `pressed` #363634 | 10.63:1 | 4.5:1 | ✅ | text on pressed row |
-| `accent` #7EB8F3 | `bg` + `pressed` #363634 | 5.78:1 | 4.5:1 | ✅ | pressed text button |
-| `ok` #7FCB8E | `bg` #151513 | 9.43:1 | 4.5:1 | ✅ | done text on page |
-| `work` #EABA67 | `bg` #151513 | 10.20:1 | 4.5:1 | ✅ | in-progress text on page |
-| `wait` #FF7A45 | `bg` #151513 | 7.07:1 | 4.5:1 | ✅ | your-turn text on page |
-| `err` #F2857D | `bg` #151513 | 7.34:1 | 4.5:1 | ✅ | error text on page |
-| `ok` #7FCB8E | `surface` #1F1E1C | 8.59:1 | 4.5:1 | ✅ | done text on card |
-| `work` #EABA67 | `surface` #1F1E1C | 9.29:1 | 4.5:1 | ✅ | in-progress text on card |
-| `wait` #FF7A45 | `surface` #1F1E1C | 6.44:1 | 4.5:1 | ✅ | your-turn text on card |
-| `err` #F2857D | `surface` #1F1E1C | 6.68:1 | 4.5:1 | ✅ | error text on card |
-| `ok` #7FCB8E | `raised` #1F1E1C | 8.59:1 | 4.5:1 | ✅ | done on sheet |
-| `wait` #FF7A45 | `raised` #1F1E1C | 6.44:1 | 4.5:1 | ✅ | your turn on sheet |
-| `err` #F2857D | `raised` #1F1E1C | 6.68:1 | 4.5:1 | ✅ | error on sheet (field error text) |
-| `ok` #7FCB8E | `surface` + `ok-bg` #2B332A | 6.74:1 | 4.5:1 | ✅ | badge ok (on card) |
-| `work` #EABA67 | `surface` + `work-bg` #383125 | 7.18:1 | 4.5:1 | ✅ | badge work (on card) |
-| `wait` #FF7A45 | `surface` + `wait-bg` #3A2921 | 5.33:1 | 4.5:1 | ✅ | badge wait (on card) |
-| `err` #F2857D | `surface` + `err-bg` #392B28 | 5.47:1 | 4.5:1 | ✅ | badge err (on card) |
-| `ok` #7FCB8E | `bg` + `ok-bg` #222B22 | 7.53:1 | 4.5:1 | ✅ | badge ok (on page) |
-| `work` #EABA67 | `bg` + `work-bg` #2F291D | 8.05:1 | 4.5:1 | ✅ | badge work (on page) |
-| `wait` #FF7A45 | `bg` + `wait-bg` #312119 | 5.94:1 | 4.5:1 | ✅ | badge wait (on page) |
-| `err` #F2857D | `bg` + `err-bg` #302320 | 6.10:1 | 4.5:1 | ✅ | badge·banner err (on page) |
-| `on-inverse` #151513 | `inverse` #F3F0E9 | 16.07:1 | 4.5:1 | ✅ | toast text |
-| `inverse-accent` #2160AB | `inverse` #F3F0E9 | 5.55:1 | 4.5:1 | ✅ | toast action |
-| `focus` #7EB8F3 | `bg` #151513 | 8.74:1 | 3:1 | ✅ | focus ring on page |
-| `focus` #7EB8F3 | `surface` #1F1E1C | 7.96:1 | 3:1 | ✅ | focus ring on card |
-| `focus` #7EB8F3 | `raised` #1F1E1C | 7.96:1 | 3:1 | ✅ | focus ring on sheet |
-| `focus` #7EB8F3 | `sunken` #1B1A19 | 8.31:1 | 3:1 | ✅ | focus ring on pressed surface |
-| `border-strong` #77756F | `bg` #151513 | 3.97:1 | 3:1 | ✅ | field·secondary button border on page |
-| `border-strong` #77756F | `surface` #1F1E1C | 3.62:1 | 3:1 | ✅ | field border on card |
-| `border-strong` #77756F | `raised` #1F1E1C | 3.62:1 | 3:1 | ✅ | sheet handle·field on sheet |
-| `accent` #7EB8F3 | `surface` + `accent-bg` #2B3136 | 6.32:1 | 3:1 | ✅ | selected chip border |
-| `wait` #FF7A45 | `surface` #1F1E1C | 6.44:1 | 3:1 | ✅ | decision card border (wait) |
-| `err` #F2857D | `surface` #1F1E1C | 6.68:1 | 3:1 | ✅ | error field border |
-| `dot` #3F6FF5 | `bg` #151513 | 4.18:1 | 3:1 | ✅ | brand dot on page (graphic·logo only) |
-| `dot` #3F6FF5 | `surface` #1F1E1C | 3.81:1 | 3:1 | ✅ | brand dot on card |
+| `text` #ECECEC | `bg` + `hover` #27282C | 12.42:1 | 4.5:1 | ✅ | text on row hover |
+| `text` #ECECEC | `surface` + `hover` #303135 | 11.04:1 | 4.5:1 | ✅ | text on row hover inside a card |
+| `muted` #A6A8AE | `surface` + `hover` #303135 | 5.49:1 | 4.5:1 | ✅ | secondary text on row hover |
+| `text` #ECECEC | `bg` + `pressed` #38393C | 9.82:1 | 4.5:1 | ✅ | text on pressed row |
+| `accent` #7EB8F3 | `bg` + `pressed` #38393C | 5.55:1 | 4.5:1 | ✅ | pressed text button |
+| `ok` #7FCB8E | `bg` #17181C | 9.15:1 | 4.5:1 | ✅ | done text on page |
+| `work` #EABA67 | `bg` #17181C | 9.90:1 | 4.5:1 | ✅ | in-progress text on page |
+| `wait` #FF7A45 | `bg` #17181C | 6.86:1 | 4.5:1 | ✅ | your-turn text on page |
+| `err` #F2857D | `bg` #17181C | 7.12:1 | 4.5:1 | ✅ | error text on page |
+| `ok` #7FCB8E | `surface` #202126 | 8.29:1 | 4.5:1 | ✅ | done text on card |
+| `work` #EABA67 | `surface` #202126 | 8.97:1 | 4.5:1 | ✅ | in-progress text on card |
+| `wait` #FF7A45 | `surface` #202126 | 6.21:1 | 4.5:1 | ✅ | your-turn text on card |
+| `err` #F2857D | `surface` #202126 | 6.45:1 | 4.5:1 | ✅ | error text on card |
+| `ok` #7FCB8E | `raised` #202126 | 8.29:1 | 4.5:1 | ✅ | done on sheet |
+| `wait` #FF7A45 | `raised` #202126 | 6.21:1 | 4.5:1 | ✅ | your turn on sheet |
+| `err` #F2857D | `raised` #202126 | 6.45:1 | 4.5:1 | ✅ | error on sheet (field error text) |
+| `ok` #7FCB8E | `surface` + `ok-bg` #2C3633 | 6.47:1 | 4.5:1 | ✅ | badge ok (on card) |
+| `work` #EABA67 | `surface` + `work-bg` #39342E | 6.91:1 | 4.5:1 | ✅ | badge work (on card) |
+| `wait` #FF7A45 | `surface` + `wait-bg` #3B2C2A | 5.15:1 | 4.5:1 | ✅ | badge wait (on card) |
+| `err` #F2857D | `surface` + `err-bg` #3A2D31 | 5.27:1 | 4.5:1 | ✅ | badge err (on card) |
+| `ok` #7FCB8E | `bg` + `ok-bg` #242E2A | 7.25:1 | 4.5:1 | ✅ | badge ok (on page) |
+| `work` #EABA67 | `bg` + `work-bg` #312C25 | 7.75:1 | 4.5:1 | ✅ | badge work (on page) |
+| `wait` #FF7A45 | `bg` + `wait-bg` #332421 | 5.74:1 | 4.5:1 | ✅ | badge wait (on page) |
+| `err` #F2857D | `bg` + `err-bg` #322528 | 5.89:1 | 4.5:1 | ✅ | badge·banner err (on page) |
+| `on-inverse` #17181C | `inverse` #ECECEC | 15.02:1 | 4.5:1 | ✅ | toast text |
+| `inverse-accent` #2160AB | `inverse` #ECECEC | 5.34:1 | 4.5:1 | ✅ | toast action |
+| `focus` #7EB8F3 | `bg` #17181C | 8.48:1 | 3:1 | ✅ | focus ring on page |
+| `focus` #7EB8F3 | `surface` #202126 | 7.68:1 | 3:1 | ✅ | focus ring on card |
+| `focus` #7EB8F3 | `raised` #202126 | 7.68:1 | 3:1 | ✅ | focus ring on sheet |
+| `focus` #7EB8F3 | `sunken` #1C1D22 | 8.04:1 | 3:1 | ✅ | focus ring on pressed surface |
+| `border-strong` #76777F | `bg` #17181C | 3.98:1 | 3:1 | ✅ | field·secondary button border on page |
+| `border-strong` #76777F | `surface` #202126 | 3.61:1 | 3:1 | ✅ | field border on card |
+| `border-strong` #76777F | `raised` #202126 | 3.61:1 | 3:1 | ✅ | sheet handle·field on sheet |
+| `accent` #7EB8F3 | `surface` + `accent-bg` #2B333F | 6.06:1 | 3:1 | ✅ | selected chip border |
+| `wait` #FF7A45 | `surface` #202126 | 6.21:1 | 3:1 | ✅ | decision card border (wait) |
+| `err` #F2857D | `surface` #202126 | 6.45:1 | 3:1 | ✅ | error field border |
+| `dot` #3F6FF5 | `bg` #17181C | 4.06:1 | 3:1 | ✅ | brand dot on page (graphic·logo only) |
+| `dot` #3F6FF5 | `surface` #202126 | 3.68:1 | 3:1 | ✅ | brand dot on card |
 | `dot` #3F6FF5 | `raw.neutral.950` #0A0A0C | 4.52:1 | 3:1 | ✅ | brand dot on icon tile (void) |
-| `prose` #E5E2DB | `bg` #151513 | 14.13:1 | 4.5:1 | ✅ | reading text on page |
-| `prose` #E5E2DB | `raised` #1F1E1C | 12.88:1 | 4.5:1 | ✅ | reading text on card |
-| `text-soft` #CCC8C2 | `bg` #151513 | 10.98:1 | 4.5:1 | ✅ | text-soft on page |
-| `text-soft` #CCC8C2 | `raised` #1F1E1C | 10.00:1 | 4.5:1 | ✅ | text-soft on card |
-| `text-soft` #CCC8C2 | `side-selected` #272624 | 9.08:1 | 4.5:1 | ✅ | text-soft on the open sidebar row |
-| `text` #F3F0E9 | `side` #100F0E | 16.82:1 | 4.5:1 | ✅ | text on side |
-| `muted` #A2A09A | `side` #100F0E | 7.32:1 | 4.5:1 | ✅ | secondary text on side |
-| `text` #F3F0E9 | `side-hover` #1C1C1A | 15.00:1 | 4.5:1 | ✅ | text on side-hover |
-| `muted` #A2A09A | `side-hover` #1C1C1A | 6.53:1 | 4.5:1 | ✅ | secondary text on side-hover |
-| `text` #F3F0E9 | `side-selected` #272624 | 13.28:1 | 4.5:1 | ✅ | text on side-selected |
-| `muted` #A2A09A | `side-selected` #272624 | 5.78:1 | 4.5:1 | ✅ | secondary text on side-selected |
-| `text` #F3F0E9 | `popover` #252422 | 13.63:1 | 4.5:1 | ✅ | text on popover |
-| `muted` #A2A09A | `popover` #252422 | 5.93:1 | 4.5:1 | ✅ | secondary text on popover |
-| `text` #F3F0E9 | `popover-hover` #2F2E2B | 11.93:1 | 4.5:1 | ✅ | text on popover-hover |
-| `muted` #A2A09A | `popover-hover` #2F2E2B | 5.19:1 | 4.5:1 | ✅ | secondary text on popover-hover |
-| `work` #EABA67 | `side` #100F0E | 10.68:1 | 4.5:1 | ✅ | work status on side |
-| `work` #EABA67 | `side-selected` #272624 | 8.44:1 | 4.5:1 | ✅ | work status on side-selected |
-| `wait` #FF7A45 | `side` #100F0E | 7.41:1 | 4.5:1 | ✅ | wait status on side |
-| `wait` #FF7A45 | `side-selected` #272624 | 5.85:1 | 4.5:1 | ✅ | wait status on side-selected |
-| `err` #F2857D | `side` #100F0E | 7.68:1 | 4.5:1 | ✅ | err status on side |
-| `err` #F2857D | `side-selected` #272624 | 6.07:1 | 4.5:1 | ✅ | err status on side-selected |
-| `accent` #7EB8F3 | `side` #100F0E | 9.15:1 | 4.5:1 | ✅ | accent status on side |
-| `accent` #7EB8F3 | `side-selected` #272624 | 7.23:1 | 4.5:1 | ✅ | accent status on side-selected |
-| `on-tooltip` #F3F0E9 | `tooltip` #2F2E2C | 11.92:1 | 4.5:1 | ✅ | tooltip text |
-| `on-tooltip-muted` #A9A7A1 | `tooltip` #2F2E2C | 5.64:1 | 4.5:1 | ✅ | tooltip key hint |
-| `switch-knob` #F3F0E9 | `switch-on` #4378AD | 4.07:1 | 3:1 | ✅ | switch knob on the on track |
-| `member-0` #E3B667 | `bg` #151513 | 9.71:1 | 4.5:1 | ✅ | member colour 0 as words on bg |
-| `member-0` #E3B667 | `side-selected` #272624 | 8.03:1 | 4.5:1 | ✅ | member colour 0 as words on side-selected |
-| `member-1` #F4A0C8 | `bg` #151513 | 9.32:1 | 4.5:1 | ✅ | member colour 1 as words on bg |
-| `member-1` #F4A0C8 | `side-selected` #272624 | 7.71:1 | 4.5:1 | ✅ | member colour 1 as words on side-selected |
-| `member-2` #7FC5FF | `bg` #151513 | 9.87:1 | 4.5:1 | ✅ | member colour 2 as words on bg |
-| `member-2` #7FC5FF | `side-selected` #272624 | 8.16:1 | 4.5:1 | ✅ | member colour 2 as words on side-selected |
-| `member-3` #89D298 | `bg` #151513 | 10.22:1 | 4.5:1 | ✅ | member colour 3 as words on bg |
-| `member-3` #89D298 | `side-selected` #272624 | 8.45:1 | 4.5:1 | ✅ | member colour 3 as words on side-selected |
-| `member-4` #C3B0FD | `bg` #151513 | 9.53:1 | 4.5:1 | ✅ | member colour 4 as words on bg |
-| `member-4` #C3B0FD | `side-selected` #272624 | 7.88:1 | 4.5:1 | ✅ | member colour 4 as words on side-selected |
-| `member-5` #5AD5CB | `bg` #151513 | 10.29:1 | 4.5:1 | ✅ | member colour 5 as words on bg |
-| `member-5` #5AD5CB | `side-selected` #272624 | 8.51:1 | 4.5:1 | ✅ | member colour 5 as words on side-selected |
-| `member-6` #F7A97C | `bg` #151513 | 9.51:1 | 4.5:1 | ✅ | member colour 6 as words on bg |
-| `member-6` #F7A97C | `side-selected` #272624 | 7.86:1 | 4.5:1 | ✅ | member colour 6 as words on side-selected |
-| `member-7` #BBC671 | `bg` #151513 | 9.95:1 | 4.5:1 | ✅ | member colour 7 as words on bg |
-| `member-7` #BBC671 | `side-selected` #272624 | 8.23:1 | 4.5:1 | ✅ | member colour 7 as words on side-selected |
+| `prose` #E3E3E3 | `bg` #17181C | 13.82:1 | 4.5:1 | ✅ | reading text on page |
+| `prose` #E3E3E3 | `raised` #202126 | 12.52:1 | 4.5:1 | ✅ | reading text on card |
+| `text-soft` #CBCBCB | `bg` #17181C | 10.93:1 | 4.5:1 | ✅ | text-soft on page |
+| `text-soft` #CBCBCB | `raised` #202126 | 9.90:1 | 4.5:1 | ✅ | text-soft on card |
+| `text-soft` #CBCBCB | `side-selected` #27282E | 9.06:1 | 4.5:1 | ✅ | text-soft on the open sidebar row |
+| `text` #ECECEC | `side` #111216 | 15.84:1 | 4.5:1 | ✅ | text on side |
+| `muted` #A6A8AE | `side` #111216 | 7.87:1 | 4.5:1 | ✅ | secondary text on side |
+| `text` #ECECEC | `side-hover` #1C1D22 | 14.24:1 | 4.5:1 | ✅ | text on side-hover |
+| `muted` #A6A8AE | `side-hover` #1C1D22 | 7.08:1 | 4.5:1 | ✅ | secondary text on side-hover |
+| `text` #ECECEC | `side-selected` #27282E | 12.44:1 | 4.5:1 | ✅ | text on side-selected |
+| `muted` #A6A8AE | `side-selected` #27282E | 6.18:1 | 4.5:1 | ✅ | secondary text on side-selected |
+| `text` #ECECEC | `popover` #27282E | 12.44:1 | 4.5:1 | ✅ | text on popover |
+| `muted` #A6A8AE | `popover` #27282E | 6.18:1 | 4.5:1 | ✅ | secondary text on popover |
+| `text` #ECECEC | `popover-hover` #32333A | 10.64:1 | 4.5:1 | ✅ | text on popover-hover |
+| `muted` #A6A8AE | `popover-hover` #32333A | 5.29:1 | 4.5:1 | ✅ | secondary text on popover-hover |
+| `work` #EABA67 | `side` #111216 | 10.44:1 | 4.5:1 | ✅ | work status on side |
+| `work` #EABA67 | `side-selected` #27282E | 8.20:1 | 4.5:1 | ✅ | work status on side-selected |
+| `wait` #FF7A45 | `side` #111216 | 7.24:1 | 4.5:1 | ✅ | wait status on side |
+| `wait` #FF7A45 | `side-selected` #27282E | 5.68:1 | 4.5:1 | ✅ | wait status on side-selected |
+| `err` #F2857D | `side` #111216 | 7.51:1 | 4.5:1 | ✅ | err status on side |
+| `err` #F2857D | `side-selected` #27282E | 5.90:1 | 4.5:1 | ✅ | err status on side-selected |
+| `accent` #7EB8F3 | `side` #111216 | 8.95:1 | 4.5:1 | ✅ | accent status on side |
+| `accent` #7EB8F3 | `side-selected` #27282E | 7.02:1 | 4.5:1 | ✅ | accent status on side-selected |
+| `on-tooltip` #ECECEC | `tooltip` #32333A | 10.64:1 | 4.5:1 | ✅ | tooltip text |
+| `on-tooltip-muted` #A8A8A8 | `tooltip` #32333A | 5.29:1 | 4.5:1 | ✅ | tooltip key hint |
+| `switch-knob` #ECECEC | `switch-on` #4378AD | 3.93:1 | 3:1 | ✅ | switch knob on the on track |
+| `member-0` #E3B667 | `bg` #17181C | 9.42:1 | 4.5:1 | ✅ | member colour 0 as words on bg |
+| `member-0` #E3B667 | `side-selected` #27282E | 7.80:1 | 4.5:1 | ✅ | member colour 0 as words on side-selected |
+| `member-1` #F4A0C8 | `bg` #17181C | 9.05:1 | 4.5:1 | ✅ | member colour 1 as words on bg |
+| `member-1` #F4A0C8 | `side-selected` #27282E | 7.49:1 | 4.5:1 | ✅ | member colour 1 as words on side-selected |
+| `member-2` #7FC5FF | `bg` #17181C | 9.57:1 | 4.5:1 | ✅ | member colour 2 as words on bg |
+| `member-2` #7FC5FF | `side-selected` #27282E | 7.93:1 | 4.5:1 | ✅ | member colour 2 as words on side-selected |
+| `member-3` #89D298 | `bg` #17181C | 9.91:1 | 4.5:1 | ✅ | member colour 3 as words on bg |
+| `member-3` #89D298 | `side-selected` #27282E | 8.21:1 | 4.5:1 | ✅ | member colour 3 as words on side-selected |
+| `member-4` #C3B0FD | `bg` #17181C | 9.25:1 | 4.5:1 | ✅ | member colour 4 as words on bg |
+| `member-4` #C3B0FD | `side-selected` #27282E | 7.66:1 | 4.5:1 | ✅ | member colour 4 as words on side-selected |
+| `member-5` #5AD5CB | `bg` #17181C | 9.98:1 | 4.5:1 | ✅ | member colour 5 as words on bg |
+| `member-5` #5AD5CB | `side-selected` #27282E | 8.27:1 | 4.5:1 | ✅ | member colour 5 as words on side-selected |
+| `member-6` #F7A97C | `bg` #17181C | 9.23:1 | 4.5:1 | ✅ | member colour 6 as words on bg |
+| `member-6` #F7A97C | `side-selected` #27282E | 7.64:1 | 4.5:1 | ✅ | member colour 6 as words on side-selected |
+| `member-7` #BBC671 | `bg` #17181C | 9.65:1 | 4.5:1 | ✅ | member colour 7 as words on bg |
+| `member-7` #BBC671 | `side-selected` #27282E | 8.00:1 | 4.5:1 | ✅ | member colour 7 as words on side-selected |
 
 **Total: 0 of 206 pairs below threshold.**

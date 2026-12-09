@@ -383,7 +383,7 @@ fn draw(kind: &str, dark: bool, width: u32, seed: usize) -> image::RgbaImage {
 fn paint(kind: &str, dark: bool, width: u32, seed: usize, refreshed: bool) -> image::RgbaImage {
     let (w, h) = if width < 600 { (390u32, 780u32) } else { (1280u32, 800u32) };
     let rgb = |c: u32| image::Rgba([(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]);
-    let (bg, surface, ink, soft) = if dark { (0x0A0A0C, 0x16171A, 0xEFEDE7, 0x3A3B40) } else { (0xF6F5F1, 0xFFFFFF, 0x15161A, 0xD9D6CF) };
+    let (bg, surface, ink, soft) = if dark { (0x17181C, 0x202126, 0xECECEC, 0x3A3B40) } else { (0xF9F9F9, 0xFFFFFF, 0x0D0D0D, 0xD9D9D9) };
     let accent = match (refreshed, dark) {
         (false, true) => 0x8FB0FF,
         (false, false) => 0x1D4ED8,

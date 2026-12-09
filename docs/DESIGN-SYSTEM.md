@@ -55,7 +55,7 @@ How the desktop app shows that something waits on the person, derived from
 `design/guidelines.md` — "The person's approval shows the most … an area has
 one primary action" (principle 1), "Never say it with colour alone. A status is
 colour + symbol + words" (principle 2), "Only two kinds of colour: the brand
-blue (just one) and the semantic colours. Everything else is warm neutrals"
+blue (just one) and the semantic colours. Everything else is neutral grey"
 (§2.1), orange (`wait`) = "waiting on the person" (§2.2), and brand §4: icons
 follow the text colour, "Colour is only for the status icons (`ok/work/wait/err`)":
 

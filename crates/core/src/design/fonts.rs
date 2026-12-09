@@ -215,12 +215,12 @@ pub fn specimen_html(pairs: &[Pair], langs: &[Lang], covered: &[Coverage], facts
     format!(
         r#"<!doctype html><html lang="{code}"><meta charset="utf-8"><title>{title}</title>{link}
 <style>
-*{{box-sizing:border-box}}body{{margin:0;padding:32px;background:#FBFAF7;color:#16171A;font:13px/1.45 system-ui,-apple-system,sans-serif}}
+*{{box-sizing:border-box}}body{{margin:0;padding:32px;background:#FFFFFF;color:#0D0D0D;font:13px/1.45 system-ui,-apple-system,sans-serif}}
 h1{{font-size:22px;margin:0 0 20px}}main{{display:grid;grid-template-columns:repeat({n},minmax(0,1fr));gap:28px}}
 section{{border-top:2px solid #16171A;padding-top:10px}}h2{{font-size:15px;margin:0 0 10px}}p{{margin:0 0 10px}}.k{{color:#76787F;font-size:11px;margin:12px 0 2px}}
 .h{{font-family:var(--h);font-weight:650;line-height:1.08;letter-spacing:-.01em}}.lede{{font-family:var(--b);font-size:20px;line-height:1.4}}.body{{font-family:var(--b);font-size:16px;line-height:26px}}
 .ui{{font-family:var(--b);font-size:14px;font-weight:500;display:flex;gap:14px;flex-wrap:wrap}}.ui.small{{font-size:12px}}.num{{font-family:var(--b);font-variant-numeric:tabular-nums;font-size:16px}}.num.big{{font-family:var(--h);font-size:32px;font-weight:650}}
-.other{{border-top:1px solid #E2E0DA;margin-top:12px}}.fact{{color:#4A4C53;border-top:1px solid #E2E0DA;padding-top:8px;margin-top:12px}}.gap{{color:#B3261E}}
+.other{{border-top:1px solid #E5E5E5;margin-top:12px}}.fact{{color:#4A4C53;border-top:1px solid #E5E5E5;padding-top:8px;margin-top:12px}}.gap{{color:#B3261E}}
 </style>
 <h1>{title}</h1><main>{columns}</main></html>
 "#,

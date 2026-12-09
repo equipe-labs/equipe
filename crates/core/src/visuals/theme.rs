@@ -7,26 +7,26 @@ pub fn equipe_theme_light() -> Theme {
     t.font_size = 14.;
     t.background = "transparent".into();
     t.primary_color = "#FFFFFF".into();
-    t.primary_text_color = "#15161A".into();
-    t.text_color = "#4F5159".into();
-    t.primary_border_color = "#74767D".into();
-    t.line_color = "#4F5159".into();
-    t.secondary_color = "#EAE7E0".into();
+    t.primary_text_color = "#0D0D0D".into();
+    t.text_color = "#5D5D5D".into();
+    t.primary_border_color = "#858585".into();
+    t.line_color = "#5D5D5D".into();
+    t.secondary_color = "#F4F4F4".into();
     t.tertiary_color = "#FFFFFF".into();
     t.edge_label_background = "#FFFFFF".into();
-    t.cluster_background = "#EAE7E0".into();
-    t.cluster_border = "#CAC8C2".into();
+    t.cluster_background = "#F4F4F4".into();
+    t.cluster_border = "#DBDBDB".into();
     t.sequence_actor_fill = "#FFFFFF".into();
-    t.sequence_actor_border = "#74767D".into();
-    t.sequence_actor_line = "#4F5159".into();
-    t.sequence_note_fill = "#F0EAE0".into();
-    t.sequence_note_border = "#825600".into();
-    t.sequence_activation_fill = "#EAE7E0".into();
-    t.sequence_activation_border = "#74767D".into();
-    t.pie_colors = ["#1D4ED8", "#1F6B33", "#825600", "#A04610", "#AD2E27", "#74767D", "#1D4ED8", "#1F6B33", "#825600", "#A04610", "#AD2E27", "#74767D"].map(String::from);
+    t.sequence_actor_border = "#858585".into();
+    t.sequence_actor_line = "#5D5D5D".into();
+    t.sequence_note_fill = "#F6F2EB".into();
+    t.sequence_note_border = "#865901".into();
+    t.sequence_activation_fill = "#F4F4F4".into();
+    t.sequence_activation_border = "#858585".into();
+    t.pie_colors = ["#2160AB", "#1F6B33", "#865901", "#B6390B", "#AA2A27", "#5D5D5D", "#2160AB", "#1F6B33", "#865901", "#B6390B", "#AA2A27", "#5D5D5D"].map(String::from);
     t.pie_section_text_color = "#FFFFFF".into();
-    t.pie_title_text_color = "#15161A".into();
-    t.pie_legend_text_color = "#15161A".into();
+    t.pie_title_text_color = "#0D0D0D".into();
+    t.pie_legend_text_color = "#0D0D0D".into();
     t.pie_stroke_color = "#FFFFFF".into();
     t.pie_outer_stroke_color = "#FFFFFF".into();
     t.pie_opacity = 1.;
@@ -34,42 +34,42 @@ pub fn equipe_theme_light() -> Theme {
 }
 
 /// Appended to a diagram's source when it has no `classDef` of its own.
-pub const CLASSDEFS_LIGHT: &str = "classDef next fill:#FFFFFF,stroke:#74767D,stroke-width:1.5px,color:#15161A\nclassDef work fill:#F0EAE0,stroke:#825600,stroke-width:1.5px,color:#15161A\nclassDef wait fill:#F3E9E2,stroke:#A04610,stroke-width:1.5px,color:#15161A\nclassDef ok fill:#E4EDE6,stroke:#1F6B33,stroke-width:1.5px,color:#15161A\nclassDef err fill:#F5E6E5,stroke:#AD2E27,stroke-width:1.5px,color:#15161A\nlinkStyle default stroke:#4F5159,stroke-width:1.5px\n";
+pub const CLASSDEFS_LIGHT: &str = "classDef next fill:#FFFFFF,stroke:#858585,stroke-width:1.5px,color:#0D0D0D\nclassDef work fill:#F6F2EB,stroke:#865901,stroke-width:1.5px,color:#0D0D0D\nclassDef wait fill:#F9EFEC,stroke:#B6390B,stroke-width:1.5px,color:#0D0D0D\nclassDef ok fill:#EDF3EF,stroke:#1F6B33,stroke-width:1.5px,color:#0D0D0D\nclassDef err fill:#F8EEEE,stroke:#AA2A27,stroke-width:1.5px,color:#0D0D0D\nlinkStyle default stroke:#5D5D5D,stroke-width:1.5px\n";
 
 pub fn equipe_theme_dark() -> Theme {
     let mut t = Theme::dark();
     t.font_family = "\"Helvetica Neue\", \"Apple SD Gothic Neo\", sans-serif".into();
     t.font_size = 14.;
     t.background = "transparent".into();
-    t.primary_color = "#16171A".into();
-    t.primary_text_color = "#EFEDE7".into();
-    t.text_color = "#A3A5AB".into();
-    t.primary_border_color = "#7C7E85".into();
-    t.line_color = "#A3A5AB".into();
-    t.secondary_color = "#111114".into();
-    t.tertiary_color = "#1B1C20".into();
-    t.edge_label_background = "#16171A".into();
-    t.cluster_background = "#111114".into();
-    t.cluster_border = "#2F2F31".into();
-    t.sequence_actor_fill = "#16171A".into();
-    t.sequence_actor_border = "#7C7E85".into();
-    t.sequence_actor_line = "#A3A5AB".into();
-    t.sequence_note_fill = "#2F2B23".into();
-    t.sequence_note_border = "#E2B865".into();
-    t.sequence_activation_fill = "#111114".into();
-    t.sequence_activation_border = "#7C7E85".into();
-    t.pie_colors = ["#8FB0FF", "#7FCB8E", "#E2B865", "#EC9A62", "#EE7B74", "#7C7E85", "#8FB0FF", "#7FCB8E", "#E2B865", "#EC9A62", "#EE7B74", "#7C7E85"].map(String::from);
-    t.pie_section_text_color = "#0A0A0C".into();
-    t.pie_title_text_color = "#EFEDE7".into();
-    t.pie_legend_text_color = "#EFEDE7".into();
-    t.pie_stroke_color = "#16171A".into();
-    t.pie_outer_stroke_color = "#16171A".into();
+    t.primary_color = "#202126".into();
+    t.primary_text_color = "#ECECEC".into();
+    t.text_color = "#A6A8AE".into();
+    t.primary_border_color = "#76777F".into();
+    t.line_color = "#A6A8AE".into();
+    t.secondary_color = "#1C1D22".into();
+    t.tertiary_color = "#202126".into();
+    t.edge_label_background = "#202126".into();
+    t.cluster_background = "#1C1D22".into();
+    t.cluster_border = "#333439".into();
+    t.sequence_actor_fill = "#202126".into();
+    t.sequence_actor_border = "#76777F".into();
+    t.sequence_actor_line = "#A6A8AE".into();
+    t.sequence_note_fill = "#39342E".into();
+    t.sequence_note_border = "#EABA67".into();
+    t.sequence_activation_fill = "#1C1D22".into();
+    t.sequence_activation_border = "#76777F".into();
+    t.pie_colors = ["#7EB8F3", "#7FCB8E", "#EABA67", "#FF7A45", "#F2857D", "#A6A8AE", "#7EB8F3", "#7FCB8E", "#EABA67", "#FF7A45", "#F2857D", "#A6A8AE"].map(String::from);
+    t.pie_section_text_color = "#17181C".into();
+    t.pie_title_text_color = "#ECECEC".into();
+    t.pie_legend_text_color = "#ECECEC".into();
+    t.pie_stroke_color = "#202126".into();
+    t.pie_outer_stroke_color = "#202126".into();
     t.pie_opacity = 1.;
     t
 }
 
 /// Appended to a diagram's source when it has no `classDef` of its own.
-pub const CLASSDEFS_DARK: &str = "classDef next fill:#16171A,stroke:#7C7E85,stroke-width:1.5px,color:#EFEDE7\nclassDef work fill:#2F2B23,stroke:#E2B865,stroke-width:1.5px,color:#EFEDE7\nclassDef wait fill:#302723,stroke:#EC9A62,stroke-width:1.5px,color:#EFEDE7\nclassDef ok fill:#232D28,stroke:#7FCB8E,stroke-width:1.5px,color:#EFEDE7\nclassDef err fill:#302325,stroke:#EE7B74,stroke-width:1.5px,color:#EFEDE7\nlinkStyle default stroke:#A3A5AB,stroke-width:1.5px\n";
+pub const CLASSDEFS_DARK: &str = "classDef next fill:#202126,stroke:#76777F,stroke-width:1.5px,color:#ECECEC\nclassDef work fill:#39342E,stroke:#EABA67,stroke-width:1.5px,color:#ECECEC\nclassDef wait fill:#3B2C2A,stroke:#FF7A45,stroke-width:1.5px,color:#ECECEC\nclassDef ok fill:#2C3633,stroke:#7FCB8E,stroke-width:1.5px,color:#ECECEC\nclassDef err fill:#3A2D31,stroke:#F2857D,stroke-width:1.5px,color:#ECECEC\nlinkStyle default stroke:#A6A8AE,stroke-width:1.5px\n";
 
 pub fn equipe_layout(mut l: LayoutConfig) -> LayoutConfig {
     l.node_spacing = 28.;

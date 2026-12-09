@@ -32,7 +32,7 @@ fn first_check() -> Summary {
         habits: 1,
         finish: 1,
         widths: WIDTHS.to_vec(),
-        failing: vec![pair("contrast", "p.hint “Sent every day at 9 am” is 3.1:1 (#8A8C93 on #F6F5F1), under 4.5:1 (at 360, 390, 768, 1024, 1280, 1440, 1920 px)"), pair("token-space", "padding: 13px is off the spacing scale (4, 8, 12, 16, 24, 32)")],
+        failing: vec![pair("contrast", "p.hint “Sent every day at 9 am” is 3.4:1 (#8A8C93 on #FFFFFF), under 4.5:1 (at 360, 390, 768, 1024, 1280, 1440, 1920 px)"), pair("token-space", "padding: 13px is off the spacing scale (4, 8, 12, 16, 24, 32)")],
         open: vec![pair("eyebrow", "2 of 2 heading(s) have a small label over them: “EMAIL”, “PUSH”")],
         notes: vec![pair("touch-target", "input#digest is 20×20")],
         screen: Some(SCREEN.into()),

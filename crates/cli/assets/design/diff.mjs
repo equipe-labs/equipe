@@ -62,7 +62,7 @@ try {
     sheet.width = w * 3 + pad * 4;
     sheet.height = h + pad * 2 + label;
     const g = sheet.getContext('2d');
-    g.fillStyle = '#f4f4f2';
+    g.fillStyle = '#f4f4f4';
     g.fillRect(0, 0, sheet.width, sheet.height);
     g.font = '600 16px -apple-system, sans-serif';
     g.fillStyle = '#222';

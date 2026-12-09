@@ -121,7 +121,7 @@ fn failing() -> Summary {
         floor: (10, 11),
         finish: 1,
         widths: WIDTHS.to_vec(),
-        failing: vec![("contrast".into(), "button.cta “Get started” is 2.47:1 (#8FB0E8 on #F6F5F1), under 4.5:1".into())],
+        failing: vec![("contrast".into(), "button.cta “Get started” is 2.47:1 (#8FB0E8 on #FFFFFF), under 4.5:1".into())],
         notes: vec![("touch-target".into(), "a.skip is 28×20".into())],
         screen: Some(SCREEN.into()),
         ..Summary::default()
@@ -546,7 +546,7 @@ pub fn seed() {
     if qa() {
         return seed_qa();
     }
-    let _ = std::fs::write(dir.join("tokens.json"), r##"{ "color": { "$type": "color", "bg": { "$value": "#F6F5F1" }, "ink": { "$value": "#1D1C19" }, "accent": { "$value": "#2160AB" } } }"##);
+    let _ = std::fs::write(dir.join("tokens.json"), r##"{ "color": { "$type": "color", "bg": { "$value": "#FFFFFF" }, "ink": { "$value": "#0D0D0D" }, "accent": { "$value": "#2160AB" } } }"##);
     let _ = std::fs::write(dir.join("brand.md"), "# Brief\n\nReference: Linear's method pages — the quiet density.\nLocked: the logo.\nThesis: calm, one next step.\n");
     let lines = history();
     // The references, each with its shot and what to take from it.

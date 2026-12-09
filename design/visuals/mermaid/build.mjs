@@ -20,8 +20,8 @@ for (const mode of ['light', 'dark']) {
     cluster_background: c('sunken'), cluster_border: over(T['color.line'], T['color.sunken']),
     sequence_actor_fill: c('surface'), sequence_actor_border: c('border-strong'), sequence_actor_line: c('muted'), sequence_note_fill: tint('work-bg'), sequence_note_border: c('work'),
     sequence_activation_fill: c('sunken'), sequence_activation_border: c('border-strong'),
-    // data series: accent, then the four status hues, then a neutral; slice text is the page's own on-colour (checked in ../contrast.mjs)
-    pie_colors: [c('accent'), c('ok'), c('work'), c('wait'), c('err'), c('border-strong'), c('accent'), c('ok'), c('work'), c('wait'), c('err'), c('border-strong')],
+    // data series: accent, then the four status hues, then a neutral (muted: dark enough to carry the slice text at 4.5:1); slice text is the page's own on-colour (checked in ../contrast.mjs)
+    pie_colors: [c('accent'), c('ok'), c('work'), c('wait'), c('err'), c('muted'), c('accent'), c('ok'), c('work'), c('wait'), c('err'), c('muted')],
     pie_section_text_color: mode === 'light' ? '#FFFFFF' : c('bg'), pie_title_text_color: c('text'), pie_legend_text_color: c('text'), pie_stroke_color: c('surface'), pie_outer_stroke_color: c('surface'), pie_opacity: 1 };
   const cd = [`classDef next fill:${c('surface')},stroke:${c('border-strong')},stroke-width:1.5px,color:${c('text')}`,
     ...['work', 'wait', 'ok', 'err'].map((k) => `classDef ${k} fill:${tint(k + '-bg')},stroke:${c(k)},stroke-width:1.5px,color:${c('text')}`),

@@ -24,7 +24,7 @@ To regenerate: `node mermaid/build.mjs` · `node contrast.mjs`. Generated files 
 | Done | `ok` | ✓ | `ok-bg` · `ok` |
 | Blocked | `err` | ✕ | `err-bg` · `err` |
 
-How members write it: just the class name, as in `T336("● T-336 Chart theme<br/>designer"):::work`. **Never colour codes** (light and dark differ, and a member can't know which). Pie slices are painted in the order `accent → ok → work → wait → err → border-strong`, with slice text white in light and the `bg` colour in dark (the slice colours overlap the status colours, so for values that aren't statuses the legend's words carry the meaning).
+How members write it: just the class name, as in `T336("● T-336 Chart theme<br/>designer"):::work`. **Never colour codes** (light and dark differ, and a member can't know which). Pie slices are painted in the order `accent → ok → work → wait → err → muted`, with slice text white in light and the `bg` colour in dark (the slice colours overlap the status colours, so for values that aren't statuses the legend's words carry the meaning).
 
 ### Applying it on the desktop (T-338 — `mermaid_svg` in `crates/desktop/src/render/raster.rs`)
 1. **Copy** `design/visuals/mermaid/theme.rs` into `crates/desktop/src/render/` (a generated file — don't edit it; when values change, design makes it again. Add a line to `design/copies.json` for the copy-drift check).
