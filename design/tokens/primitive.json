@@ -2,11 +2,11 @@
   "$description": "equipe design system v1 — layer 1: primitives (raw values, no meaning). Never use these directly in product code; use the semantic layer (semantic.*.json) or component tokens. Source: T-144 brand guideline §2.2, §6; audit in audit.md.",
   "color": {
     "raw": {
-      "$description": "layer 1: raw values. Only semantic tokens reference these. The greys match the cloud app's neutral tokens (equipe-cloud runtime/agent/theme.js); the hues are the desktop palette (crates/desktop/src/theme.rs, T-699).",
+      "$description": "layer 1: raw values. Only semantic tokens reference these. The greys match the cloud app's neutral tokens (equipe-cloud runtime/agent/theme.js); the blues are the cloud app's equipe blue (theme.js BRAND, LIGHT, DARK); the other hues are the desktop palette (crates/desktop/src/theme.rs, T-699).",
       "neutral": {
         "$type": "color",
         "0":   { "$value": "#FFFFFF", "$description": "white" },
-        "100": { "$value": "#EFEDE7", "$description": "bone — the equipe mark's glyph only (brand files); never a UI grey" },
+        "100": { "$value": "#EDEDED", "$description": "the equipe mark's glyph (brand files), neutral like equipe-site and equipe-cloud; was the warm bone #EFEDE7" },
         "950": { "$value": "#0A0A0C", "$description": "void — dark bg, icon tile" }
       },
       "grey": {
@@ -48,10 +48,10 @@
       },
       "blue": {
         "$type": "color",
-        "300": { "$value": "#7EB8F3", "$description": "dark accent" },
-        "500": { "$value": "#3F6FF5", "$description": "the brand dot (graphic only, not text)" },
-        "600": { "$value": "#4378AD", "$description": "dark switch on — deep enough for a light knob" },
-        "700": { "$value": "#2160AB", "$description": "light accent" }
+        "300": { "$value": "#7099FE", "$description": "dark accent: links, text buttons, selection (equipe blue lightened to 4.5:1 on the dark layers; equipe-cloud theme.js DARK accent-text)" },
+        "400": { "$value": "#4B7BFE", "$description": "dark focus ring (3:1 on every dark layer; equipe-cloud theme.js DARK focus)" },
+        "500": { "$value": "#2F5BEA", "$description": "equipe blue, the one brand colour: solid fills with a white label (5.5:1), switch on, the brand dot, the light focus ring (equipe-cloud theme.js BRAND)" },
+        "700": { "$value": "#2550D6", "$description": "light accent: links, text buttons, selection (the brand's hover shade, 4.5:1 on the selected-row grey; equipe-cloud theme.js LIGHT accent-text)" }
       },
       "green": {
         "$type": "color",
@@ -119,7 +119,7 @@
         "$type": "color",
         "white-7":      { "$value": "#FFFFFF12", "$description": "dark hover wash" },
         "white-10":     { "$value": "#FFFFFF1A", "$description": "dark hairline" },
-        "white-14":     { "$value": "#FFFFFF24", "$description": "dark pressed (wash × 2)" },
+        "white-12":     { "$value": "#FFFFFF1F", "$description": "dark pressed: just under the wash doubled, so the accent keeps 4.5:1 on it (equipe-cloud pressed is 11%)" },
         "black-5":      { "$value": "#0000000C", "$description": "light hover wash" },
         "black-9":      { "$value": "#00000018", "$description": "light pressed (wash × 2)" },
         "black-10":     { "$value": "#0000001A" },
@@ -127,8 +127,8 @@
         "black-30":     { "$value": "#0000004D" },
         "black-40":     { "$value": "#00000066", "$description": "light scrim" },
         "black-60":     { "$value": "#00000099" },
-        "blue300-12":   { "$value": "#7EB8F31F" },
-        "blue700-8":    { "$value": "#2160AB14" },
+        "blue500-8":    { "$value": "#2F5BEA14", "$description": "light accent tint (equipe-cloud theme.js LIGHT accent-bg)" },
+        "blue500-24":   { "$value": "#2F5BEA3D", "$description": "dark accent tint (equipe-cloud theme.js DARK accent-bg)" },
         "green300-12":  { "$value": "#7FCB8E1F" },
         "green700-8":   { "$value": "#1F6B3314" },
         "amber300-12":  { "$value": "#EABA671F" },

@@ -23,7 +23,7 @@ pub fn equipe_theme_light() -> Theme {
     t.sequence_note_border = "#865901".into();
     t.sequence_activation_fill = "#F4F4F4".into();
     t.sequence_activation_border = "#858585".into();
-    t.pie_colors = ["#2160AB", "#1F6B33", "#865901", "#B6390B", "#AA2A27", "#5D5D5D", "#2160AB", "#1F6B33", "#865901", "#B6390B", "#AA2A27", "#5D5D5D"].map(String::from);
+    t.pie_colors = ["#2550D6", "#1F6B33", "#865901", "#B6390B", "#AA2A27", "#5D5D5D", "#2550D6", "#1F6B33", "#865901", "#B6390B", "#AA2A27", "#5D5D5D"].map(String::from);
     t.pie_section_text_color = "#FFFFFF".into();
     t.pie_title_text_color = "#0D0D0D".into();
     t.pie_legend_text_color = "#0D0D0D".into();
@@ -58,7 +58,7 @@ pub fn equipe_theme_dark() -> Theme {
     t.sequence_note_border = "#EABA67".into();
     t.sequence_activation_fill = "#1C1D22".into();
     t.sequence_activation_border = "#76777F".into();
-    t.pie_colors = ["#7EB8F3", "#7FCB8E", "#EABA67", "#FF7A45", "#F2857D", "#A6A8AE", "#7EB8F3", "#7FCB8E", "#EABA67", "#FF7A45", "#F2857D", "#A6A8AE"].map(String::from);
+    t.pie_colors = ["#7099FE", "#7FCB8E", "#EABA67", "#FF7A45", "#F2857D", "#A6A8AE", "#7099FE", "#7FCB8E", "#EABA67", "#FF7A45", "#F2857D", "#A6A8AE"].map(String::from);
     t.pie_section_text_color = "#17181C".into();
     t.pie_title_text_color = "#ECECEC".into();
     t.pie_legend_text_color = "#ECECEC".into();

@@ -6,7 +6,9 @@
   --code-bg: var(--eq-color-sunken);
   --text: var(--eq-color-text);
   --muted: var(--eq-color-muted);
-  --accent: var(--eq-color-accent);
+  --accent: var(--eq-color-accent-fill);
+  --accent-text: var(--eq-color-accent);
+  --accent-bg: var(--eq-color-accent-bg);
   --on-accent: var(--eq-color-on-accent);
   --line: var(--eq-color-line);
   --s-1: var(--eq-space-1);

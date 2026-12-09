@@ -59,7 +59,7 @@
     },
     "brand-bg": {
       "$type": "color",
-      "$value": "{color.accent}",
+      "$value": "{color.accent-fill}",
       "$description": "web marketing only"
     },
     "brand-fg": {

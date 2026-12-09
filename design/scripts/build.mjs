@@ -89,7 +89,7 @@ function css() {
   // Compatibility aliases for equipe-site's current variable names (global.css :root) — lets the site adopt the
   // generated file without touching every rule on day one. Delete as the rules move to --eq-* names.
   const alias = [['--bg', 'color-bg'], ['--surface', 'color-surface'], ['--code-bg', 'color-sunken'], ['--text', 'color-text'], ['--muted', 'color-muted'],
-    ['--accent', 'color-accent'], ['--on-accent', 'color-on-accent'], ['--line', 'color-line'], ['--s-1', 'space-1'], ['--s-2', 'space-2'], ['--s-3', 'space-3'],
+    ['--accent', 'color-accent-fill'], ['--accent-text', 'color-accent'], ['--accent-bg', 'color-accent-bg'], ['--on-accent', 'color-on-accent'], ['--line', 'color-line'], ['--s-1', 'space-1'], ['--s-2', 'space-2'], ['--s-3', 'space-3'],
     ['--s-4', 'space-4'], ['--s-5', 'space-5'], ['--s-6', 'space-6'], ['--s-7', 'space-7'], ['--s-8', 'space-8'], ['--s-9', 'space-9'],
     ['--r-1', 'radius-control'], ['--r-2', 'radius-card'], ['--bw-1', 'border-1'], ['--bw-2', 'border-2'], ['--tap', 'size-tap'], ['--wrap', 'layout-wrap'], ['--measure', 'layout-measure'],
     ['--sans', 'font-family-sans'], ['--mono', 'font-family-mono']];
