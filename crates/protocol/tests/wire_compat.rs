@@ -136,7 +136,7 @@ fn a_hello_without_features_leaves_the_field_off_the_wire() {
 fn a_hellos_features_go_over_the_wire_by_name_and_come_back() {
     let hello = Hello { version: "0.104.0".into(), snapshot: Snapshot::default(), features: features::all() };
     let sent = wire(&hello);
-    assert_eq!(sent["features"], json!(["journal_rpc", "role_instructions", "deploy_qa_evidence"]));
+    assert_eq!(sent["features"], json!(["journal_rpc", "role_instructions", "deploy_qa_evidence", "read_while_asked"]));
     assert_eq!(parse::<Hello>(sent), hello);
     // A name this build doesn't know still reads: a newer daemon may list more.
     let newer: Hello = parse(json!({
