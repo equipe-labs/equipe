@@ -189,7 +189,9 @@ ledger         x-equipe-lever: lean_pm / lean_qa, only on a turn that runs lean
   and no longer named by any desk, conversation, thread or ticket.
 - **Switching off, or no longer eligible.** A lean conversation is not resumed as if full — on a team that has stopped
   building directly (`EQUIPE_DIRECT=0`) too: its kept profile is checked on every team, not only where lean may begin,
-  and one that can't be read is never taken for full there either. There, with something open in it, it waits: lean
+  and one that can't be read at all (the journal not open, a row that doesn't decode) is never taken for full there
+  either: the turn waits, its conversation where it is. A row read whole that names a profile this build doesn't know
+  is handed off. There, with something open in it, it waits: lean
   doesn't go on where the team no longer builds directly. A request to start over never skips a check: a role file that
   can't be trusted still holds the turn, and a conversation that lost its skills still goes through its hand-off to full
   (which meets the request). Its next turn hands it off

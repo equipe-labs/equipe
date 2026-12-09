@@ -75,17 +75,15 @@ impl Runtime {
     }
 
     /// The profile engine conversation `handle` of `squad` began with, as kept: no row is a conversation begun before
-    /// profiles were kept (full); one that can't be read or told is `Unknown`, on every team — never taken for full,
-    /// it may be lean.
-    fn kept_now(&mut self, squad: &str, handle: &str) -> KeptNow {
+    /// profiles were kept (full); a row read whole that names no profile this build knows is `Unknown` (handed off).
+    /// `Err`: it couldn't be read at all — the journal not open, the row not readable — and nothing is decided on it,
+    /// on any team: the turn waits, its conversation where it is.
+    fn kept_now(&mut self, squad: &str, handle: &str) -> Result<KeptNow, String> {
         match self.journal(squad).map(|j| j.engine_profile(handle)) {
-            Some(Ok(None)) => KeptNow { kept: Kept::Legacy, unfit: false },
-            Some(Ok(Some(row))) => KeptNow { kept: Profile::read(&row.code, row.version).map_or(Kept::Unknown, Kept::Known), unfit: row.unfit },
-            Some(Err(err)) => {
-                crate::daemon_log!("equipe: {squad}: a conversation's profile couldn't be read: {err}");
-                KeptNow { kept: Kept::Unknown, unfit: false }
-            }
-            None => KeptNow { kept: Kept::Unknown, unfit: false },
+            Some(Ok(None)) => Ok(KeptNow { kept: Kept::Legacy, unfit: false }),
+            Some(Ok(Some(row))) => Ok(KeptNow { kept: Profile::read(&row.code, row.version).map_or(Kept::Unknown, Kept::Known), unfit: row.unfit }),
+            Some(Err(err)) => Err(err.to_string()),
+            None => Err("the squad's journal couldn't be opened".into()),
         }
     }
 
@@ -135,7 +133,16 @@ impl Runtime {
         }
         let wanted = if direct { self.lean_wanted(id) } else { None };
         let resumable = self.resumable(id);
-        let kept = resumable.as_ref().map(|(handle, squad, _)| self.kept_now(squad, handle));
+        let kept = match resumable.as_ref() {
+            Some((handle, squad, _)) => match self.kept_now(squad, handle) {
+                Ok(kept) => Some(kept),
+                Err(err) => {
+                    crate::daemon_log!("equipe: {squad}: {name}'s conversation's profile couldn't be read: {err}");
+                    return Err(format!("its conversation's profile couldn't be read ({err}); it waits where it is and is tried again"));
+                }
+            },
+            None => None,
+        };
         let kept_lean = match kept.as_ref().map(|k| &k.kept) {
             Some(Kept::Known(Profile::Lean(r))) => Some(*r),
             _ => None,

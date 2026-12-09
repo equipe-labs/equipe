@@ -556,7 +556,7 @@ async fn a_team_that_no_longer_builds_directly_hands_its_lean_conversations_off_
     squad_db(&home).execute_batch("ALTER TABLE engine_profiles RENAME TO engine_profiles_away;").unwrap();
     handle.send(Command::Submit { session: 1, text: "three".into(), about: None });
     let told = held(&mut events).await;
-    assert!(told.contains("couldn't be moved") || told.contains("can't be told"), "{told}");
+    assert!(told.contains("profile couldn't be read"), "{told}");
     assert_eq!(fake.turns().len(), 3);
     squad_db(&home).execute_batch("ALTER TABLE engine_profiles_away RENAME TO engine_profiles;").unwrap();
     handle.turn_ends_due_at(now()).await;
@@ -571,6 +571,49 @@ async fn a_team_that_no_longer_builds_directly_hands_its_lean_conversations_off_
     assert_eq!(turns[2].resume.as_deref(), Some("sess-e"), "then the full one goes on");
     assert_eq!(turns[3].resume.as_deref(), Some("sess-e"), "and once its profile reads again (none: full)");
     assert!(turns[3].prompt.contains("three"));
+    handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn a_profile_row_that_cant_be_read_holds_the_turn_where_it_is_on_a_team_that_no_longer_builds_directly() {
+    credits();
+    let _pm = PM_SWITCH.lock().await;
+    let home = scratch("unreadable");
+    squads::create_without_project(&home, "acme").unwrap();
+    let fake = FakeLauncher::new();
+    for s in ["sess-v", "sess-w"] {
+        fake.answer(vec![], Ok(answered(s)));
+    }
+    let (handle, mut events) = runtime::start_with(config(&home), Seams { launcher: Arc::new(fake.clone()), ..Seams::default() });
+    handle.send(Command::Start { session: 1, spec: pm_spec(&home) });
+    lean_desk(&handle, &mut events, &home, "sess-v").await;
+    switch(Lever::LeanPm, false);
+    handle.shutdown().await;
+    // SAFETY: this binary's tests hold `PM_SWITCH` while they run; only they read it.
+    unsafe { std::env::set_var(equipe_core::cost_levers::DIRECT_ENV, "0") };
+    // Its version no longer reads as a number; every table stays writable, and nothing is open in the conversation.
+    squad_db(&home).execute("UPDATE engine_profiles SET version = 'one' WHERE handle = 'sess-v'", []).unwrap();
+    let (handle, mut events) = runtime::start_with(config(&home), Seams { launcher: Arc::new(fake.clone()), ..Seams::default() });
+    handle.send(Command::Start { session: 1, spec: pm_spec(&home) });
+    handle.send(Command::Submit { session: 1, text: "one".into(), about: None });
+    let told = held(&mut events).await;
+    assert!(told.contains("profile couldn't be read"), "{told}");
+    assert_eq!(fake.turns().len(), 1, "nothing launched, fresh or resumed");
+    named(&home, Some("sess-v")).await;
+    let pending: i64 = squad_db(&home).query_row("SELECT COUNT(*) FROM lean_handoffs", [], |r| r.get(0)).unwrap();
+    assert_eq!(pending, 0, "not handed off");
+    // Repaired: the lean conversation is handed off to full, as on any team that no longer builds directly.
+    squad_db(&home).execute("UPDATE engine_profiles SET version = 1 WHERE handle = 'sess-v'", []).unwrap();
+    handle.turn_ends_due_at(now()).await;
+    ended(&mut events).await;
+    named(&home, Some("sess-w")).await;
+    // SAFETY: as above.
+    unsafe { std::env::remove_var(equipe_core::cost_levers::DIRECT_ENV) };
+    let turn = &fake.turns()[1];
+    assert_eq!(turn.resume, None);
+    assert!(lever(turn).is_none() && !extras_off(turn) && turn.prompt.contains("one"), "{:?}", headers(turn));
+    assert_eq!(kept_profile(&home, "sess-v"), None);
     handle.shutdown().await;
     let _ = std::fs::remove_dir_all(&home);
 }
