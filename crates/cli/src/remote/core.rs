@@ -79,7 +79,7 @@ const RELAY_PLAIN_MAX: usize = (RELAY_FRAME_MAX - 512) / 4 * 3 - 48 - 256;
 /// daemon-side behaviors. A capability that is a request the relay doesn't
 /// route ([`rpc::features::JOURNAL_RPC`]: `on_rpc` refuses `journal_*`) is
 /// left out, so a phone never sees one it would be refused.
-const PHONE_FEATURES: &[&str] = &[rpc::features::ROLE_INSTRUCTIONS, rpc::features::DEPLOY_QA_EVIDENCE];
+const PHONE_FEATURES: &[&str] = &[rpc::features::ROLE_INSTRUCTIONS, rpc::features::DEPLOY_QA_EVIDENCE, rpc::features::READ_WHILE_ASKED];
 /// About the most a picture's bytes (base64) may come to and still reach a
 /// phone in one frame: past it, a smaller copy is made.
 pub const PHONE_IMAGE_MAX: usize = RELAY_PLAIN_MAX - 4096;
@@ -1222,7 +1222,7 @@ pub(crate) mod tests {
         let answered = core.opened(&phone.id, "acme", &json!(2), Ok(hello));
         let got = phone.open(&c, &answered[0]);
         // journal_turns / journal_audit get -32601 from a phone, so journal_rpc isn't offered.
-        assert_eq!(got["rpc"]["result"]["features"], json!([rpc::features::ROLE_INSTRUCTIONS, rpc::features::DEPLOY_QA_EVIDENCE]));
+        assert_eq!(got["rpc"]["result"]["features"], json!([rpc::features::ROLE_INSTRUCTIONS, rpc::features::DEPLOY_QA_EVIDENCE, rpc::features::READ_WHILE_ASKED]));
         // A new daemon feature fails here until it is put in PHONE_FEATURES or left out on purpose.
         let dropped: Vec<&str> = rpc::features::ALL.iter().copied().filter(|name| !PHONE_FEATURES.contains(name)).collect();
         assert_eq!(dropped, [rpc::features::JOURNAL_RPC]);

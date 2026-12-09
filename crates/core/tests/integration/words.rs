@@ -345,6 +345,13 @@ async fn acting_in_the_persons_name_is_read_back_with_the_members_words_quoted_a
     handle.send(say("승인", false));
     let after = within(&mut events, 1_000).await;
     assert!(!after.iter().any(|e| matches!(e, Event::WordsLive { .. } | Event::ModeChanged { .. })), "{after:#?}");
+    // Words never widen it; said while the PM's turn waits on the card, they reach the PM at once and the card is let go
+    // for that step, not allowed (`person_spoke_while_asked`): the PM asks again, and it is a card again.
+    let withdrawn = widening.await.unwrap();
+    assert!(withdrawn.text.contains("did not say no") && !withdrawn.text.starts_with("The person said yes"), "{}", withdrawn.text);
+    let handle2 = handle.clone();
+    let widening = tokio::spawn(async move { tool(&handle2, "pm", "change_setting", json!({ "setting": "mode", "member": "frontend", "value": "full", "why": "go faster" })).await });
+    until(&mut events, |e| matches!(e, Event::ApprovalRequested { approval, .. } if approval.tool == "Change setting")).await;
     // Paying in the person's name: read back, the member's own sentence quoted as the member's, apart.
     let handle3 = handle.clone();
     let paying = tokio::spawn(async move { tool(&handle3, "pm", "ask_person", json!({ "action": "Pay $49.00\n a month to Vercel", "why": "the free plan ran out" })).await });

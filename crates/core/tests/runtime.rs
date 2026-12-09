@@ -811,6 +811,80 @@ async fn send_now_never_stops_the_turn_a_memo_waiting_is_read_at_the_next_step()
     }
 }
 
+/// A turn that waits for one message more on stdin and echoes it as read at
+/// its next step before it answers: a turn held until something is said.
+fn reading_one() -> String {
+    r#"IFS= read -r said
+text=$(printf '%s' "$said" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["message"]["content"]))')
+cat <<EOF
+{"type":"system","subtype":"init","model":"claude-test","session_id":"sess-1"}
+{"type":"user","isReplay":true,"message":{"role":"user","content":"connect the domain"}}
+{"type":"user","isReplay":true,"message":{"role":"user","content":$text}}
+{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"read it"}}}
+{"type":"result","subtype":"success","is_error":false,"result":"read it","usage":{"input_tokens":3,"output_tokens":1}}
+EOF"#
+        .to_owned()
+}
+
+#[tokio::test]
+async fn a_message_sent_while_the_member_waits_on_its_permission_is_read_at_once_and_never_a_yes() {
+    // Production, 2026-12-09: the PM's turn sat on a permission card; three
+    // messages the person wrote meanwhile said "read at the next step", and
+    // no next step came. A message is read now; the request is not allowed by it.
+    let repo = repo();
+    let claude = fake_claude(true, &reading_one());
+    let home = squad_home(&[&repo]);
+    let (handle, mut events) = runtime::start(with_tools(&claude, &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    handle.send(Command::Submit { session: 1, text: "connect the domain".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::UserMessage { .. })).await;
+    let asker = handle.clone();
+    let code = serde_json::json!({ "tool_name": "mcp__browser__browser_run_code_unsafe", "input": { "code": "async (page) => page.click('#buy')" }, "tool_use_id": "t" });
+    let waiting = tokio::spawn(async move { tool(&asker, "pm", "approve", code).await });
+    until(&mut events, |e| matches!(e, Event::ApprovalRequested { .. })).await;
+
+    handle.send(Command::Submit { session: 1, text: "use a subdomain, book.example.com".into(), about: None });
+    let verdict = tokio::time::timeout(Duration::from_secs(10), waiting).await.expect("answered at once, not after 30 minutes").unwrap();
+    let verdict: serde_json::Value = serde_json::from_str(&verdict.text).unwrap();
+    assert_eq!(verdict["behavior"], "deny", "a message is never a yes: {verdict}");
+    let message = verdict["message"].as_str().unwrap();
+    assert!(message.contains("wrote to you instead") && message.contains("did not say no"), "{message}");
+    let seen = until(&mut events, |e| matches!(e, Event::TurnEnded { .. })).await;
+    assert!(seen.iter().any(|e| matches!(e, Event::ApprovalResolved { decision: Decision::Deny, .. })), "the card goes: {seen:#?}");
+    assert_eq!(steered(&seen), ["use a subdomain, book.example.com"], "{seen:#?}");
+    assert!(matches!(seen.last(), Some(Event::TurnEnded { outcome: TurnOutcome::Completed, .. })), "{seen:#?}");
+    assert!(handle.snapshot("acme").await.approvals.is_empty());
+}
+
+#[tokio::test]
+async fn a_message_sent_while_the_member_waits_on_its_own_question_is_read_at_once_and_the_card_stays() {
+    let repo = repo();
+    let claude = fake_claude(true, &reading_one());
+    let home = squad_home(&[&repo]);
+    let (handle, mut events) = runtime::start(with_tools(&claude, &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    handle.send(Command::Submit { session: 1, text: "connect the domain".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::UserMessage { .. })).await;
+    let asker = handle.clone();
+    let ask = serde_json::json!({ "action": "Connect book.example.com to the site", "why": "It goes live under your name" });
+    let waiting = tokio::spawn(async move { tool(&asker, "pm", "ask_person", ask).await });
+    let asked = until(&mut events, |e| matches!(e, Event::ApprovalRequested { .. })).await;
+    let Some(Event::ApprovalRequested { approval, .. }) = asked.last() else { unreachable!() };
+    let id = approval.id;
+
+    // Send now on a message that waited: the same, at once.
+    handle.send(Command::SubmitLater { session: 1, text: "how do I bring the domain?".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::MessageQueued { .. })).await;
+    handle.send(Command::SendNow { session: 1, texts: vec!["how do I bring the domain?".into()] });
+    let said = tokio::time::timeout(Duration::from_secs(10), waiting).await.expect("let go at once").unwrap().text;
+    assert!(said.contains("stays on their card") && said.contains("don't do it yet"), "{said}");
+    let seen = until(&mut events, |e| matches!(e, Event::TurnEnded { .. })).await;
+    assert_eq!(steered(&seen), ["how do I bring the domain?"], "{seen:#?}");
+    assert!(!seen.iter().any(|e| matches!(e, Event::ApprovalResolved { .. })), "the card stays: {seen:#?}");
+    let open = handle.snapshot("acme").await.approvals;
+    assert!(open.iter().any(|a| a.id == id && a.ask.as_ref().is_some_and(|k| k.later)), "still answerable: {open:#?}");
+}
+
 #[tokio::test]
 async fn send_now_with_only_steers_waiting_stops_nothing() {
     let claude = fake_claude(true, &format!("case \"$*\" in *\"take forever\"*) exec sleep 30;; esac\n{}", answering("ok")));

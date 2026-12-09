@@ -524,8 +524,13 @@ pub mod features {
     /// version's QA checklist at the review gate.
     pub const DEPLOY_QA_EVIDENCE: &str = "deploy_qa_evidence";
 
+    /// A person's message to a member whose turn waits on a request of its
+    /// own put to them is read at once: the request is let go for that step
+    /// (an `ask_person` card stays up), never taken as a yes.
+    pub const READ_WHILE_ASKED: &str = "read_while_asked";
+
     /// Every capability this build's daemon has, for its `hello`.
-    pub const ALL: &[&str] = &[JOURNAL_RPC, ROLE_INSTRUCTIONS, DEPLOY_QA_EVIDENCE];
+    pub const ALL: &[&str] = &[JOURNAL_RPC, ROLE_INSTRUCTIONS, DEPLOY_QA_EVIDENCE, READ_WHILE_ASKED];
 
     /// [`ALL`], as [`Hello::features`](super::Hello::features) carries it.
     pub fn all() -> Vec<String> {
