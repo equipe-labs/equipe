@@ -372,6 +372,14 @@ pub struct TicketWork {
     pub engine_session: Option<String>,
 }
 
+/// An engine conversation's prompt profile as kept ([`Journal::engine_profile`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptProfile {
+    pub code: String,
+    pub version: u32,
+    pub unfit: bool,
+}
+
 /// A member's last turn, as [`Journal::member_last_turn`] tells it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LastTurn {
@@ -895,6 +903,30 @@ impl Journal {
         );
         // Status notes to the PM the wake gate held back (`crate::wake_gate`): no turn ran for them.
         let _ = conn.execute("CREATE TABLE IF NOT EXISTS wake_skips (at INTEGER NOT NULL, kind TEXT NOT NULL)", []);
+        // What last woke the PM for each status note the wake gate may hold back (`crate::wake_gate::Store`), so a
+        // daemon restart doesn't wake it again over the same board: prints as 16 hex digits (every bit of a `u64`).
+        let _ = conn.execute(
+            "CREATE TABLE IF NOT EXISTS wake_gate_woke (kind TEXT PRIMARY KEY, note_hash TEXT NOT NULL, board_hash TEXT NOT NULL, at INTEGER NOT NULL)",
+            [],
+        );
+        // A PM desk turn that only read status notes (`crate::wake_gate`): 1. Any other PM turn, kept with none, is one
+        // the wake gate's kept rows never outlast (`Journal::last_real_pm_turn`).
+        let _ = conn.execute("ALTER TABLE turns ADD COLUMN status_notes INTEGER", []);
+        // The prompt profile each engine conversation began with (`crate::cost_levers::Profile`): Claude Code keeps a
+        // conversation's system prompt when it is resumed, so a lean one goes on lean and a full one full. A
+        // conversation with no row is full (begun before profiles were kept). `at`: its last turn. `unfit`: a lean one
+        // that lost what lean needs (its skills couldn't be written) and is handed off at its next turn.
+        let _ = conn.execute(
+            "CREATE TABLE IF NOT EXISTS engine_profiles (handle TEXT PRIMARY KEY, role TEXT NOT NULL, profile TEXT NOT NULL, version INTEGER NOT NULL, at INTEGER NOT NULL, unfit INTEGER NOT NULL DEFAULT 0)",
+            [],
+        );
+        let _ = conn.execute("ALTER TABLE engine_profiles ADD COLUMN unfit INTEGER NOT NULL DEFAULT 0", []);
+        // A lean conversation handed off to a fresh one (`crate::cost_levers::Step::HandOff`) whose first turn hasn't
+        // named its conversation yet, by owner (`desk:<session>`, `ticket:<id>`): the packet it opens with, kept until
+        // a turn that carried it has named its conversation, or its desk or ticket is closed — never by age.
+        // `force_full`: handed off because it lost what lean needs: the new conversation begins full.
+        let _ = conn.execute("CREATE TABLE IF NOT EXISTS lean_handoffs (owner TEXT PRIMARY KEY, packet TEXT NOT NULL, at INTEGER NOT NULL, force_full INTEGER NOT NULL DEFAULT 0)", []);
+        let _ = conn.execute("ALTER TABLE lean_handoffs ADD COLUMN force_full INTEGER NOT NULL DEFAULT 0", []);
         // Conversations that went on in a fresh engine session at a context
         // budget (`crate::runtime`'s `hygiene`): counted for the usage report.
         let _ = conn.execute(
@@ -1828,6 +1860,60 @@ impl Journal {
     }
 
     /// How many status notes the wake gate held back since `since`, by kind, most first.
+    /// What last woke the PM for each held-back kind (`crate::wake_gate`): kind, note print, board print, when.
+    pub fn wake_gate_woke(&self) -> Result<Vec<(String, String, String, u64)>> {
+        let mut stmt = self.conn.prepare("SELECT kind, note_hash, board_hash, at FROM wake_gate_woke")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)?.max(0) as u64)))?;
+        rows.collect()
+    }
+
+    /// The PM woke for `kind` at `at` over `note` and `board` (hex prints); rows from before `stale` go.
+    pub fn set_wake_gate_woke(&self, kind: &str, note: &str, board: &str, at: u64, stale: u64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO wake_gate_woke (kind, note_hash, board_hash, at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (kind) DO UPDATE SET note_hash = excluded.note_hash, board_hash = excluded.board_hash, at = excluded.at",
+            params![kind, note, board, at as i64],
+        )?;
+        tx.execute("DELETE FROM wake_gate_woke WHERE at < ?1", [stale as i64])?;
+        tx.commit()
+    }
+
+    /// The PM took a turn of another kind: nothing it woke for holds back the next note.
+    pub fn clear_wake_gate_woke(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM wake_gate_woke", [])?;
+        Ok(())
+    }
+
+    /// Turn `row` ([`Self::record_turn_use`]) was a PM desk turn that only read status notes.
+    pub fn mark_status_notes_turn(&self, row: i64) -> Result<()> {
+        self.conn.execute("UPDATE turns SET status_notes = 1 WHERE rowid = ?1", [row])?;
+        Ok(())
+    }
+
+    /// A PM desk turn of another kind than status notes begins at `at`: kept as it begins, apart from the wake gate's
+    /// own rows, so a daemon stopped before the turn ends still knows of it ([`Self::last_real_pm_turn`]).
+    pub fn note_real_pm_turn(&self, at: u64) -> Result<()> {
+        self.set_meta("pm_real_turn_began", &at.to_string())
+    }
+
+    /// When the PM's last desk turn of another kind than status notes began (the person, an answer, a hand-in): what
+    /// the wake gate kept from before it no longer holds. The later of what was kept as such a turn began
+    /// ([`Self::note_real_pm_turn`]) and of the turns kept as they ended.
+    pub fn last_real_pm_turn(&self) -> Result<Option<u64>> {
+        let ended: Option<i64> = self.conn.query_row(
+            "SELECT MAX(began) FROM turns WHERE role = ?1 AND ticket IS NULL AND COALESCE(status_notes, 0) = 0",
+            [crate::roles::PM],
+            |r| r.get(0),
+        )?;
+        let began: Option<String> = self.conn.query_row("SELECT value FROM meta WHERE key = 'pm_real_turn_began'", [], |r| r.get(0)).optional()?;
+        let began = match began {
+            Some(v) => Some(v.trim().parse::<u64>().map_err(|_| rusqlite::Error::InvalidColumnType(0, "pm_real_turn_began".into(), rusqlite::types::Type::Text))?),
+            None => None,
+        };
+        Ok(ended.map(|t| t.max(0) as u64).max(began))
+    }
+
     pub fn wake_skips_since(&self, since: u64) -> Result<Vec<(String, u64)>> {
         let mut stmt = self.conn.prepare("SELECT kind, COUNT(*) FROM wake_skips WHERE at >= ?1 GROUP BY kind ORDER BY COUNT(*) DESC, kind")?;
         let rows = stmt.query_map([since as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64)))?;
@@ -3633,6 +3719,134 @@ impl Journal {
         tx.commit()
     }
 
+    /// `f` in one transaction: all of its writes, or none.
+    pub fn atomically<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        let tx = self.conn.unchecked_transaction()?;
+        let out = f(self)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// The prompt profile engine conversation `handle` began with, as kept (`crate::cost_levers::Profile::read`):
+    /// its code, version and whether it is unfit ([`Self::mark_engine_profile_unfit`]); `None` for one begun before
+    /// profiles were kept.
+    pub fn engine_profile(&self, handle: &str) -> Result<Option<KeptProfile>> {
+        self.conn
+            .query_row("SELECT profile, version, unfit FROM engine_profiles WHERE handle = ?1", [handle], |r| {
+                Ok(KeptProfile { code: r.get(0)?, version: r.get::<_, i64>(1)?.max(0) as u32, unfit: r.get::<_, i64>(2)? != 0 })
+            })
+            .optional()
+    }
+
+    /// Engine conversation `handle`, just named by its first turn, began with `profile` (code) at `version` for `role`.
+    /// Kept within the write that keeps the handle ([`Self::atomically`]), so neither is ever kept without the other.
+    pub fn bind_engine_profile(&self, handle: &str, role: &str, profile: &str, version: u32) -> Result<()> {
+        let at = now();
+        self.conn.execute(
+            "INSERT INTO engine_profiles (handle, role, profile, version, at, unfit) VALUES (?1, ?2, ?3, ?4, ?5, 0)
+             ON CONFLICT (handle) DO UPDATE SET role = excluded.role, profile = excluded.profile, version = excluded.version, at = excluded.at, unfit = 0",
+            params![handle, role, profile, version, at],
+        )?;
+        self.sweep_engine_profiles(at)
+    }
+
+    /// Engine conversation `from`, resumed, went on under the name `to`: its profile goes with it.
+    pub fn carry_engine_profile(&self, from: &str, to: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO engine_profiles (handle, role, profile, version, at, unfit)
+             SELECT ?2, role, profile, version, ?3, unfit FROM engine_profiles WHERE handle = ?1
+             ON CONFLICT (handle) DO UPDATE SET role = excluded.role, profile = excluded.profile, version = excluded.version, at = excluded.at, unfit = excluded.unfit",
+            params![from, to, now()],
+        )?;
+        self.conn.execute("DELETE FROM engine_profiles WHERE handle = ?1", [from])?;
+        Ok(())
+    }
+
+    /// Engine conversation `handle` took another turn: its row is in use.
+    pub fn touch_engine_profile(&self, handle: &str) -> Result<()> {
+        self.conn.execute("UPDATE engine_profiles SET at = ?1 WHERE handle = ?2", params![now(), handle])?;
+        Ok(())
+    }
+
+    /// Lean conversation `handle` lost what lean needs: whatever happens meanwhile — a restart included — it is never
+    /// resumed lean again, only handed off. Whether its row was there to mark.
+    pub fn mark_engine_profile_unfit(&self, handle: &str) -> Result<bool> {
+        Ok(self.conn.execute("UPDATE engine_profiles SET unfit = 1 WHERE handle = ?1", [handle])? > 0)
+    }
+
+    /// Rows of conversations a month unused, that no desk, conversation, thread or ticket names any more: those
+    /// conversations are over. A row still named stays however old — taken for full, a lean one would be resumed
+    /// under a charter it never saw.
+    fn sweep_engine_profiles(&self, at: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM engine_profiles WHERE at < ?1
+               AND handle NOT IN (SELECT engine_session FROM sessions WHERE engine_session IS NOT NULL)
+               AND handle NOT IN (SELECT engine_session FROM conversations WHERE engine_session IS NOT NULL)
+               AND handle NOT IN (SELECT engine_session FROM tickets WHERE engine_session IS NOT NULL)
+               AND NOT EXISTS (SELECT 1 FROM meta WHERE key LIKE 'threads:%' AND instr(value, '\"' || engine_profiles.handle || '\"') > 0)",
+            [at - 30 * 24 * 3600],
+        )?;
+        Ok(())
+    }
+
+    /// Hand-offs whose desk was closed or whose ticket is over: no turn will carry them. One never carried otherwise
+    /// waits however long.
+    fn sweep_lean_handoffs(&self) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM lean_handoffs WHERE
+               (owner LIKE 'desk:%' AND CAST(substr(owner, 6) AS INTEGER) IN (SELECT id FROM sessions WHERE open = 0))
+               OR (owner LIKE 'ticket:%' AND CAST(substr(owner, 8) AS INTEGER) IN (SELECT id FROM tickets WHERE status IN ('done', 'cancelled')))",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// A lean conversation `handle` is handed off ([`crate::cost_levers::Step::HandOff`]), in one write: its handle
+    /// forgotten — desk `desk`'s, with its started-over `marker` as [`Self::start_desk_over`] keeps it, or ticket
+    /// `ticket`'s — its profile row gone, and `packet` kept for `owner`'s next fresh turn to open with until that turn
+    /// names its conversation ([`Self::clear_lean_handoff`]). `force_full`: the new conversation begins full.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hand_off_lean(&self, owner: &str, handle: &str, desk: Option<SessionId>, ticket: Option<TicketId>, marker: Option<(&str, u64)>, packet: &str, force_full: bool) -> Result<()> {
+        self.atomically(|j| {
+            if let Some(t) = ticket {
+                let mut work = j.ticket_work(t)?;
+                work.engine_session = None;
+                j.set_ticket_work(t, &work)?;
+            }
+            if let Some(id) = desk {
+                j.clear_engine_session(id)?;
+                if let Some((key, at)) = marker {
+                    j.conn.execute(
+                        "INSERT INTO cache_ttl (session, ttl, at, open) VALUES (?1, '1h', ?2, 0)
+                         ON CONFLICT (session) DO UPDATE SET ttl = excluded.ttl, at = excluded.at, open = 0",
+                        params![key, at as i64],
+                    )?;
+                }
+            }
+            j.conn.execute("DELETE FROM engine_profiles WHERE handle = ?1", [handle])?;
+            let at = now();
+            j.sweep_engine_profiles(at)?;
+            j.conn.execute(
+                "INSERT INTO lean_handoffs (owner, packet, at, force_full) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (owner) DO UPDATE SET packet = excluded.packet, at = excluded.at, force_full = excluded.force_full",
+                params![owner, packet, at, force_full],
+            )?;
+            j.sweep_lean_handoffs()
+        })
+    }
+
+    /// A turn that carried `owner`'s hand-off packet has named its new conversation: the hand-off is over.
+    pub fn clear_lean_handoff(&self, owner: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM lean_handoffs WHERE owner = ?1", [owner])?;
+        self.sweep_lean_handoffs()
+    }
+
+    /// The packet a hand-off left for `owner`'s next fresh turn, while that turn hasn't named its conversation, and
+    /// whether that conversation must begin full.
+    pub fn lean_handoff(&self, owner: &str) -> Result<Option<(String, bool)>> {
+        self.conn.query_row("SELECT packet, force_full FROM lean_handoffs WHERE owner = ?1", [owner], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0))).optional()
+    }
+
     /// Forget the engine's conversation: the next turn starts a fresh one.
     pub fn clear_engine_session(&self, id: SessionId) -> Result<()> {
         self.touch_conversation(id, "engine_session", None::<String>)?;
@@ -4111,6 +4325,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_profile_row_still_named_and_an_unconsumed_hand_off_outlast_any_sweep_by_age() {
+        let j = Journal::for_squad(&temp_home(), "acme").unwrap();
+        let old = now() - 31 * 24 * 3600;
+        j.conn
+            .execute_batch(
+                "INSERT INTO sessions (id, engine, access, cwd, created_at, updated_at, engine_session) VALUES (1, 'claude', 'read_only', '/r', 1, 1, 'desk-lean');
+                 INSERT INTO sessions (id, engine, access, cwd, created_at, updated_at, open) VALUES (2, 'claude', 'read_only', '/r', 1, 1, 0);",
+            )
+            .unwrap();
+        j.set_desk_threads(3, Some("t"), &HashMap::from([("web".to_owned(), "thread-lean".to_owned())])).unwrap();
+        for handle in ["desk-lean", "thread-lean", "gone"] {
+            j.bind_engine_profile(handle, "pm", "lean_pm", 1).unwrap();
+        }
+        j.conn.execute("UPDATE engine_profiles SET at = ?1", [old]).unwrap();
+        // A desk's hand-off nobody carried yet, a week and a day old; and one for a desk since closed.
+        j.conn
+            .execute_batch(&format!(
+                "INSERT INTO lean_handoffs (owner, packet, at) VALUES ('desk:1', 'where it was', {}), ('desk:2', 'closed', {});",
+                now() - 8 * 24 * 3600,
+                now() - 3600
+            ))
+            .unwrap();
+        // Another conversation is named: the sweeps run.
+        j.bind_engine_profile("new", "qa", "lean_qa", 1).unwrap();
+        j.clear_lean_handoff("ticket:99").unwrap();
+        assert!(j.engine_profile("desk-lean").unwrap().is_some(), "a month old, but its desk still names it");
+        assert!(j.engine_profile("thread-lean").unwrap().is_some(), "a month old, but a thread still names it");
+        assert_eq!(j.engine_profile("gone").unwrap(), None, "a month old and named nowhere: over");
+        assert_eq!(j.lean_handoff("desk:1").unwrap(), Some(("where it was".to_owned(), false)), "never carried: kept however old");
+        assert_eq!(j.lean_handoff("desk:2").unwrap(), None, "its desk is closed");
+        // In use, a row's age starts again; marked unfit, it says so until a new conversation is bound under its name.
+        j.touch_engine_profile("desk-lean").unwrap();
+        assert!(j.mark_engine_profile_unfit("desk-lean").unwrap());
+        assert!(j.engine_profile("desk-lean").unwrap().unwrap().unfit);
+        assert!(!j.mark_engine_profile_unfit("nowhere").unwrap());
     }
 
     #[test]

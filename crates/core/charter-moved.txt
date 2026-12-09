@@ -97,3 +97,18 @@ reworded	pm.bare,pm.full	## Showing references When the person asks to see refer
 reworded	designer.bare,designer.full	On such a stack, look for a proven component in a component registry from the sources first (through its official MCP server or API when the squad has connected one; `equipe design component` pulls a public one with its source), restyle it to the project's tokens, and note its source and licence in the pattern's notes	On such a stack, look for a proven component first: in the component library of the platform the squad runs on when the session has its tools (on equipe cloud, `ui_recommend` for a page's sections, then `ui_get_component` with `install: true`), then in a component registry from the sources (through its official MCP server or API when the squad has connected one; `equipe design component` pulls a public one with its source), restyle it to the project's tokens, and note its source and licence in the pattern's notes
 reworded	backend.bare,backend.full,frontend.bare,frontend.full,mobile.bare,mobile.full	With a designer on the squad, equipe's design precheck then checks the changed screens on your worktree; a new S1/S2 finding — content cut off, a WCAG AA failure, sideways scroll, text over text — sends the hand-in back to you with the findings: fix each, or hand in again with `waive_findings` saying why one isn't a real problem, and a designer judges it	With a designer on the squad, equipe runs its design precheck on the changed screens of your worktree when you call `submit_for_review`, before it takes the hand-in, and answers that call with every new S1/S2 finding at once — content cut off, a WCAG AA failure, sideways scroll, text over text: fix them all in one pass and hand in again, or hand in again with `waive_findings` saying why one isn't a real problem, and a designer judges it
 reworded	backend.bare,backend.full,frontend.bare,frontend.full,mobile.bare,mobile.full	You can run it yourself first: `equipe design precheck --worktree .`	Run the same checks yourself first, in one pass, before you hand in: `equipe design precheck --worktree .` for the changed screens and, on equipe's platform, `qa_check` on your deployed copy; a hand-in that still fails any of them is answered with all of them together
+
+# Lean charters (`lean_pm`, `lean_qa`; docs/COST-LEVERS.md "Lean prompts"). The lines above hold the FULL charters,
+# which stay the baseline: with both switches off nothing here changes. A lean turn is told its static charter
+# (`roles::lean_charter`) and, in its message, the squad as it stands (`roles::lean_context`) and its role's own
+# instructions. The test `the_lean_charters_still_tell_their_members_what_their_coverage_lines_say` holds them to the
+# `pm.lean` / `qa.lean` lines of charter-coverage.txt (the approval gate, cards, privacy, the QA verdict gating, the
+# hands-off rules word for word). It does NOT hold a lean member to every sentence of the full charter. Not carried on
+# a lean turn, on purpose, and to watch for in each role's quality numbers before widening a switch:
+#   - the full board-tool manual (`create_ticket` kinds, `depends_on`, staffing, `propose_team_change` wording):
+#     left to the tools' own descriptions;
+#   - FLOW (one ticket per request, `check_steps`, `pass_baton`, `blocked_on`) and SPLITS_* guidance;
+#   - the squad-folder, pictures, visuals, phone-reply, report and ideas sections, the shell / sign-in / `$TMPDIR` /
+#     worktree notes and the attachment tags: left to the matching skills (the same plugin as the full prompt);
+#   - the PM's per-project report headings and routine/sprint wording beyond "open `routines-and-signals`";
+#   - QA's accessibility-tool list (only "keep host accessibility settings untouched" is said).

@@ -257,7 +257,8 @@ don't ask them in words meanwhile."
         // News waits in its briefing (an engine back, room on the disk, a finding): the turn reads it.
         let news = self.sessions.get(&pm).is_some_and(|s| s.briefing.iter().any(|line| !line.starts_with(DIGEST_PREFIX)));
         let board = self.board_print(squad);
-        let Decision::Skip { digest } = self.wake_gate.check(squad, text, board, news, now_secs()) else { return false };
+        let store = journal_for(&mut self.journals, &self.config.home, squad).map(|j| j as &dyn crate::wake_gate::Store);
+        let Decision::Skip { digest } = self.wake_gate.check(squad, text, board, news, now_secs(), store) else { return false };
         crate::daemon_log!("equipe: {squad}: the PM's {} note repeats over an unchanged board; held back, no turn", kind.label());
         if let Some(Err(err)) = self.journal(squad).map(|j| j.count_wake_skip(kind.label())) {
             crate::daemon_log!("equipe: {squad}: the held-back wake wasn't counted: {err}");
@@ -273,14 +274,21 @@ don't ask them in words meanwhile."
     /// A fingerprint of what the PM acts on in `squad`: each ticket's status,
     /// owner and last change, and what waits on the person.
     fn board_print(&mut self, squad: &str) -> u64 {
-        let tickets: Vec<(u32, String, Option<String>, Option<u64>)> =
-            self.tickets(squad).iter().map(|t| (t.id, format!("{:?}", t.status), t.assignee.clone(), t.updated_at)).collect();
-        let asks: Vec<(String, Vec<u32>, u64)> = self
-            .waiting_asks(squad)
-            .iter()
-            .map(|a| (a.label.clone(), a.tickets.clone(), a.since))
-            .collect();
-        crate::wake_gate::fingerprint(&(tickets, asks))
+        let tickets = self.tickets(squad);
+        let mut print = crate::wake_gate::Print::default().len(tickets.len());
+        for t in tickets.iter() {
+            print = print.u64(u64::from(t.id)).str(t.status.label()).opt_str(t.assignee.as_deref()).opt_u64(t.updated_at);
+        }
+        let asks = self.waiting_asks(squad);
+        print = print.len(asks.len());
+        for a in &asks {
+            print = print.str(&a.label).len(a.tickets.len());
+            for t in &a.tickets {
+                print = print.u64(u64::from(*t));
+            }
+            print = print.u64(a.since);
+        }
+        print.finish()
     }
 
     /// A turn of `id` starts on `body`: for a PM, what the wake gate held back
@@ -291,9 +299,12 @@ don't ask them in words meanwhile."
         let Some(squad) = session.squad.clone() else { return };
         let only_notes = self.pm_woken.contains(&id) && ["[equipe self-watch]", "[Waiting on the person"].iter().any(|tag| body.contains(tag));
         if only_notes {
+            self.status_note_turns.insert(id);
             self.wake_gate.read(&squad);
         } else {
-            self.wake_gate.forget(&squad);
+            self.status_note_turns.remove(&id);
+            let store = journal_for(&mut self.journals, &self.config.home, &squad).map(|j| j as &dyn crate::wake_gate::Store);
+            self.wake_gate.forget(&squad, now_secs(), store);
         }
     }
 

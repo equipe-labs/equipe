@@ -1301,6 +1301,7 @@ kept; it goes on by itself — on the other engine if {name} moves there, or onc
     /// open breaker's test turn, when due.
     pub(super) fn turn_ends_due(&mut self, now: u64) {
         self.release_desks();
+        self.release_lean_held();
         let parked: Vec<(SessionId, String)> = self
             .sessions
             .iter()

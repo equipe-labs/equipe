@@ -297,7 +297,7 @@ impl CodexCliTurn {
             crate::daemon_log!("equipe: OpenAI refused a turn of session {id} as possibly unintended activity{}", if retried { ", again in a fresh thread" } else { "" });
             emit(Event::Error { session: Some(id), message, next });
             emit(Event::TurnEnded { session: id, outcome: TurnOutcome::Failed, usage: None });
-            let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply: None, claude_session: thread, ticket, fresh_mark: None }));
+            let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply: None, claude_session: thread, ticket, fresh_mark: None, began: None, handoff: false, resumed: None, strict: false }));
             return;
         }
         let result = outcome.map(|turn| turn.result).map_err(|err| if nebius { nebius_failure(err, provider_name.as_deref(), lang) } else { codex_cli_failure(err, lang) });
@@ -306,7 +306,7 @@ impl CodexCliTurn {
         if lost {
             let _ = internal.send(Internal::SignInLost { engine: Engine::Codex, session: id, prompt: prompt.clone() });
         }
-        let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply, claude_session: thread, ticket, fresh_mark: None }));
+        let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply, claude_session: thread, ticket, fresh_mark: None, began: None, handoff: false, resumed: None, strict: false }));
     }
 }
 
@@ -345,7 +345,7 @@ impl ResponsesTurn {
         })
         .await;
         let reply = finish_turn(&emit, id, result.map_err(codex_failure), streamed);
-        let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply, claude_session: None, ticket, fresh_mark: None }));
+        let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply, claude_session: None, ticket, fresh_mark: None, began: None, handoff: false, resumed: None, strict: false }));
     }
 }
 
@@ -402,6 +402,15 @@ pub(super) struct ClaudeTurn {
     pub ticket: Option<TicketId>,
     /// The mark of the desk's new-conversation marker it wrote, handed back as it ends.
     pub fresh_mark: Option<u64>,
+    /// The prompt profile a new conversation began with (`cost_levers::Profile`), kept with its name as it ends;
+    /// `None` for a resumed one, whose profile is kept already.
+    pub began: Option<crate::cost_levers::Profile>,
+    /// It carried the packet a lean hand-off left (`Journal::lean_handoff`): once its conversation is named, the
+    /// hand-off is over.
+    pub handoff: bool,
+    /// What it keeps of its conversation must be kept before it is taken up: on a team that builds directly, and for
+    /// any turn of a lean conversation or a hand-off (see `Runtime`'s turn end).
+    pub strict: bool,
 }
 
 impl ClaudeTurn {
@@ -445,6 +454,9 @@ impl ClaudeTurn {
             checkpoint,
             ticket,
             fresh_mark,
+            began,
+            handoff,
+            strict,
         } = self;
         let emit = |event| {
             let _ = internal.send(Internal::Event(Box::new(event)));
@@ -550,6 +562,6 @@ impl ClaudeTurn {
         if lost {
             let _ = internal.send(Internal::SignInLost { engine: Engine::Claude, session: id, prompt: prompt.clone() });
         }
-        let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply, claude_session, ticket, fresh_mark }));
+        let _ = internal.send(Internal::Done(TurnDone { session: id, prompt, reply, claude_session, ticket, fresh_mark, began, handoff, resumed: resume.clone(), strict }));
     }
 }
