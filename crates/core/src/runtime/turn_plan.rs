@@ -420,8 +420,6 @@ pub(super) struct ToolsFor<'a> {
     pub pm: bool,
     /// QA or security on its review.
     pub reviewer: bool,
-    /// On equipe credits.
-    pub credits: bool,
     pub equipe_binary: Option<&'a Path>,
 }
 
@@ -494,8 +492,8 @@ pub(super) fn claude_tools(t: ToolsFor) -> ClaudeTools {
         allowed.extend(crate::review_gate::REVIEWER_FETCH.iter().map(|r| (*r).to_owned()));
         blocked.extend(crate::review_gate::reviewer_blocked(MCP_SERVER));
     }
-    // On credits every call is paid: tools a member never uses are left out of its prompt.
-    if t.member_rules && t.credits {
+    // Tools a member never uses are left out of its prompt: every call resends their descriptions.
+    if t.member_rules {
         blocked.extend(cost_levers::UNUSED_TOOLS.iter().map(|t| (*t).to_owned()));
     }
     // A light design QA session looks at pictures and reads its report: nothing else.
@@ -535,7 +533,6 @@ mod tests {
             skill_plugin: None,
             pm: false,
             reviewer: false,
-            credits: false,
             equipe_binary: None,
         }
     }
@@ -860,11 +857,13 @@ mod tests {
     }
 
     #[test]
-    fn credits_leave_unused_tools_out_and_the_pm_never_sets_up_google() {
-        let credits = claude_tools(ToolsFor { credits: true, ..tools(Mode::Auto) });
+    fn members_leave_unused_tools_out_and_the_pm_never_sets_up_google() {
+        let member = claude_tools(tools(Mode::Auto));
         for unused in cost_levers::UNUSED_TOOLS {
-            assert!(credits.blocked.iter().any(|b| b == unused), "{unused}");
+            assert!(member.blocked.iter().any(|b| b == unused), "{unused}");
         }
+        let plain = claude_tools(ToolsFor { member_rules: false, ..tools(Mode::Auto) });
+        assert!(!plain.blocked.iter().any(|b| b == "Artifact"), "only a member's turn");
         let pm = claude_tools(ToolsFor { pm: true, ..tools(Mode::Auto) });
         for blocked in crate::build_ahead::PM_BLOCKED {
             assert!(pm.blocked.iter().any(|b| b == *blocked), "{blocked}");

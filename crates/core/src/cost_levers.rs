@@ -626,11 +626,14 @@ pub fn lane_effort(role: &str, kind: TurnKind) -> Option<&'static str> {
     }
 }
 
-/// Claude Code's built-in tools a member's turn on credits never uses: left
-/// out of the turn (`--disallowedTools`), so their descriptions are not resent
-/// with every call. A name this Claude Code doesn't have is ignored.
-pub const UNUSED_TOOLS: [&str; 13] = [
+/// Claude Code's built-in tools a member's turn never uses: left out of the
+/// turn (`--disallowedTools`), so their descriptions are not resent with every
+/// call. A name this Claude Code doesn't have is ignored. The Artifact tools
+/// come with some people's own Claude accounts, not with equipe's: on one,
+/// they were 12.5k of a member's 51k-token first call.
+pub const UNUSED_TOOLS: [&str; 16] = [
     "CronCreate", "CronDelete", "CronList", "DesignSync", "EnterWorktree", "ExitWorktree", "NotebookEdit", "PushNotification", "RemoteTrigger", "ReportFindings", "ScheduleWakeup", "Workflow", "McpTaskCheck",
+    "Artifact", "ArtifactComments", "ArtifactData",
 ];
 
 /// How long Claude Code keeps a conversation's prompt cache when it is told

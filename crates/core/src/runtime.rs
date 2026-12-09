@@ -7204,7 +7204,6 @@ runbooks and reports live there, and work across the projects or on running them
                     skill_plugin: skill_plugin.as_ref(),
                     pm: session.is_pm(),
                     reviewer,
-                    credits: cost_levers::credits_profile(),
                     equipe_binary: self.config.equipe_binary.as_deref(),
                 });
                 // Who its engine works for, noted off the loop as it starts (`crate::engine_bind`).
