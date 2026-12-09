@@ -63,11 +63,11 @@ fn replay() -> (Tally, BTreeMap<String, usize>) {
             let Some(kind) = &e.kind else {
                 // The person, a hand-in, a failure, a stop, a routine: never asked, always a turn.
                 t.others += 1;
-                gate.forget(&squad.squad);
+                gate.forget(&squad.squad, None);
                 continue;
             };
             t.gate_kinds += 1;
-            match gate.check(&squad.squad, &text(kind, &e.note), e.board, e.news > 0, e.at) {
+            match gate.check(&squad.squad, &text(kind, &e.note), e.board, e.news > 0, e.at, None) {
                 Decision::Wake => {
                     t.woke += 1;
                     gate.read(&squad.squad);
@@ -112,11 +112,11 @@ fn every_change_wakes_the_pm() {
         let mut last: BTreeMap<String, (String, u64, u64)> = BTreeMap::new();
         for e in &squad.events {
             let Some(kind) = &e.kind else {
-                gate.forget(&squad.squad);
+                gate.forget(&squad.squad, None);
                 last.clear();
                 continue;
             };
-            let decision = gate.check(&squad.squad, &text(kind, &e.note), e.board, e.news > 0, e.at);
+            let decision = gate.check(&squad.squad, &text(kind, &e.note), e.board, e.news > 0, e.at, None);
             let same = last.get(kind).is_some_and(|(note, board, at)| *note == e.note && *board == e.board && e.at - at < equipe_core::wake_gate::DEDUPE_FOR);
             match decision {
                 Decision::Skip { .. } => assert!(same && e.news == 0, "{}: held back a change at {}", squad.squad, e.at),

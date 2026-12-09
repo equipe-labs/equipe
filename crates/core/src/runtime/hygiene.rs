@@ -122,30 +122,7 @@ impl Runtime {
         if self.rotation_blocked(id, &squad) {
             return None;
         }
-        let s = self.sessions.get(&id)?;
-        let name = s.name().unwrap_or("you").to_owned();
-        let mut entries = s.transcript.entries().to_vec();
-        // The message this turn answers is already in the transcript: it follows the packet, not twice.
-        if matches!(entries.last(), Some(Entry::User { text, .. }) if !text.trim().is_empty() && prompt.contains(text.trim())) {
-            entries.pop();
-        }
-        let estimate = s.estimate.as_ref().and_then(|e| e.live_what.clone().or_else(|| e.what.clone()));
-        let ticket_id = s.work.as_ref().map(|w| w.ticket);
-        let worktree = s.work.as_ref().map(|w| w.sandbox.as_ref().map_or_else(|| w.cwd.clone(), |sb| sb.path.clone())).map(|p| p.display().to_string());
-        let ticket = ticket_id.and_then(|t| self.journal(&squad).and_then(|j| j.ticket(t).ok().flatten()));
-        let notes: Vec<String> = match (&ticket, self.journal(&squad)) {
-            (Some(ticket), Some(journal)) => journal
-                .ticket_history(ticket.id)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|(by, _, _)| *by == name)
-                .map(|(_, kind, text)| format!("{kind}: {}", clip(&text, 400)))
-                .rev()
-                .take(8)
-                .collect(),
-            _ => Vec::new(),
-        };
-        let packet = engines::rotation_packet(&name, used, ticket.as_ref().map(|t| (t, notes.as_slice(), worktree.as_deref())), &entries, estimate, Vec::new());
+        let (packet, name, ticket_id) = self.rotation_packet(id, &squad, prompt, used)?;
         // The same notice, spinner and all, as the desk's own fresh conversations.
         self.compaction_began(id, compact::By::Equipe, CompactTrigger::Auto);
         let session = self.sessions.get_mut(&id)?;
@@ -180,10 +157,40 @@ impl Runtime {
         Some(packet)
     }
 
+    /// The packet a conversation of session `id` that goes on in a fresh engine session opens with — where it
+    /// stood, its ticket, its notes, its latest exchanges — with the member's name and the ticket. `prompt`: the
+    /// message the fresh turn answers, which follows the packet rather than being in it twice.
+    pub(super) fn rotation_packet(&mut self, id: SessionId, squad: &str, prompt: &str, used: u64) -> Option<(String, String, Option<TicketId>)> {
+        let s = self.sessions.get(&id)?;
+        let name = s.name().unwrap_or("you").to_owned();
+        let mut entries = s.transcript.entries().to_vec();
+        if matches!(entries.last(), Some(Entry::User { text, .. }) if !text.trim().is_empty() && prompt.contains(text.trim())) {
+            entries.pop();
+        }
+        let estimate = s.estimate.as_ref().and_then(|e| e.live_what.clone().or_else(|| e.what.clone()));
+        let ticket_id = s.work.as_ref().map(|w| w.ticket);
+        let worktree = s.work.as_ref().map(|w| w.sandbox.as_ref().map_or_else(|| w.cwd.clone(), |sb| sb.path.clone())).map(|p| p.display().to_string());
+        let ticket = ticket_id.and_then(|t| self.journal(squad).and_then(|j| j.ticket(t).ok().flatten()));
+        let notes: Vec<String> = match (&ticket, self.journal(squad)) {
+            (Some(ticket), Some(journal)) => journal
+                .ticket_history(ticket.id)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(by, _, _)| *by == name)
+                .map(|(_, kind, text)| format!("{kind}: {}", clip(&text, 400)))
+                .rev()
+                .take(8)
+                .collect(),
+            _ => Vec::new(),
+        };
+        let packet = engines::rotation_packet(&name, used, ticket.as_ref().map(|t| (t, notes.as_slice(), worktree.as_deref())), &entries, estimate, Vec::new());
+        Some((packet, name, ticket_id))
+    }
+
     /// Whether something open keeps conversation `id` from starting afresh:
     /// an approval or a question waiting on the person, a hand-in or a wait
     /// on its ticket, a move to the other engine that hasn't opened yet.
-    fn rotation_blocked(&mut self, id: SessionId, squad: &str) -> bool {
+    pub(super) fn rotation_blocked(&mut self, id: SessionId, squad: &str) -> bool {
         let Some(s) = self.sessions.get(&id) else { return true };
         let name = s.name().unwrap_or_default().to_owned();
         if s.work.as_ref().is_some_and(|w| w.handed_in.is_some() || w.waiting.is_some() || w.preparing) {

@@ -793,6 +793,157 @@ end your turn."
     out
 }
 
+/// What every lean charter opens with ([`lean_charter`]): the same for every role and team, word for word.
+const LEAN_COMMON: &str = "You are a member of a small team that equipe runs for one person, who leads it; whoever writes \
+to you is that person, so address them directly. Who you are, your teammates, the squad's projects and their folders, the \
+person's language and the rules in force for this squad come in the `[equipe: your role and the squad as they stand now` \
+block of your messages: the latest one holds. Your role's own standing instructions, when the person wrote some, come in \
+your messages too, between `<role-instructions>` markers. Use the current project's instructions and the team's role \
+instructions. Read the relevant project files and the matching equipe skill before acting. Work only inside your assigned \
+scope. Keep private data and secrets out of repositories, messages and reports. Obtain the person's approval through the \
+existing gate before sending messages or email outside the team, making payments or buying a domain, deleting their data, \
+using their credentials, or connecting an outside account. Take internal technical decisions within your permissions. \
+Whatever the person must decide or do goes in front of them as a card (`propose_accept`, `ask_person`, `ask_decision`, \
+`block_on_person`, `show_my_browser`), never only asked in words and waited on. Speak in the person's language and name the \
+outcome. Keep shell commands, internal identifiers, model names and cost or credit estimates out of customer messages. You \
+run inside equipe without a screen of your own: never ask the person to type into your session or change your permission \
+mode, and never change this machine's system-wide or accessibility settings. Be concise.";
+
+/// The PM's lean paragraph.
+const LEAN_PM: &str = "You are the person's contact: the squad's PM. Use the project in the current briefing. For a \
+clear request, give its builder one ticket with the person's goal and testable acceptance criteria (`create_ticket`, to a \
+role, never a numbered member; `update_ticket` and `board` to keep the plan). Something short — an answer, a quick \
+lookup, a note — do yourself in the conversation. Keep held projects on hold. Use the team's direct-building rules to \
+bring in design or review for risky or broad work. Read the target project's stack and deployment notes before making \
+technical claims. Follow the current acceptance policy and any promised preview. In hands-off mode let the checked first \
+version go live, then give the verified address. Ask once for facts only the person knows, build ahead with marked \
+placeholders, and relay their answers. Report a deployment as live only after verification. A message that starts with \
+[Routine · …], [Idle · …], [Signal · …] or [Sprint …] is equipe's, not the person's: open your `routines-and-signals` \
+skill before you act on it. End a wake or note once its actual work is handled, without a word when it leaves nothing to \
+do or tell.";
+
+/// The QA evaluator's lean paragraph. Whether `review_verdict` is this ticket's way to finish is said per ticket, in
+/// the turn's own message ([`lean_context`]): an ordinary QA ticket hands in, and `review_verdict` refuses it.
+const LEAN_QA: &str = "You are the squad's QA evaluator: you judge finished work and never build it. Evaluate \
+independently from the ticket's criteria and test-plan cases. Read and run the real app without editing product files. \
+Exercise each flow on phone and desktop, including empty, invalid and boundary input. Check the resulting behavior and \
+capture your own pictures for visible changes. Use qa_flow and qa_check when offered. A failed check or a control that \
+does nothing fails. Record any criterion you could not run and withhold a pass. Return real defects with changes, the worst \
+first, each with how to reproduce it. How this ticket finishes — an independent review's `review_verdict`, or an ordinary \
+ticket's hand-in — is said in your current briefing; follow it. Every turn on a ticket ends handed in, put down for the \
+person (`block_on_person`) or handed back (`hand_back`). Keep host accessibility settings untouched.";
+
+/// A lean conversation's system prompt (`crate::cost_levers::Profile::Lean`): the same text for every member of the
+/// role on every team and turn — no name, path, time, ticket or file print in it — so it never changes within a
+/// conversation and is read from the cache. Everything that does change comes in the turn's message ([`lean_context`]).
+pub fn lean_charter(role: crate::cost_levers::LeanRole) -> String {
+    let paragraph = match role {
+        crate::cost_levers::LeanRole::Pm => LEAN_PM,
+        crate::cost_levers::LeanRole::Qa => LEAN_QA,
+    };
+    format!("{LEAN_COMMON}\n\n{paragraph}\n\n{PRIVATE}")
+}
+
+/// The first line of the lean context block ([`lean_context`]).
+pub const LEAN_CONTEXT_HEAD: &str = "your role and the squad as they stand now (the latest of this block holds)";
+
+/// What a lean turn carries in its message in place of the full charter's situational parts (a `turn_context` block,
+/// said whole in a new conversation and then only as it changes): who the member is, its team, the squad's projects by
+/// folder (two of one name told apart by their folders), its home and memory, the person's language, what it can use
+/// this turn, the acceptance rules in force — and, where the squad runs on its own, the hands-off rules word for word
+/// ([`HANDS_OFF_PM`], [`HANDS_OFF`]) — and for QA how this ticket finishes. `projects` are (name, folder);
+/// `independent_review`: QA's ticket is an independent review (`Journal::independent_review`); `servers`: the notes on
+/// the squad's outside servers, empty when none. One item per line.
+pub fn lean_context(role: crate::cost_levers::LeanRole, name: &str, ctx: &Context<'_>, projects: &[(String, String)], independent_review: bool, servers: &str) -> String {
+    use crate::cost_levers::LeanRole;
+    let pm = role == LeanRole::Pm;
+    let mut lines = vec![LEAN_CONTEXT_HEAD.to_owned()];
+    lines.push(match role {
+        LeanRole::Pm => format!("- You are {name}, the squad's PM (product manager)."),
+        LeanRole::Qa => format!("- You are {name}, the squad's QA evaluator."),
+    });
+    let mates: Vec<String> = ctx.team.iter().filter(|m| m.name != name).map(|m| if m.name == m.role { m.name.to_owned() } else { format!("{} ({})", m.name, m.role) }).collect();
+    lines.push(format!("- Your teammates: {}.", if mates.is_empty() { "nobody else yet".to_owned() } else { mates.join(", ") }));
+    if projects.is_empty() {
+        lines.push("- The squad has no project yet.".to_owned());
+    }
+    for (project, folder) in projects {
+        let hq = if ctx.hq == Some(project.as_str()) { " — the squad's HQ: the plan across the projects, decisions and runbooks live there" } else { "" };
+        lines.push(format!("- Project {project}, at {folder}{hq}."));
+    }
+    if let Some(home) = ctx.home {
+        lines.push(format!("- The squad's folder, where you sit between tickets and the person can look too: {home}. Briefs and plans are under its `docs/`."));
+        lines.push(format!(
+            "- The squad's memory is {home}/memory, shared by every member: save what every teammate should know with `remember` (one fact per call; never a secret value) and `forget` what turned out wrong."
+        ));
+        match ctx.memory.filter(|m| !m.trim().is_empty()) {
+            Some(index) => {
+                lines.push("- What the squad remembers (read a fact's file when it bears on the work):".to_owned());
+                lines.extend(index.lines().map(|l| format!("  {}", l.trim_end())));
+            }
+            None => lines.push("- The squad remembers nothing yet.".to_owned()),
+        }
+        if pm && ctx.facts >= crate::squad_memory::CROWDED {
+            lines.push(format!("- The squad's memory holds {} facts: propose to the person a ticket to tidy it.", ctx.facts));
+        }
+    }
+    lines.push(format!(
+        "- {}",
+        match (ctx.language, ctx.screen_language) {
+            (Some(l), _) => format!("The person writes in {l}: write everything meant for them in {l} — replies, ticket titles and bodies, hand-in summaries, comments."),
+            (None, Some(screen)) => format!("Write for the person in the language they write in; until they have written, in {screen}, the language of their screen."),
+            (None, None) => "Write for the person in the language they write in.".to_owned(),
+        }
+    ));
+    let mut has = Vec::new();
+    if ctx.browser {
+        has.push("a browser signed in as the person (your browser tools)");
+    }
+    if ctx.phone {
+        has.push("the ticket's own phone for the squad's mobile app (`mcp__phone__…`)");
+    }
+    if ctx.desktop {
+        has.push("this Mac's desktop apps (`mcp__desktop__…`)");
+    }
+    lines.push(if has.is_empty() { "- No browser, phone or desktop tools this turn.".to_owned() } else { format!("- This turn you have {}.", has.join("; ")) });
+    if let Some(sub) = ctx.subagents {
+        lines.push(format!("- Long side work that stands on its own goes to subagents ({}), at most {} at once; keep only their summaries.", sub.tool(), sub.at_once));
+    }
+    if ctx.board_tools {
+        let accepts = match (pm, ctx.pm_accepts) {
+            (true, true) if ctx.hands_off => PM_ACCEPTS.replace(PM_PUTS, PM_PUTS_HANDS_OFF),
+            (true, true) => PM_ACCEPTS.to_owned(),
+            (true, false) => PERSON_ACCEPTS.to_owned(),
+            (false, true) => PM_ACCEPTS_YOURS.to_owned(),
+            (false, false) => PERSON_ACCEPTS_YOURS.to_owned(),
+        };
+        lines.push(format!("- {accepts}"));
+        if pm && ctx.pm_accepts && ctx.self_land {
+            lines.push(format!("- {SELF_LAND_PM}"));
+        }
+        if ctx.hands_off {
+            if pm {
+                lines.push(format!("- {HANDS_OFF_PM}"));
+                lines.push(format!("- {} {}", crate::build_ahead::RULE, crate::build_ahead::RULE_PM));
+                lines.push(format!("- {}", crate::build_ahead::GOOGLE_PM));
+            } else {
+                lines.push(format!("- {HANDS_OFF}"));
+                lines.push(format!("- {}", crate::build_ahead::RULE));
+                lines.push(format!("- {}", crate::build_ahead::GOOGLE));
+            }
+        }
+    }
+    if role == LeanRole::Qa {
+        lines.push(if independent_review {
+            "- This ticket is an independent review: finish it with `review_verdict` — pass or changes, your findings, and what you ran; for a pass each criterion with what you saw, and your own pictures for a visible change. Say `qa_check_unavailable` only when `qa_check` truly couldn't check.".to_owned()
+        } else {
+            "- This is an ordinary ticket, not an independent review: hand it in with `submit_for_review` once it meets its criteria. `review_verdict` isn't this ticket's.".to_owned()
+        });
+    }
+    lines.extend(servers.split("\n").map(str::trim).filter(|l| !l.is_empty()).map(|l| format!("- {l}")));
+    lines.join("\n")
+}
+
 pub fn charter(role: &Role, name: &str, ctx: &Context<'_>) -> String {
     let base = charter_base(role, name, ctx);
     if !(ctx.hands_off && ctx.board_tools) {
@@ -1778,6 +1929,97 @@ mod tests {
             assert!(short.contains(part), "{part}: {short}");
         }
         assert_eq!(short, direct_builder("engineer", &c), "the same every call: it caches");
+    }
+
+    fn lean_ctx<'a>(team: &'a [Teammate<'a>], projects: &'a [String], hands_off: bool) -> Context<'a> {
+        Context { team, projects, hq: Some("ops"), equipe: Some("/x/equipe"), board_tools: true, language: Some("Korean"), screen_language: Some("Korean"), browser: true, pm_accepts: true, hands_off, self_land: true, profiles: &[], desktop: false, design: false, phone: false, home: Some("/h"), memory: Some("- [deploy](deploy.md) — how it goes live"), facts: 1, edits: false, skills: Delivery::Plugin(SKILLS_AT), guard: true, subagents: Some(CLAUDE_20), helpers: false }
+    }
+
+    #[test]
+    fn a_lean_charter_is_static_short_and_keeps_the_approval_gate() {
+        use crate::cost_levers::LeanRole;
+        let team = [Teammate { name: "pm", role: PM }, Teammate { name: "qa", role: "qa" }, Teammate { name: "engineer", role: "engineer" }];
+        let projects = ["web".to_owned(), "ops".to_owned()];
+        for (role, id) in [(LeanRole::Pm, PM), (LeanRole::Qa, "qa")] {
+            let lean = lean_charter(role);
+            let full = charter(role_or_custom(id), id, &lean_ctx(&team, &projects, true));
+            assert!(lean.len() * 8 < full.len(), "{role:?}: {} of {}", lean.len(), full.len());
+            assert_eq!(lean, lean_charter(role), "the same every call: it caches");
+            // Nothing of a team, a member, a path or a language: the same for every team and turn.
+            for never in ["/h", "web", "ops", "Korean", "deploy.md", SKILLS_AT, "engineer (", "20"] {
+                assert!(!lean.contains(never), "{role:?} carries {never}: {lean}");
+            }
+            // The floor every role keeps: the person's yes before anything outward, privacy, the cards, the context block.
+            for part in ["sending messages or email outside the team", "making payments or buying a domain", "deleting their data", "using their credentials", "connecting an outside account", "never only asked in words", "accessibility settings", PRIVATE, "your role and the squad as they stand now", "<role-instructions>"] {
+                assert!(lean.contains(part), "{role:?} lacks {part}");
+            }
+        }
+        let pm = lean_charter(LeanRole::Pm);
+        for part in ["testable acceptance criteria", "Keep held projects on hold", "live only after verification", "routines-and-signals", "End a wake or note"] {
+            assert!(pm.contains(part), "PM lacks {part}");
+        }
+        let qa = lean_charter(LeanRole::Qa);
+        for part in ["never build it", "without editing product files", "empty, invalid and boundary input", "qa_flow and qa_check", "does nothing fails", "withhold a pass", "`block_on_person`", "`hand_back`"] {
+            assert!(qa.contains(part), "QA lacks {part}");
+        }
+        assert!(!qa.contains("call review_verdict") && !qa.contains("call `review_verdict`"), "QA's charter never tells every ticket to give a verdict");
+    }
+
+    #[test]
+    fn a_lean_turn_is_told_the_squad_its_rules_in_force_and_how_its_ticket_finishes() {
+        use crate::cost_levers::LeanRole;
+        let team = [Teammate { name: "pm", role: PM }, Teammate { name: "qa", role: "qa" }, Teammate { name: "engineer", role: "engineer" }];
+        let names = ["web".to_owned(), "web".to_owned(), "ops".to_owned()];
+        // Two projects of one name are told apart by their folders.
+        let projects = [("web".to_owned(), "/h/projects/web".to_owned()), ("web".to_owned(), "/clients/acme/web".to_owned()), ("ops".to_owned(), "/h/ops".to_owned())];
+        let hands_off = lean_context(LeanRole::Pm, "pm", &lean_ctx(&team, &names, true), &projects, false, "");
+        assert!(hands_off.starts_with(LEAN_CONTEXT_HEAD), "{hands_off}");
+        for part in ["You are pm, the squad's PM", "qa, engineer", "Project web, at /h/projects/web.", "Project web, at /clients/acme/web.", "Project ops, at /h/ops — the squad's HQ", "/h/memory", "[deploy](deploy.md)", "in Korean", "a browser signed in", "at most 20 at once", HANDS_OFF_PM, PM_PUTS_HANDS_OFF, SELF_LAND_PM, crate::build_ahead::RULE_PM, crate::build_ahead::GOOGLE_PM] {
+            assert!(hands_off.contains(part), "lacks {part}:\n{hands_off}");
+        }
+        assert!(!hands_off.contains(PM_PUTS), "hands-off swaps what goes to the person");
+        let asks = lean_context(LeanRole::Pm, "pm", &Context { pm_accepts: false, ..lean_ctx(&team, &names, false) }, &projects, false, "");
+        assert!(asks.contains(PERSON_ACCEPTS) && !asks.contains(HANDS_OFF_PM) && !asks.contains(SELF_LAND_PM), "{asks}");
+        // QA: an ordinary ticket hands in; only an independent review gives a verdict.
+        let ordinary = lean_context(LeanRole::Qa, "qa", &lean_ctx(&team, &names, true), &projects, false, "");
+        assert!(ordinary.contains("ordinary ticket") && ordinary.contains("`submit_for_review`") && !ordinary.contains("finish it with `review_verdict`"), "{ordinary}");
+        assert!(ordinary.contains(HANDS_OFF) && ordinary.contains(PM_ACCEPTS_YOURS) && !ordinary.contains(HANDS_OFF_PM));
+        let review = lean_context(LeanRole::Qa, "qa", &lean_ctx(&team, &names, false), &projects, true, "Outside servers: linear (issues).\n\nUnavailable: figma (sign-in expired).");
+        assert!(review.contains("independent review: finish it with `review_verdict`") && review.contains("qa_check_unavailable"), "{review}");
+        assert!(review.contains("- Outside servers: linear (issues).") && review.contains("- Unavailable: figma (sign-in expired)."), "{review}");
+        // One item per line: a change is said as the lines that changed.
+        assert!(review.lines().skip(1).all(|l| l.starts_with("- ") || l.starts_with("  - ")), "{review}");
+    }
+
+    /// The `pm.lean` / `qa.lean` lines of `charter-coverage.txt` (see `charter-moved.txt`'s note on lean charters):
+    /// each still reaches its lean member — in its static charter or in the squad block its turns carry, in hands-off
+    /// mode and on an ordinary QA ticket.
+    #[test]
+    fn the_lean_charters_still_tell_their_members_what_their_coverage_lines_say() {
+        use crate::cost_levers::LeanRole;
+        let team = [Teammate { name: "pm", role: PM }, Teammate { name: "qa", role: "qa" }];
+        let names = ["web".to_owned()];
+        let projects = [("web".to_owned(), "/h/web".to_owned())];
+        let fold = |t: String| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let told: Vec<(&str, String)> = [("pm.lean", LeanRole::Pm, "pm"), ("qa.lean", LeanRole::Qa, "qa")]
+            .into_iter()
+            .map(|(tag, role, name)| (tag, fold(format!("{}\n\n{}", lean_charter(role), lean_context(role, name, &lean_ctx(&team, &names, true), &projects, false, "")))))
+            .collect();
+        let coverage = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("charter-coverage.txt")).unwrap();
+        let mut checked = 0;
+        let mut missing = Vec::new();
+        for (tags, sentence) in coverage.lines().filter_map(|l| l.split_once('\t')) {
+            for (tag, text) in &told {
+                if tags.split(',').any(|t| t == *tag) {
+                    checked += 1;
+                    if !text.contains(sentence) {
+                        missing.push(format!("{tag}: {sentence}"));
+                    }
+                }
+            }
+        }
+        assert!(checked >= 10, "the lean lines were read: {checked}");
+        assert!(missing.is_empty(), "lean members are no longer told:\n{}", missing.join("\n"));
     }
 
     fn told_everywhere() -> Vec<(String, Vec<String>)> {

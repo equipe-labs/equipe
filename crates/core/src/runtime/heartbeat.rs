@@ -257,7 +257,8 @@ don't ask them in words meanwhile."
         // News waits in its briefing (an engine back, room on the disk, a finding): the turn reads it.
         let news = self.sessions.get(&pm).is_some_and(|s| s.briefing.iter().any(|line| !line.starts_with(DIGEST_PREFIX)));
         let board = self.board_print(squad);
-        let Decision::Skip { digest } = self.wake_gate.check(squad, text, board, news, now_secs()) else { return false };
+        let store = journal_for(&mut self.journals, &self.config.home, squad).map(|j| j as &dyn crate::wake_gate::Store);
+        let Decision::Skip { digest } = self.wake_gate.check(squad, text, board, news, now_secs(), store) else { return false };
         crate::daemon_log!("equipe: {squad}: the PM's {} note repeats over an unchanged board; held back, no turn", kind.label());
         if let Some(Err(err)) = self.journal(squad).map(|j| j.count_wake_skip(kind.label())) {
             crate::daemon_log!("equipe: {squad}: the held-back wake wasn't counted: {err}");
@@ -293,7 +294,8 @@ don't ask them in words meanwhile."
         if only_notes {
             self.wake_gate.read(&squad);
         } else {
-            self.wake_gate.forget(&squad);
+            let store = journal_for(&mut self.journals, &self.config.home, &squad).map(|j| j as &dyn crate::wake_gate::Store);
+            self.wake_gate.forget(&squad, store);
         }
     }
 

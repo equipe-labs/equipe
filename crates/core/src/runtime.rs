@@ -145,6 +145,7 @@ mod pace;
 mod verify;
 mod guards;
 mod told;
+mod lean;
 mod withdraw;
 mod turn_budget;
 mod reply_guard;
@@ -944,6 +945,7 @@ pub fn start_with(config: Config, seams: Seams) -> (Handle, UnboundedReceiver<Ev
         cache_short: HashMap::new(),
         turns_unnamed: HashMap::new(),
         fresh_marks: cost_levers::FreshMarks::default(),
+        lean_unfit: HashSet::new(),
         charter_prints: std::sync::Mutex::new(HashMap::new()),
         unseen_told: HashMap::new(),
         pm_batch: None,
@@ -1425,6 +1427,9 @@ struct TurnUnnamed {
     ended: u64,
 }
 
+/// The `turn_context` block a lean turn carries the squad in (`roles::lean_context`).
+const LEAN_CONTEXT_KEY: &str = "lean_context";
+
 /// What a finished turn hands back to the loop.
 struct TurnDone {
     session: SessionId,
@@ -1435,6 +1440,9 @@ struct TurnDone {
     ticket: Option<TicketId>,
     /// The mark of the desk's new-conversation marker it wrote as it began (`cost_levers::FreshMarks`).
     fresh_mark: Option<u64>,
+    /// The prompt profile the new conversation it began runs in: kept beside the conversation's name, in the same
+    /// write (`Journal::bind_engine_profile`). `None`: it resumed one.
+    began: Option<cost_levers::Profile>,
 }
 
 struct ConversationTitleDone {
@@ -1777,6 +1785,10 @@ struct Runtime {
     turns_unnamed: HashMap<SessionId, TurnUnnamed>,
     /// Which running turn wrote each desk's new-conversation marker (`cost_levers::FreshMarks`).
     fresh_marks: cost_levers::FreshMarks,
+    /// Sessions whose lean conversation lost what it needs mid-way (its skills couldn't be written): its next turn
+    /// hands it off to a fresh full one (`cost_levers::Step::HandOff`), and it doesn't begin lean again until a
+    /// daemon restart.
+    lean_unfit: HashSet<SessionId>,
     /// Each member's charter as its last turn sent it ([`Self::note_charter`]).
     charter_prints: std::sync::Mutex<HashMap<SessionId, CharterPrint>>,
     /// The pictures each conversation was last told the person can't see
@@ -6414,10 +6426,15 @@ runbooks and reports live there, and work across the projects or on running them
         // A desk conversation grown too large, or gone cold, starts afresh.
         // Else one that reached its context budget — at the desk or on a
         // ticket — goes on in a fresh session, opened with a packet.
+        // Whether this turn wants the lean prompt (`cost_levers::Profile`): decided once, before its conversation is
+        // chosen, so a lean conversation lean no longer holds for is handed off to a fresh one rather than resumed.
+        let lean_plan = self.lean_plan(id);
         let opening = match self.refresh_desk(id) {
             Some(handoff) => Some(handoff),
             None => self.rotate_context(id, &body),
         };
+        let opening = opening.or_else(|| self.lean_handoff(id, lean_plan.as_ref(), &body)).or_else(|| self.pending_handoff(id));
+        let mut profile = self.turn_profile(id, lean_plan.as_ref());
         // Started over just now, either way: its new conversation's cache lifetime goes by that
         // (`cost_levers::Conversation`), as it does by the marker each way leaves in the journal.
         let started_over = opening.is_some();
@@ -6590,6 +6607,23 @@ runbooks and reports live there, and work across the projects or on running them
         watchdog::mark("turn start: charter and skills");
         // A builder's lane on a hosted squad that builds directly (`cost_levers::direct`): a short, stable prompt.
         let direct_builder_lane = direct_builder_lane(session);
+        let member_role = session.member.as_ref().map(|m| m.role.clone()).unwrap_or_default();
+        // A lean turn (`cost_levers::Profile::Lean`): its static charter, and what the full one would say of this squad
+        // in its message instead (`roles::lean_context`) — set below once its skills are written; `None` on the full one.
+        let lean_role = match profile {
+            cost_levers::Profile::Lean(role) => Some(role),
+            cost_levers::Profile::Full => None,
+        };
+        let resuming = match &session.work {
+            Some(w) => w.claude_session.is_some(),
+            None => session.claude_session.is_some(),
+        };
+        let mut lean_body: Option<String> = None;
+        let mut lean_lost = false;
+        let lean_review = lean_role == Some(cost_levers::LeanRole::Qa)
+            && session.work.as_ref().zip(squad.as_deref()).and_then(|(w, s)| self.journals.get(s)?.independent_review(w.ticket)).is_some();
+        let lean_projects: Vec<(String, String)> = projects.iter().map(|p| (board::project_name(p), p.display().to_string())).collect();
+        let lean_servers = lean_role.map(|_| turn_plan::with_server_notes(String::new(), &outside, &unavailable, &member_role)).unwrap_or_default();
         let charter = session.member.as_ref().map(|m| {
             // A light design QA session: a short charter of its own, no skills.
             if lite {
@@ -6636,19 +6670,69 @@ runbooks and reports live there, and work across the projects or on running them
             // A builder's lane on a squad that builds directly: its short charter, with the skills it reads when needed.
             let direct_lane = direct_builder_lane;
             let Some(dir) = written else {
+                if let Some(lean) = lean_role {
+                    // Its skills couldn't be written. A new conversation begins full instead (inline skills, untagged);
+                    // a lean one resumed is lean whatever is sent now, so it goes on lean this turn and is handed
+                    // off to a full one at the next (`lean_unfit`).
+                    if resuming {
+                        lean_lost = true;
+                        lean_body = Some(roles::lean_context(lean, &m.name, &ctx, &lean_projects, lean_review, &lean_servers));
+                        return roles::lean_charter(lean);
+                    }
+                    crate::daemon_log!("{}'s skills weren't written: the turn begins on the full prompt", m.name);
+                    profile = cost_levers::Profile::Full;
+                }
                 return if direct_lane { roles::direct_builder(&m.name, &ctx) } else { roles::charter(role, &m.name, &ctx) };
             };
             let at = dir.to_string_lossy().into_owned();
             let delivery = if session.engine == Engine::Claude { skills::Delivery::Plugin(&at) } else { skills::Delivery::Files(&at) };
-            let charter = if direct_lane { roles::direct_builder(&m.name, &ctx) } else { roles::charter(role, &m.name, &roles::Context { skills: delivery, ..ctx }) };
+            let charter = match lean_role {
+                Some(lean) => {
+                    lean_body = Some(roles::lean_context(lean, &m.name, &roles::Context { skills: delivery, ..ctx }, &lean_projects, lean_review, &lean_servers));
+                    roles::lean_charter(lean)
+                }
+                None if direct_lane => roles::direct_builder(&m.name, &ctx),
+                None => roles::charter(role, &m.name, &roles::Context { skills: delivery, ..ctx }),
+            };
             skill_plugin = Some((dir, offered));
             charter
         });
-        let member_role = session.member.as_ref().map(|m| m.role.clone()).unwrap_or_default();
-        let charter = charter.map(|text| turn_plan::with_server_notes(text, &outside, &unavailable, &member_role));
-        // What a PM's turn carries, block by block, kept for `equipe usage --pm-context`.
+        if lean_lost {
+            self.lean_unfit.insert(id);
+        }
+        // The squad's outside servers: said in the full charter, in a lean turn's message (`roles::lean_context`).
+        let charter = charter.map(|text| if lean_body.is_some() { text } else { turn_plan::with_server_notes(text, &outside, &unavailable, &member_role) });
+        // A lean turn's message opens with what its charter leaves out: the squad as it stands (said whole in a new
+        // conversation, then as it changes — `turn_context`) and the role's own instructions, whole, every turn
+        // (`role_instructions`): Claude Code doesn't load them itself on this profile.
+        let mut told_after: Option<turn_context::Told> = None;
+        let prompt = match (&lean_body, lean_role) {
+            (Some(body), Some(_)) => {
+                let mut told = session.told.clone();
+                if parts.is_empty() {
+                    let (handle, carried) = match &session.work {
+                        Some(w) => (w.claude_session.clone(), !w.history.is_empty()),
+                        None => (session.claude_session.clone(), !session.history.is_empty()),
+                    };
+                    told.begin(handle.as_deref(), handle.is_none() && !carried);
+                }
+                let (said, measures) = turn_context::compose(&mut told, &[turn_context::Part::told(LEAN_CONTEXT_KEY, Some(body.clone()))], "");
+                context_parts.extend(measures);
+                let found = match &lean_plan {
+                    Some(plan) => plan.found.clone(),
+                    None => squad.as_deref().map_or(crate::role_instructions::Found::Absent, |s| crate::role_instructions::read(&self.config.home, s, &member_role)),
+                };
+                let instructions = crate::role_instructions::block(&found, resuming).unwrap_or_default();
+                context_parts.push(turn_context::Measure { key: "role_instructions", full: instructions.len(), sent: instructions.len() });
+                told_after = Some(told);
+                [said, instructions, prompt].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
+            }
+            _ => prompt,
+        };
+        // What a PM's turn carries, block by block, kept for `equipe usage --pm-context`. On a lean turn the memory is
+        // in its message (counted there), not in the charter.
         if !context_parts.is_empty() {
-            self.keep_turn_context(id, &context_parts, charter.as_deref(), memory.as_deref());
+            self.keep_turn_context(id, &context_parts, charter.as_deref(), if lean_body.is_some() { None } else { memory.as_deref() });
         }
         watchdog::mark("turn start: engine");
         let (cwd, access, resume, history, ticket, mut add_dirs) = match &session.work {
@@ -7017,11 +7101,10 @@ runbooks and reports live there, and work across the projects or on running them
                         if kind == cost_levers::TurnKind::PmWake {
                             added.push_str(&format!("\nx-equipe-wake: {}", cost_levers::turn_wake_cause(&prompt)));
                         }
-                        // Which switched levers shaped this turn: a lane's own, or a PM turn carrying notes the PM lever held.
-                        let mut levers = lane_levers.clone();
-                        if matches!(kind, cost_levers::TurnKind::Pm | cost_levers::TurnKind::PmWake) && prompt.contains(cost_levers::QUIET_MARK) {
-                            levers.push(cost_levers::Lever::PmQuiet);
-                        }
+                        // Which switched levers shaped this turn: a lane's own, a PM turn carrying notes the PM lever held,
+                        // and the lean profile when the turn runs in it — never when it was only wanted.
+                        let quiet = matches!(kind, cost_levers::TurnKind::Pm | cost_levers::TurnKind::PmWake) && prompt.contains(cost_levers::QUIET_MARK);
+                        let levers = cost_levers::turn_levers(&lane_levers, quiet, profile);
                         if let Some(line) = cost_levers::lever_header(&levers) {
                             added.push('\n');
                             added.push_str(&line);
@@ -7043,7 +7126,7 @@ runbooks and reports live there, and work across the projects or on running them
                         env.push(("ANTHROPIC_CUSTOM_HEADERS".to_owned(), cost_levers::merged(existing.as_deref(), &added)));
                     }
                     env.extend(cost_levers::output_caps());
-                    if direct_builder_lane {
+                    if direct_builder_lane || matches!(profile, cost_levers::Profile::Lean(_)) {
                         env.extend(cost_levers::direct_lane_env());
                     }
                     if lane_levers.contains(&cost_levers::Lever::EarlyCompact) {
@@ -7060,6 +7143,9 @@ runbooks and reports live there, and work across the projects or on running them
                     let person = ticket_model.as_ref().is_some_and(|m| m.pinned || m.by == equipe_protocol::tiers::TierBy::Person);
                     env.extend(cost_levers::subagent_model(kind, session.member.as_ref().map_or("", |m| m.role.as_str()), model.as_deref(), person));
                 }
+                // A member's new conversation: its profile is kept with its name as the turn ends (it goes on in it for
+                // life), and a hand-off that waited for it is over.
+                let began = (resume.is_none() && session.member.is_some()).then_some(profile);
                 let tools = turn_plan::claude_tools(turn_plan::ToolsFor {
                     lite,
                     mcp: mcp_config.is_some(),
@@ -7127,11 +7213,15 @@ runbooks and reports live there, and work across the projects or on running them
                     checkpoint,
                     ticket,
                     fresh_mark,
+                    began,
                 };
                 tokio::spawn(turn.run(internal))
             }
         };
         if let Some(session) = self.sessions.get_mut(&id) {
+            if let Some(told) = told_after {
+                session.told = told;
+            }
             session.turn = Some(turn);
             session.steer = steer;
             session.stop = stop;
@@ -7314,6 +7404,7 @@ runbooks and reports live there, and work across the projects or on running them
         let answered_person = std::mem::take(&mut session.answers_person) && done.reply.as_deref().is_some_and(|r| !r.trim().is_empty());
         let squad = session.squad.clone();
         let who = session_member(session);
+        let role = session.member.as_ref().map(|m| m.role.clone()).unwrap_or_default();
         let in_work = session.work.as_ref().is_some_and(|w| Some(w.ticket) == done.ticket);
         if let Some(reply) = &done.reply
             && session.engine == Engine::Codex
@@ -7347,16 +7438,30 @@ runbooks and reports live there, and work across the projects or on running them
                         let _ = journal.cache_turn_ended(&engine_session, short, turn.ended);
                     }
                 }
-                match done.ticket.filter(|_| in_work) {
-                    Some(ticket) => {
-                        let mut work = journal.ticket_work(ticket).unwrap_or_default();
-                        work.engine_session = Some(engine_session);
-                        let _ = journal.set_ticket_work(ticket, &work);
+                // A new conversation's profile is kept with its name, in one write: a lean one is never resumed as full,
+                // nor its name kept without what it is (`cost_levers::Profile`). A hand-off waiting for it is over.
+                let on_ticket = done.ticket.filter(|_| in_work);
+                let owner = lean::handoff_owner(done.session, on_ticket);
+                let kept = journal.atomically(|j| {
+                    if let Some(profile) = done.began {
+                        // Kept on a team that builds directly (where lean may ever be wanted), and for any lean one.
+                        if cost_levers::direct() || profile != cost_levers::Profile::Full {
+                            j.bind_engine_profile(&engine_session, &role, profile.code(), cost_levers::LEAN_VERSION)?;
+                        }
+                        j.clear_lean_handoff(&owner)?;
                     }
-                    None if persist => {
-                        let _ = journal.set_engine_session(done.session, &engine_session);
+                    match on_ticket {
+                        Some(ticket) => {
+                            let mut work = j.ticket_work(ticket).unwrap_or_default();
+                            work.engine_session = Some(engine_session.clone());
+                            j.set_ticket_work(ticket, &work)
+                        }
+                        None if persist => j.set_engine_session(done.session, &engine_session),
+                        None => Ok(()),
                     }
-                    None => {}
+                });
+                if let Err(err) = kept {
+                    crate::daemon_log!("equipe: {squad}: a conversation's name wasn't kept: {err}");
                 }
             }
         }

@@ -33,6 +33,11 @@ money for nothing.
   failing self-watch) goes in ONE wake, in the order it came, instead of one turn each.
 - Everything that needs a decision still wakes the PM at once: the person's messages, questions, a ticket handed in, a
   ticket handed back, a signal that fails, a lane that couldn't start.
+- A self-watch or "waiting on the person" note that repeats over an unchanged board within 6 hours is held back
+  (`wake_gate`), and what last woke the PM for each is kept in the squad's journal (`wake_gate_woke`, prints as hex), so
+  a daemon restart, an engine update or a machine waking no longer lets the first repeat wake a cold PM (2026-12-07..09:
+  53 self-watch wakes, $2.52). A row older than 6 hours, or one that doesn't read, holds nothing back; the PM's turn of
+  any other kind clears them.
 
 ## Limits on what a turn drags along
 
@@ -128,10 +133,62 @@ platform's report can tell it fired and what those calls cost.
 | PM notes for the person | `pm_quiet` | `~/.equipe-pm-quiet` | `EQUIPE_PM_QUIET` | The person's waits gone stale reach the PM with its next turn, not in a turn of their own: they ask nothing of the PM, and the person has equipe's notices and escalations for them already. The turn that reads them is tagged. |
 | Everyday tools up front | `tools_loaded` | `~/.equipe-tools-loaded` | `EQUIPE_TOOLS_LOADED` | A builder's or reviewer's lane gets the few board tools it uses on nearly every ticket (`cost_levers::preloaded_tools`: its checklist, the hand-in, its estimate and notes; a reviewer's verdict) in its prompt from the first call (`equipe mcp --preload` marks them `anthropic/alwaysLoad`), instead of behind Claude Code's tool search, which spends a whole call, the conversation read again, to fetch each. The rest of the board stays behind the search: it is about 16k tokens, re-read on every call. |
 | Earlier compaction | `early_compact` | `~/.equipe-early-compact` | `EQUIPE_EARLY_COMPACT` | A builder's or reviewer's lane compacts its conversation at 100k tokens (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`) instead of near the model's whole window, so a long lane's later calls re-read less. The designer's lanes, the PM and desks are left as they are. The most likely of the three to cost quality: a compacted lane works from a summary. |
+| Lean PM prompt | `lean_pm` | `~/.equipe-lean-pm` | `EQUIPE_LEAN_PM` | The PM's desk conversation (the person's turns, wakes and platform notes alike; not the PM's own tickets) begins on a short static charter (`roles::lean_charter`, about 3k characters against the full ~45k) with Claude Code's extras off (`cost_levers::direct_lane_env`), and what changes said in its messages. See "Lean prompts" below. |
+| Lean QA prompt | `lean_qa` | `~/.equipe-lean-qa` | `EQUIPE_LEAN_QA` | The same for a QA evaluator's lane on an ordinary ticket (not light design QA, not QA's desk). |
 
 Measurement, not a switch: a PM wake's cause (`x-equipe-wake`) is read from the wake's own words. What equipe gathered
 for the PM since its last turn rides along with whatever woke it, and its hand-ins and landings no longer make a
 routine or a failure count as `hand_in`; a turn that is only that briefing is `briefing`.
+
+### Lean prompts (`lean_pm`, `lean_qa`)
+
+Only on a hosted team that builds directly, on Claude Code through the gateway, for a member with the board's tools and
+equipe's guard (`cost_levers::lean_role_for`). A designer, design QA, a builder's lane (which has its own short charter),
+other desks, Codex and other providers never run lean.
+
+What a lean turn sends, decided once as the turn starts (`runtime/lean.rs`):
+
+```text
+system prompt  roles::lean_charter: a common paragraph (the person's yes before anything outward, privacy, cards) and one
+               for the role. Static: no name, path, time, ticket or file print, so it never changes in a conversation.
+environment    CLAUDE_CODE_DISABLE_{CLAUDE_MDS,BUNDLED_SKILLS,EXPLORE_PLAN_AGENTS,GIT_INSTRUCTIONS,AUTO_MEMORY}=1
+skills         the same equipe plugin as the full prompt (`skills::offered`, `--plugin-dir`)
+message        [equipe: your role and the squad as they stand now …]   roles::lean_context, a turn_context block: said
+                 whole in a new conversation, then only as it changes. Name, team, projects by folder (two of one name
+                 told apart), squad folder and memory index, language, browser/phone/desktop, the acceptance rules in
+                 force, and in hands-off mode HANDS_OFF_PM / HANDS_OFF and the build-ahead rules word for word. QA: whether
+                 this ticket is an independent review (`review_verdict`) or an ordinary one (`submit_for_review`).
+               <role-instructions> the role's own CLAUDE.md, exactly as written, every lean turn (`role_instructions`).
+               the actual message
+ledger         x-equipe-lever: lean_pm / lean_qa, only on a turn that runs lean
+```
+
+- **The role's own instructions.** `CLAUDE_CODE_DISABLE_CLAUDE_MDS` also stops Claude Code loading
+  `members/<role>/instructions/CLAUDE.md` from the added folder (checked on 2.1.340), so equipe reads it and puts it in
+  every lean turn's message. A file it can't carry whole and safely — a link out of the squad's role folders, a FIFO,
+  unreadable, not UTF-8, over 64 KiB — or one that `@import`s another keeps the turn on the full prompt, where Claude Code
+  reads it as before; the daemon's log says why. When a lean conversation's file is gone, its next turn says the old
+  instructions no longer apply.
+- **A conversation keeps its profile for life.** Claude Code ignores a new system prompt on `--resume` (2.1.340), so the
+  profile a new conversation began with is kept beside its name (`engine_profiles`, written in the same transaction as
+  the handle). A conversation with no row is full. Switching on while a full conversation is open changes nothing until
+  that conversation ends by itself (rotated, refreshed, the lane over); only a new one begins lean.
+- **Switching off, or no longer eligible.** A lean conversation is not resumed as if full. Its next turn hands it off
+  once, like a context rotation: its handle forgotten, its row gone and the packet it opens with kept (`lean_handoffs`)
+  in one write, then a fresh full conversation. A start that fails reopens with the same packet; the hand-off ends when
+  the new conversation is named. Nothing is handed off while an approval, a question or a hand-in waits in the
+  conversation (`rotation_blocked`): it goes on lean meanwhile, and the person's yes is never rebuilt from a summary. A
+  lean conversation whose skills can't be written goes on lean that turn and is handed off at the next; a new one
+  begins full.
+- **Emergency off** is the switch file at `0` (a fleet env at `1` is not overridden by deleting the file). The next turn
+  of each lean conversation hands off; nothing needs a restart. Before an engine downgrade, switch off and let the lean
+  conversations hand off first: an older engine reads every conversation as full.
+- **Not carried by the lean charter** (left to the tool descriptions, the skills and the per-turn block): the full
+  charter's long board-tool manual, the one-ticket-per-request flow (`FLOW`), parallel-work guidance beyond the
+  subagent cap, the picture/visual/report formatting sections, and the shell/sign-in/`$TMPDIR` notes. These are the
+  quality risk to watch per role; `crates/core/charter-moved.txt` lists them.
+- The gateway drops a header with a code it doesn't know: deploy the gateway's allowlist with `lean_pm` and `lean_qa`
+  before turning either on.
 
 ## Tried and not applied
 

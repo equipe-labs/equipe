@@ -130,6 +130,7 @@ pub mod handoff_view;
 pub mod signin_store;
 pub mod window_handoff;
 pub mod skills;
+pub mod role_instructions;
 pub mod runtime;
 pub mod turn_context;
 pub mod squad_home;

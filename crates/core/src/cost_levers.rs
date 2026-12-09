@@ -167,10 +167,16 @@ pub enum Lever {
     /// A builder's or checker's lane compacts its conversation at [`EARLY_COMPACT_WINDOW`] tokens instead of near the
     /// model's whole window: every later call re-reads less.
     EarlyCompact,
+    /// The PM's desk conversation (a person's turn, a wake, a platform note alike) begins on a short static charter
+    /// ([`crate::roles::lean_charter`]) with what changes said in its messages, instead of the ~45k-character full one
+    /// ([`Profile`]).
+    LeanPm,
+    /// A QA evaluator's lane on an ordinary (not light design QA) ticket, the same way.
+    LeanQa,
 }
 
 impl Lever {
-    pub const ALL: [Lever; 3] = [Lever::PmQuiet, Lever::ToolsLoaded, Lever::EarlyCompact];
+    pub const ALL: [Lever; 5] = [Lever::PmQuiet, Lever::ToolsLoaded, Lever::EarlyCompact, Lever::LeanPm, Lever::LeanQa];
 
     /// Its code in the ledger's `x-equipe-lever` (the gateway keeps only these).
     pub fn code(self) -> &'static str {
@@ -178,6 +184,8 @@ impl Lever {
             Lever::PmQuiet => "pm_quiet",
             Lever::ToolsLoaded => "tools_loaded",
             Lever::EarlyCompact => "early_compact",
+            Lever::LeanPm => "lean_pm",
+            Lever::LeanQa => "lean_qa",
         }
     }
 
@@ -187,6 +195,8 @@ impl Lever {
             Lever::PmQuiet => "EQUIPE_PM_QUIET",
             Lever::ToolsLoaded => "EQUIPE_TOOLS_LOADED",
             Lever::EarlyCompact => "EQUIPE_EARLY_COMPACT",
+            Lever::LeanPm => "EQUIPE_LEAN_PM",
+            Lever::LeanQa => "EQUIPE_LEAN_QA",
         }
     }
 
@@ -196,6 +206,8 @@ impl Lever {
             Lever::PmQuiet => ".equipe-pm-quiet",
             Lever::ToolsLoaded => ".equipe-tools-loaded",
             Lever::EarlyCompact => ".equipe-early-compact",
+            Lever::LeanPm => ".equipe-lean-pm",
+            Lever::LeanQa => ".equipe-lean-qa",
         }
     }
 
@@ -353,6 +365,144 @@ pub fn wake_cause(prompt: &str) -> &'static str {
         "briefing"
     } else {
         "other"
+    }
+}
+
+/// The levers a Claude Code turn's calls say shaped them ([`lever_header`]), each once, in [`Lever::ALL`]'s order: the
+/// lane's own (`lane`), the PM lever when its briefing carries notes it held (`quiet`), and the lean profile the turn
+/// actually runs in (`profile` — never one only asked for: a full conversation resumed after the switch went on is full).
+pub fn turn_levers(lane: &[Lever], quiet: bool, profile: Profile) -> Vec<Lever> {
+    let lean = match profile {
+        Profile::Lean(role) => Some(role.lever()),
+        Profile::Full => None,
+    };
+    Lever::ALL.into_iter().filter(|l| lane.contains(l) || (quiet && *l == Lever::PmQuiet) || lean == Some(*l)).collect()
+}
+
+/// A role whose conversation may begin lean ([`Profile::Lean`]): each behind its own switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeanRole {
+    /// The PM at its desk: a person's turn, a wake and a platform note are one conversation's three ways in.
+    Pm,
+    /// A QA evaluator on a ticket.
+    Qa,
+}
+
+impl LeanRole {
+    pub fn lever(self) -> Lever {
+        match self {
+            LeanRole::Pm => Lever::LeanPm,
+            LeanRole::Qa => Lever::LeanQa,
+        }
+    }
+}
+
+/// What decides whether a turn may begin lean, as the runtime finds it before the switch is read ([`lean_role_for`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeanFacts<'a> {
+    /// The member's role id as kept (`qa`, `pm`, `frontend`).
+    pub role: &'a str,
+    pub on_ticket: bool,
+    /// A light design QA session.
+    pub lite: bool,
+    /// A hosted team that builds directly ([`direct`]).
+    pub direct: bool,
+    /// On Claude Code (Codex keeps its own prompt).
+    pub claude: bool,
+    /// Its calls go through the platform's gateway, not another provider's endpoint.
+    pub gateway: bool,
+    /// The board's tools and equipe's guard reach the turn: the lean charter leaves to them what they enforce.
+    pub member_tools: bool,
+    /// The builder's lane that already runs short ([`crate::roles::direct_builder`]): left as it is.
+    pub direct_builder_lane: bool,
+}
+
+/// The lean role a turn is eligible for, switch aside: the PM at its desk (not on a ticket of its own), or QA on a
+/// ticket that is no light design QA. Nobody else — a designer, design QA, a builder's lane, a desk other than the
+/// PM's, a turn off direct building, on Codex, on another provider or without the board's tools and guard — ever is.
+/// [`Lever::on`] says whether its switch is on; [`profile_step`] whether this conversation may take it.
+pub fn lean_role_for(f: &LeanFacts<'_>) -> Option<LeanRole> {
+    if !f.direct || !f.claude || !f.gateway || !f.member_tools || f.direct_builder_lane || f.lite {
+        return None;
+    }
+    match (roles::canonical(f.role), f.on_ticket) {
+        (r, false) if r == roles::PM => Some(LeanRole::Pm),
+        ("qa", true) => Some(LeanRole::Qa),
+        _ => None,
+    }
+}
+
+/// The version of the lean charters and of what lean turns carry in their messages. A conversation begun lean on
+/// another version is handed off to a fresh one ([`Step::HandOff`]) rather than resumed under rules it never heard.
+pub const LEAN_VERSION: u32 = 1;
+
+/// How an engine conversation's prompt was laid out when it began. Claude Code keeps a conversation's system prompt
+/// when it is resumed (checked on 2.1.340: a new `--append-system-prompt` on `--resume` is ignored), so a
+/// conversation keeps its profile for life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    /// The role's full charter; and what Claude Code loads by itself (the role's own `CLAUDE.md` among it).
+    Full,
+    /// A short static charter, Claude Code's extras left out ([`direct_lane_env`]), and what changes — the squad, its
+    /// rules in force, the role's own instructions — said in the messages.
+    Lean(LeanRole),
+}
+
+impl Profile {
+    /// Its code as the journal keeps it beside the conversation.
+    pub fn code(self) -> &'static str {
+        match self {
+            Profile::Full => "full",
+            Profile::Lean(role) => role.lever().code(),
+        }
+    }
+
+    /// A conversation's kept profile: `None` for one this release doesn't know — a lean one of another
+    /// [`LEAN_VERSION`], or a code it has never heard of.
+    pub fn read(code: &str, version: u32) -> Option<Profile> {
+        match code {
+            "full" => Some(Profile::Full),
+            "lean_pm" if version == LEAN_VERSION => Some(Profile::Lean(LeanRole::Pm)),
+            "lean_qa" if version == LEAN_VERSION => Some(Profile::Lean(LeanRole::Qa)),
+            _ => None,
+        }
+    }
+}
+
+/// What is known of the conversation a turn would go on in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    /// None to resume: the turn begins a new one.
+    Fresh,
+    /// One resumed with no profile kept: begun before profiles were, so full.
+    Legacy,
+    /// One resumed, begun with this profile.
+    Known(Profile),
+    /// One resumed whose kept profile this release can't read.
+    Unknown,
+}
+
+/// What a turn does with its conversation's profile ([`profile_step`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// Run in this profile.
+    Go(Profile),
+    /// The conversation began lean and lean no longer holds for it (its switch off, the turn no longer eligible, its
+    /// role's instructions now need Claude Code's own loading, another version): not resumed under a full charter it
+    /// would never see, but handed off once — a packet of where it was — to a fresh conversation, which then takes
+    /// the profile that holds.
+    HandOff,
+}
+
+/// The profile of a turn on conversation `kept` when lean is `wanted` (eligible and switched on) or not. Lean is
+/// only ever begun with a new conversation: a full one resumed after the switch went on stays full (and untagged)
+/// until it ends naturally — rotated, refreshed, its ticket's lane over.
+pub fn profile_step(kept: Kept, wanted: Option<LeanRole>) -> Step {
+    match kept {
+        Kept::Fresh => Step::Go(wanted.map_or(Profile::Full, Profile::Lean)),
+        Kept::Legacy | Kept::Known(Profile::Full) => Step::Go(Profile::Full),
+        Kept::Known(Profile::Lean(role)) if wanted == Some(role) => Step::Go(Profile::Lean(role)),
+        Kept::Known(Profile::Lean(_)) | Kept::Unknown => Step::HandOff,
     }
 }
 
@@ -728,6 +878,73 @@ mod tests {
         assert_eq!(lever_header(&[]), None);
         assert_eq!(lever_header(&[Lever::ToolsLoaded, Lever::EarlyCompact]).as_deref(), Some("x-equipe-lever: tools_loaded,early_compact"));
         assert_eq!(lever_header(&[Lever::PmQuiet]).as_deref(), Some("x-equipe-lever: pm_quiet"));
+    }
+
+    #[test]
+    fn lean_is_its_own_switch_per_role_and_only_the_pm_desk_and_qa_tickets_are_eligible() {
+        assert_eq!((Lever::LeanPm.code(), Lever::LeanPm.env(), Lever::LeanPm.file()), ("lean_pm", "EQUIPE_LEAN_PM", ".equipe-lean-pm"));
+        assert_eq!((Lever::LeanQa.code(), Lever::LeanQa.env(), Lever::LeanQa.file()), ("lean_qa", "EQUIPE_LEAN_QA", ".equipe-lean-qa"));
+        let base = LeanFacts { role: "pm", on_ticket: false, lite: false, direct: true, claude: true, gateway: true, member_tools: true, direct_builder_lane: false };
+        assert_eq!(lean_role_for(&base), Some(LeanRole::Pm), "the PM's desk: a person's turn, a wake and a note alike");
+        assert_eq!(lean_role_for(&LeanFacts { on_ticket: true, ..base }), None, "the PM's own ticket");
+        let qa = LeanFacts { role: "qa", on_ticket: true, ..base };
+        assert_eq!(lean_role_for(&qa), Some(LeanRole::Qa));
+        assert_eq!(lean_role_for(&LeanFacts { on_ticket: false, ..qa }), None, "QA's desk");
+        assert_eq!(lean_role_for(&LeanFacts { lite: true, ..qa }), None, "light design QA");
+        for role in ["designer", "engineer", "frontend", "backend", "mobile", "security", "marketing", "data", "custom-x"] {
+            for on_ticket in [false, true] {
+                assert_eq!(lean_role_for(&LeanFacts { role, on_ticket, ..base }), None, "{role} on ticket {on_ticket}");
+            }
+        }
+        for not in [
+            LeanFacts { direct: false, ..base },
+            LeanFacts { claude: false, ..base },
+            LeanFacts { gateway: false, ..base },
+            LeanFacts { member_tools: false, ..base },
+            LeanFacts { direct_builder_lane: true, ..qa },
+            LeanFacts { direct: false, ..qa },
+            LeanFacts { claude: false, ..qa },
+            LeanFacts { gateway: false, ..qa },
+            LeanFacts { member_tools: false, ..qa },
+        ] {
+            assert_eq!(lean_role_for(&not), None, "{not:?}");
+        }
+    }
+
+    #[test]
+    fn lean_begins_only_with_a_new_conversation_and_ends_with_one_hand_off() {
+        let pm = Some(LeanRole::Pm);
+        let lean = Profile::Lean(LeanRole::Pm);
+        // A new conversation takes what holds.
+        assert_eq!(profile_step(Kept::Fresh, pm), Step::Go(lean));
+        assert_eq!(profile_step(Kept::Fresh, None), Step::Go(Profile::Full));
+        // Switched on while a full conversation is open: it stays full, untagged, until it ends by itself.
+        assert_eq!(profile_step(Kept::Legacy, pm), Step::Go(Profile::Full), "begun before profiles were kept");
+        assert_eq!(profile_step(Kept::Known(Profile::Full), pm), Step::Go(Profile::Full));
+        // A lean one goes on lean while lean holds for it.
+        assert_eq!(profile_step(Kept::Known(lean), pm), Step::Go(lean));
+        // Switched off, or no longer eligible: never resumed as if full — one hand-off to a fresh conversation.
+        assert_eq!(profile_step(Kept::Known(lean), None), Step::HandOff);
+        assert_eq!(profile_step(Kept::Known(lean), Some(LeanRole::Qa)), Step::HandOff, "another role's lean");
+        assert_eq!(profile_step(Kept::Unknown, pm), Step::HandOff, "a version this release doesn't know");
+        assert_eq!(profile_step(Kept::Unknown, None), Step::HandOff);
+        // Kept codes read back; another version or code doesn't.
+        assert_eq!(Profile::read("full", 0), Some(Profile::Full));
+        assert_eq!(Profile::read(lean.code(), LEAN_VERSION), Some(lean));
+        assert_eq!(Profile::read("lean_qa", LEAN_VERSION), Some(Profile::Lean(LeanRole::Qa)));
+        assert_eq!(Profile::read("lean_pm", LEAN_VERSION + 1), None);
+        assert_eq!(Profile::read("lean_security", LEAN_VERSION), None);
+    }
+
+    #[test]
+    fn a_turn_says_each_lever_once_and_lean_only_when_it_runs_lean() {
+        let lean_qa = Profile::Lean(LeanRole::Qa);
+        assert_eq!(turn_levers(&[Lever::ToolsLoaded, Lever::EarlyCompact], false, lean_qa), vec![Lever::ToolsLoaded, Lever::EarlyCompact, Lever::LeanQa]);
+        assert_eq!(turn_levers(&[], true, Profile::Lean(LeanRole::Pm)), vec![Lever::PmQuiet, Lever::LeanPm]);
+        assert_eq!(turn_levers(&[], true, Profile::Full), vec![Lever::PmQuiet], "lean asked for but not run: untagged");
+        assert_eq!(turn_levers(&[Lever::EarlyCompact, Lever::EarlyCompact], false, Profile::Full), vec![Lever::EarlyCompact], "each once");
+        assert!(turn_levers(&[], false, Profile::Full).is_empty());
+        assert_eq!(lever_header(&turn_levers(&[Lever::ToolsLoaded], false, lean_qa)).as_deref(), Some("x-equipe-lever: tools_loaded,lean_qa"));
     }
 
     #[test]
