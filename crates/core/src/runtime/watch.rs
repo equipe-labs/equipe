@@ -179,6 +179,15 @@ impl Runtime {
         self.commands.by.get(&id).is_some_and(|w| w.pid.is_some() && !w.open.is_empty())
     }
 
+    /// Whether the command `id`'s engine runs now must not be cut half way:
+    /// a deploy, a push, a publish, an install or a migration. "Send now"
+    /// lets it finish; its step ends on its own.
+    pub(super) fn command_is_atomic(&self, id: SessionId) -> bool {
+        let Some(watched) = self.commands.by.get(&id) else { return false };
+        let (targets, _) = watched.steps(std::time::Instant::now());
+        targets.iter().any(|t| atomic_step(t))
+    }
+
     /// Stop the command `id`'s engine runs now: what runs for it ends, off
     /// the loop — asked nicely first, then killed what didn't. A process of it
     /// that leads a group of its own ends with its group: what it started
@@ -209,6 +218,14 @@ impl Runtime {
     }
 }
 
+/// A step, by its command or description, that must not be cut half way.
+pub(super) fn atomic_step(step: &str) -> bool {
+    let step = step.to_ascii_lowercase();
+    ["deploy", "publish", "git push", "migrat", "npm install", "npm ci", "pnpm install", "yarn install", "bun install", "pip install", "release", "upload", "wrangler", "equipe-platform"]
+        .iter()
+        .any(|w| step.contains(w))
+}
+
 /// Every process, as `ps` lists it; `None` when it couldn't be read.
 async fn list_processes() -> Option<Vec<Proc>> {
     let output = tokio::process::Command::new("ps")
@@ -219,4 +236,19 @@ async fn list_processes() -> Option<Vec<Proc>> {
         .output();
     let output = tokio::time::timeout(PS_WAIT, output).await.ok()?.ok()?;
     output.status.success().then(|| command_watch::parse_ps(&String::from_utf8_lossy(&output.stdout)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::atomic_step;
+
+    #[test]
+    fn send_now_lets_a_deploy_push_or_install_finish_and_cuts_anything_else() {
+        for step in ["equipe-platform deploy_site '{}'", "Deploy the site", "git push origin main", "npm install", "npx wrangler d1 migrations apply"] {
+            assert!(atomic_step(step), "{step}");
+        }
+        for step in ["npm run build", "sleep 30", "Run the tests", "grep -r Hero src"] {
+            assert!(!atomic_step(step), "{step}");
+        }
+    }
 }

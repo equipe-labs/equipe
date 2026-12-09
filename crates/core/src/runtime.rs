@@ -184,6 +184,16 @@ pub(crate) const STILL_ASKED: &str = "The person hasn't answered yet; your reque
 Carry on now with other work that doesn't depend on it; their answer comes to you as a message (\"[equipe] The person \
 answered your request …\"). If nothing else is left on this ticket, end your turn: it waits on them and comes back to \
 you with their answer.";
+/// What a member is told when the person wrote to it while its own request
+/// (`ask_person`) waited on their card: the card stays, and it reads their
+/// message now instead of waiting on the card.
+pub(crate) const SPOKE_WHILE_ASKED: &str = "The person wrote to you while this request waited, without answering it: \
+their message comes next, so read it first. Your request stays on their card, not answered, so don't do it yet. Go on as \
+their message says; if the request is still needed, their answer reaches you as a message (\"[equipe] The person answered \
+your request …\"), and if their message makes it moot, withdraw the card (`withdraw_card`).";
+/// Why a permission request waiting on the person was taken back when they
+/// wrote to its member instead of answering it ([`Runtime::person_spoke_while_asked`]).
+pub(crate) const SPOKE_INSTEAD: &str = "the person wrote to you instead of answering it; their message comes next, read it first";
 /// An approval to sign a member in with a kept login (`vault`).
 pub(crate) const SIGN_IN_TOOL: &str = "Sign in";
 
@@ -5633,10 +5643,19 @@ runbooks and reports live there, and work across the projects or on running them
                     if self.is_system_said(&text) {
                         return;
                     }
-                    return self.publish(Event::SteerQueued { session: id, text, project });
+                    self.publish(Event::SteerQueued { session: id, text, project });
+                    // Its turn held on a request of its own put to the person: no
+                    // next step comes until that is answered, so the message is read now.
+                    self.person_spoke_while_asked(id);
+                    return;
                 }
             }
-            return self.leave_memo(id, text);
+            let person = !self.is_system_said(&text);
+            self.leave_memo(id, text);
+            if person {
+                self.person_spoke_while_asked(id);
+            }
+            return;
         }
         self.submit_now(id, text).await;
     }
@@ -5794,12 +5813,49 @@ runbooks and reports live there, and work across the projects or on running them
         };
         if self.sessions.get(&id).is_some_and(Session::is_working) {
             self.memos_to_steers(id, &first);
-            if self.command_running(id) {
+            // A command that must not be cut half way (a deploy, a push, an
+            // install) finishes first: its step ends on its own, soon.
+            if self.command_running(id) && !self.command_is_atomic(id) {
                 self.stop_command(id);
             }
+            // Held on a request put to the person, the next step never comes: read now.
+            self.person_spoke_while_asked(id);
             return;
         }
         self.deliver_waiting(id, first).await;
+    }
+
+    /// The person wrote to `id` while its turn waits on a request of its own
+    /// put to them (a permission, `ask_person`, a sign-in): with no next step
+    /// coming until it is answered, what they wrote would sit unread. A
+    /// message is never a yes: a member's own question (`ask_person`) is let
+    /// go with its card still up, answerable, and the answer reaches the
+    /// member as a message; any other request is taken back for that step,
+    /// not allowed — its member reads the message and asks again if it still
+    /// needs it. How many were let go.
+    pub(super) fn person_spoke_while_asked(&mut self, id: SessionId) -> usize {
+        if !self.sessions.get(&id).is_some_and(Session::is_working) {
+            return 0;
+        }
+        let mut held: Vec<(u64, bool)> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| p.approval.session == id && !p.approval.ask.as_ref().is_some_and(|a| a.later))
+            .map(|(aid, p)| (*aid, p.approval.tool == CONFIRM && p.approval.ask.is_some()))
+            .collect();
+        held.sort_unstable();
+        for (aid, keep) in &held {
+            if *keep {
+                self.release_ask_with(*aid, SPOKE_WHILE_ASKED);
+            } else {
+                self.withdraw_approval(*aid, SPOKE_INSTEAD, "the person wrote instead");
+            }
+        }
+        if !held.is_empty() {
+            let who = self.sessions.get(&id).and_then(|s| s.name().map(str::to_owned)).unwrap_or_default();
+            crate::daemon_log!("equipe: the person wrote to {who} while it waited on {} request(s) of its own: read now", held.len());
+        }
+        held.len()
     }
 
     /// The memos waiting for `id`, at work, sent into its turn as steers —

@@ -320,13 +320,19 @@ your recommendation to their pick, and say what changed in a line."
     /// carry on with other work; the card stays, and the answer reaches it as
     /// a message ([`Self::later_answered`]).
     pub(super) fn release_ask(&mut self, id: u64) {
+        self.release_ask_with(id, STILL_ASKED);
+    }
+
+    /// Let the member go from waiting on its own request `id`, telling it
+    /// `told`: the card stays, and the answer reaches it as a message.
+    pub(super) fn release_ask_with(&mut self, id: u64, told: &str) {
         let Some(pending) = self.pending.get_mut(&id) else { return };
         let Some(ask) = pending.approval.ask.as_mut().filter(|a| !a.later) else { return };
         ask.later = true;
         let (kept, _) = oneshot::channel();
         let reply = std::mem::replace(&mut pending.reply, kept);
         self.approvals_turn.remove(&id);
-        let _ = reply.send(ToolResult::ok(STILL_ASKED));
+        let _ = reply.send(ToolResult::ok(told));
     }
 
     /// The person answered a request the member didn't wait for: back to its
