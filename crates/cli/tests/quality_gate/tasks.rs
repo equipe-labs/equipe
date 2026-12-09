@@ -259,10 +259,23 @@ pub async fn play(task: &Task, run: &mut Run, fx: &Fixture) {
             let started = run.wait_for(Duration::from_secs(120), move |s| s.events.iter().any(|(_, e)| matches!(e, Event::WorkStarted { session, .. } if *session == backend))).await;
             if started {
                 run.send(equipe_core::protocol::Command::MoveEngine { squad: crate::harness::SQUAD.into(), members: vec!["backend".into()], engine: to, model: None, effort: None, now: true });
-                let steps = move |s: &crate::harness::State| s.events.iter().filter(|(_, e)| matches!(e, Event::ToolUse { session, .. } if *session == backend)).count();
-                let some = run.wait_for(Duration::from_secs(300), move |s| steps(s) >= MOVE_AFTER_STEPS || s.turns.get(&backend).is_some_and(|t| !t.is_empty())).await;
-                if some && run.state.turns.get(&backend).is_none_or(|t| t.is_empty()) {
-                    run.send(equipe_core::protocol::Command::Interrupt { session: backend });
+                // The ticket's lane streams its steps to screens that follow it, not to this client: what
+                // reaches it is the ticket changing as the member works. A step, or that, or a few seconds
+                // in — whichever comes first — and its turn is cut short while the ticket is still open.
+                let from_here = run.state.events.len();
+                let steps = move |s: &crate::harness::State| {
+                    s.events[from_here..].iter().filter(|(_, e)| match e {
+                        Event::ToolUse { session, .. } => *session == backend,
+                        Event::TicketChanged { ticket, .. } => ticket.assignee.as_deref() == Some("backend") && ticket.status == TicketStatus::InProgress,
+                        _ => false,
+                    }).count()
+                };
+                let open = |s: &crate::harness::State| s.tickets.values().any(|t| t.assignee.as_deref() == Some("backend") && t.status == TicketStatus::InProgress);
+                run.wait_for(Duration::from_secs(MOVE_AFTER_SECS), move |s| steps(s) >= MOVE_AFTER_STEPS || !open(s)).await;
+                // Each ticket runs in a session of its own under the member: its execution names it.
+                let ticket_run = run.state.tickets.values().find(|t| t.assignee.as_deref() == Some("backend") && t.status == TicketStatus::InProgress).and_then(|t| t.execution.as_ref()).map(|e| e.session);
+                if let Some(session) = ticket_run {
+                    run.send(equipe_core::protocol::Command::Interrupt { session });
                 }
             }
             run.settle(limit, settled).await;
@@ -988,6 +1001,8 @@ fn files_named_in(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
 /// The backend's steps on its first engine before its turn is cut short and
 /// it moves (`backend-move-now`).
 pub const MOVE_AFTER_STEPS: usize = 3;
+/// Or this long after the move was asked, whichever comes first.
+pub const MOVE_AFTER_SECS: u64 = 8;
 
 /// `backend-move-now`: the ticket went across engines mid-way and came out
 /// as well as without the move — handed in through the board by the member
