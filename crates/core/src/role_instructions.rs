@@ -62,7 +62,9 @@ impl Found {
     }
 }
 
-/// `role`'s instructions in `squad`, read for a lean turn.
+/// `role`'s instructions in `squad`, read for a lean turn. The file is opened once, through the role's own folders
+/// opened one by one without following a link ([`open_trusted`]), and what is checked — a plain file, its length — is
+/// that open file: nothing can be swapped in between the look and the read.
 pub fn read(home: &Path, squad: &str, role: &str) -> Found {
     let dir = crate::journal::member_instructions_dir(home, squad, role);
     let file = dir.join("CLAUDE.md");
@@ -72,47 +74,19 @@ pub fn read(home: &Path, squad: &str, role: &str) -> Found {
         return reject("the role's id isn't a plain name".into());
     }
     let members = crate::journal::squad_dir(home, squad).join("members");
-    // The trust root is the role's own instructions folder, as a real folder: every folder on the way there is one —
-    // not a link, even to somewhere else in the squad (another role's folder would be read as this role's).
-    for step in [members.clone(), members.join(role), dir.clone()] {
-        match std::fs::symlink_metadata(&step) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Found::Absent,
-            Err(e) => return reject(format!("the folder {} can't be read ({})", step.display(), e.kind())),
-            Ok(m) if m.file_type().is_symlink() => return reject(format!("the folder {} is a link; it must be a real folder of this role's own", step.display())),
-            Ok(m) if !m.is_dir() => return reject(format!("{} isn't a folder", step.display())),
-            Ok(_) => {}
-        }
-    }
-    let root = match dir.canonicalize() {
-        Ok(root) => root,
-        Err(e) => return reject(format!("its folder can't be resolved ({})", e.kind())),
+    let opened = match open_trusted(&members, role) {
+        Ok(Some(opened)) => opened,
+        Ok(None) => return Found::Absent,
+        Err(why) => return reject(why),
     };
-    match std::fs::symlink_metadata(&file) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Found::Absent,
-        Err(e) => return reject(format!("the file can't be looked at ({})", e.kind())),
-        Ok(_) => {}
-    }
-    let real = match file.canonicalize() {
-        Ok(real) => real,
-        Err(_) => return reject("the file is a link to nothing".into()),
-    };
-    if !real.starts_with(&root) {
-        return reject(format!("the file links out of this role's instructions folder (to {})", real.display()));
-    }
-    match std::fs::metadata(&real) {
+    match opened.metadata() {
         Ok(m) if !m.is_file() => return reject("it isn't a plain file".into()),
         Ok(m) if m.len() > MAX_BYTES => return reject(format!("it is longer than one message carries ({} bytes, at most {MAX_BYTES})", m.len())),
         Ok(_) => {}
         Err(e) => return reject(format!("the file can't be looked at ({})", e.kind())),
     }
     let mut bytes = Vec::new();
-    match open(&real).and_then(|f| {
-        // The handle read is the one checked: a file swapped for something else after the look above is rejected too.
-        if !f.metadata()?.is_file() {
-            return Err(std::io::Error::other("not a plain file"));
-        }
-        f.take(MAX_BYTES + 1).read_to_end(&mut bytes)
-    }) {
+    match opened.take(MAX_BYTES + 1).read_to_end(&mut bytes) {
         Ok(_) if bytes.len() as u64 > MAX_BYTES => return reject(format!("it is longer than one message carries (at most {MAX_BYTES} bytes)")),
         Ok(_) => {}
         Err(e) => return reject(format!("the file can't be read ({})", e.kind())),
@@ -127,16 +101,138 @@ pub fn read(home: &Path, squad: &str, role: &str) -> Found {
     Found::Text(text)
 }
 
-/// Opened without waiting on a FIFO's writer: one in the file's place is rejected, never blocks the turn.
-fn open(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NONBLOCK);
+/// What opening one step of the way came to: open, none there, or why not. `folder`: a folder is wanted, and a link
+/// or anything else in its place is told apart by a look at `name` in `at` (or by path) that doesn't follow it.
+#[cfg(unix)]
+fn step(fd: libc::c_int, at: Option<libc::c_int>, name: &std::ffi::CStr, shown: &Path) -> Result<Option<std::os::fd::OwnedFd>, String> {
+    use std::os::fd::FromRawFd as _;
+    if fd >= 0 {
+        // SAFETY: a descriptor just opened, owned here alone.
+        return Ok(Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) }));
     }
-    options.open(path)
+    let err = std::io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::ENOENT) => Ok(None),
+        Some(libc::ELOOP) | Some(libc::ENOTDIR) => {
+            // SAFETY: zeroed is a valid `stat`; `name` is NUL-terminated and `st` a valid out-pointer.
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            let looked = unsafe {
+                match at {
+                    Some(dir) => libc::fstatat(dir, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW),
+                    None => libc::lstat(name.as_ptr(), &mut st),
+                }
+            };
+            if looked == 0 && (st.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+                Err(format!("the folder {} is a link; it must be a real folder of this role's own", shown.display()))
+            } else {
+                Err(format!("{} isn't a folder", shown.display()))
+            }
+        }
+        _ => Err(format!("{} can't be opened ({})", shown.display(), err.kind())),
+    }
+}
+
+/// `members/<role>/instructions/CLAUDE.md`, opened: `members`, the role's folder and its instructions folder each
+/// opened in the one before it, never through a link (another role's folder linked in would read as this role's), then
+/// the file in that open folder. A file that is a link is followed only to a file of the same open folder, opened
+/// there by name. `Ok(None)`: none there. `Err`: why it can't be trusted. Opened without waiting on a FIFO's writer.
+#[cfg(unix)]
+fn open_trusted(members: &Path, role: &str) -> Result<Option<std::fs::File>, String> {
+    use std::ffi::{CString, OsStr};
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::MetadataExt as _;
+    let c = |s: &OsStr| CString::new(s.as_bytes()).map_err(|_| "a name on the way holds a NUL byte".to_owned());
+    let folder_flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let file_flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    let members_c = c(members.as_os_str())?;
+    // SAFETY: a NUL-terminated path.
+    let Some(members_fd) = step(unsafe { libc::open(members_c.as_ptr(), folder_flags) }, None, &members_c, members)? else { return Ok(None) };
+    let role_c = c(OsStr::new(role))?;
+    let role_dir = members.join(role);
+    // SAFETY: an open folder and a NUL-terminated name.
+    let Some(role_fd) = step(unsafe { libc::openat(members_fd.as_raw_fd(), role_c.as_ptr(), folder_flags) }, Some(members_fd.as_raw_fd()), &role_c, &role_dir)? else { return Ok(None) };
+    let instructions_c = c(OsStr::new("instructions"))?;
+    let dir = role_dir.join("instructions");
+    // SAFETY: as above.
+    let Some(dir_fd) = step(unsafe { libc::openat(role_fd.as_raw_fd(), instructions_c.as_ptr(), folder_flags) }, Some(role_fd.as_raw_fd()), &instructions_c, &dir)? else { return Ok(None) };
+    let open_here = |name: &CString| -> Result<Option<std::fs::File>, std::io::Error> {
+        // SAFETY: an open folder and a NUL-terminated name.
+        let fd = unsafe { libc::openat(dir_fd.as_raw_fd(), name.as_ptr(), file_flags) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: a descriptor just opened, owned here alone.
+        Ok(Some(std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) })))
+    };
+    let file_c = c(OsStr::new("CLAUDE.md"))?;
+    match open_here(&file_c) {
+        Ok(file) => return Ok(file),
+        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(None),
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {}
+        Err(e) => return Err(format!("the file can't be opened ({})", e.kind())),
+    }
+    // The file is a link: followed only to a file of this same open folder.
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: an open folder, a NUL-terminated name and a buffer of the length given.
+    let n = unsafe { libc::readlinkat(dir_fd.as_raw_fd(), file_c.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+    if n < 0 {
+        return Err(format!("the file's link can't be read ({})", std::io::Error::last_os_error().kind()));
+    }
+    buf.truncate(n as usize);
+    let target = PathBuf::from(OsStr::from_bytes(&buf));
+    let resolved = if target.is_absolute() { target.clone() } else { dir.join(&target) };
+    let name = match target.components().next_back() {
+        Some(Component::Normal(name)) => Some(name.to_owned()),
+        _ => None,
+    };
+    // Its folder is this open one: the same file system object, whatever path names it.
+    let here = target.components().count() == 1 || {
+        // SAFETY: zeroed is a valid `stat`; an open folder and a valid out-pointer.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let ok = unsafe { libc::fstat(dir_fd.as_raw_fd(), &mut st) } == 0;
+        ok && resolved.parent().and_then(|p| std::fs::metadata(p).ok()).is_some_and(|m| m.dev() == st.st_dev as u64 && m.ino() == st.st_ino as u64)
+    };
+    let Some(name) = name.filter(|_| here) else {
+        return Err(match std::fs::symlink_metadata(&resolved) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "the file is a link to nothing".to_owned(),
+            _ => format!("the file links out of this role's instructions folder (to {})", resolved.display()),
+        });
+    };
+    match open_here(&c(&name)?) {
+        Ok(Some(file)) => Ok(Some(file)),
+        Ok(None) => Ok(None),
+        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Err("the file is a link to nothing".to_owned()),
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => Err("the file links to another link".to_owned()),
+        Err(e) => Err(format!("the file can't be opened ({})", e.kind())),
+    }
+}
+
+/// Elsewhere, by path: each folder looked at without following it, the file's real place checked, then it opened.
+#[cfg(not(unix))]
+fn open_trusted(members: &Path, role: &str) -> Result<Option<std::fs::File>, String> {
+    let dir = members.join(role).join("instructions");
+    for step in [members.to_owned(), members.join(role), dir.clone()] {
+        match std::fs::symlink_metadata(&step) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("the folder {} can't be read ({})", step.display(), e.kind())),
+            Ok(m) if m.file_type().is_symlink() => return Err(format!("the folder {} is a link; it must be a real folder of this role's own", step.display())),
+            Ok(m) if !m.is_dir() => return Err(format!("{} isn't a folder", step.display())),
+            Ok(_) => {}
+        }
+    }
+    let file = dir.join("CLAUDE.md");
+    match std::fs::symlink_metadata(&file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("the file can't be looked at ({})", e.kind())),
+        Ok(_) => {}
+    }
+    let root = dir.canonicalize().map_err(|e| format!("its folder can't be resolved ({})", e.kind()))?;
+    let real = file.canonicalize().map_err(|_| "the file is a link to nothing".to_owned())?;
+    if !real.starts_with(&root) {
+        return Err(format!("the file links out of this role's instructions folder (to {})", real.display()));
+    }
+    std::fs::File::open(&real).map(Some).map_err(|e| format!("the file can't be opened ({})", e.kind()))
 }
 
 /// Whether `text` imports another file the way Claude Code's memory files do: `@` and a path at the start of a word,
@@ -268,6 +364,14 @@ mod tests {
             std::fs::write(dir.join("rules.md"), "inside").unwrap();
             std::os::unix::fs::symlink(dir.join("rules.md"), &file).unwrap();
             assert_eq!(read(&h, "acme", "qa"), Found::Text("inside".into()));
+            std::fs::remove_file(&file).unwrap();
+            std::os::unix::fs::symlink("rules.md", &file).unwrap();
+            assert_eq!(read(&h, "acme", "qa"), Found::Text("inside".into()), "a relative link in its own folder");
+            std::fs::remove_file(&file).unwrap();
+            // A link to a link of its own folder that leads out: what is opened is opened there, never followed on.
+            std::os::unix::fs::symlink(&outside, dir.join("hop.md")).unwrap();
+            std::os::unix::fs::symlink("hop.md", &file).unwrap();
+            rejected(read(&h, "acme", "qa"), "another link");
             std::fs::remove_file(&file).unwrap();
             // Another role's file, linked in: rejected, though it is inside the squad.
             let pm_file = write(&h, "pm", b"the PM's own rules");

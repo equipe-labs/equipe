@@ -924,7 +924,9 @@ impl Journal {
         // A lean conversation handed off to a fresh one (`crate::cost_levers::Step::HandOff`) whose first turn hasn't
         // named its conversation yet, by owner (`desk:<session>`, `ticket:<id>`): the packet it opens with, kept until
         // a turn that carried it has named its conversation, or its desk or ticket is closed — never by age.
-        let _ = conn.execute("CREATE TABLE IF NOT EXISTS lean_handoffs (owner TEXT PRIMARY KEY, packet TEXT NOT NULL, at INTEGER NOT NULL)", []);
+        // `force_full`: handed off because it lost what lean needs: the new conversation begins full.
+        let _ = conn.execute("CREATE TABLE IF NOT EXISTS lean_handoffs (owner TEXT PRIMARY KEY, packet TEXT NOT NULL, at INTEGER NOT NULL, force_full INTEGER NOT NULL DEFAULT 0)", []);
+        let _ = conn.execute("ALTER TABLE lean_handoffs ADD COLUMN force_full INTEGER NOT NULL DEFAULT 0", []);
         // Conversations that went on in a fresh engine session at a context
         // budget (`crate::runtime`'s `hygiene`): counted for the usage report.
         let _ = conn.execute(
@@ -1889,16 +1891,27 @@ impl Journal {
         Ok(())
     }
 
+    /// A PM desk turn of another kind than status notes begins at `at`: kept as it begins, apart from the wake gate's
+    /// own rows, so a daemon stopped before the turn ends still knows of it ([`Self::last_real_pm_turn`]).
+    pub fn note_real_pm_turn(&self, at: u64) -> Result<()> {
+        self.set_meta("pm_real_turn_began", &at.to_string())
+    }
+
     /// When the PM's last desk turn of another kind than status notes began (the person, an answer, a hand-in): what
-    /// the wake gate kept from before it no longer holds. Kept as each turn ends, apart from the gate's own rows.
+    /// the wake gate kept from before it no longer holds. The later of what was kept as such a turn began
+    /// ([`Self::note_real_pm_turn`]) and of the turns kept as they ended.
     pub fn last_real_pm_turn(&self) -> Result<Option<u64>> {
-        self.conn
-            .query_row(
-                "SELECT MAX(began) FROM turns WHERE role = ?1 AND ticket IS NULL AND COALESCE(status_notes, 0) = 0",
-                [crate::roles::PM],
-                |r| r.get::<_, Option<i64>>(0),
-            )
-            .map(|t| t.map(|t| t.max(0) as u64))
+        let ended: Option<i64> = self.conn.query_row(
+            "SELECT MAX(began) FROM turns WHERE role = ?1 AND ticket IS NULL AND COALESCE(status_notes, 0) = 0",
+            [crate::roles::PM],
+            |r| r.get(0),
+        )?;
+        let began: Option<String> = self.conn.query_row("SELECT value FROM meta WHERE key = 'pm_real_turn_began'", [], |r| r.get(0)).optional()?;
+        let began = match began {
+            Some(v) => Some(v.trim().parse::<u64>().map_err(|_| rusqlite::Error::InvalidColumnType(0, "pm_real_turn_began".into(), rusqlite::types::Type::Text))?),
+            None => None,
+        };
+        Ok(ended.map(|t| t.max(0) as u64).max(began))
     }
 
     pub fn wake_skips_since(&self, since: u64) -> Result<Vec<(String, u64)>> {
@@ -3737,6 +3750,18 @@ impl Journal {
         self.sweep_engine_profiles(at)
     }
 
+    /// Engine conversation `from`, resumed, went on under the name `to`: its profile goes with it.
+    pub fn carry_engine_profile(&self, from: &str, to: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO engine_profiles (handle, role, profile, version, at, unfit)
+             SELECT ?2, role, profile, version, ?3, unfit FROM engine_profiles WHERE handle = ?1
+             ON CONFLICT (handle) DO UPDATE SET role = excluded.role, profile = excluded.profile, version = excluded.version, at = excluded.at, unfit = excluded.unfit",
+            params![from, to, now()],
+        )?;
+        self.conn.execute("DELETE FROM engine_profiles WHERE handle = ?1", [from])?;
+        Ok(())
+    }
+
     /// Engine conversation `handle` took another turn: its row is in use.
     pub fn touch_engine_profile(&self, handle: &str) -> Result<()> {
         self.conn.execute("UPDATE engine_profiles SET at = ?1 WHERE handle = ?2", params![now(), handle])?;
@@ -3779,8 +3804,9 @@ impl Journal {
     /// A lean conversation `handle` is handed off ([`crate::cost_levers::Step::HandOff`]), in one write: its handle
     /// forgotten — desk `desk`'s, with its started-over `marker` as [`Self::start_desk_over`] keeps it, or ticket
     /// `ticket`'s — its profile row gone, and `packet` kept for `owner`'s next fresh turn to open with until that turn
-    /// names its conversation ([`Self::clear_lean_handoff`]).
-    pub fn hand_off_lean(&self, owner: &str, handle: &str, desk: Option<SessionId>, ticket: Option<TicketId>, marker: Option<(&str, u64)>, packet: &str) -> Result<()> {
+    /// names its conversation ([`Self::clear_lean_handoff`]). `force_full`: the new conversation begins full.
+    #[allow(clippy::too_many_arguments)]
+    pub fn hand_off_lean(&self, owner: &str, handle: &str, desk: Option<SessionId>, ticket: Option<TicketId>, marker: Option<(&str, u64)>, packet: &str, force_full: bool) -> Result<()> {
         self.atomically(|j| {
             if let Some(t) = ticket {
                 let mut work = j.ticket_work(t)?;
@@ -3801,8 +3827,9 @@ impl Journal {
             let at = now();
             j.sweep_engine_profiles(at)?;
             j.conn.execute(
-                "INSERT INTO lean_handoffs (owner, packet, at) VALUES (?1, ?2, ?3) ON CONFLICT (owner) DO UPDATE SET packet = excluded.packet, at = excluded.at",
-                params![owner, packet, at],
+                "INSERT INTO lean_handoffs (owner, packet, at, force_full) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (owner) DO UPDATE SET packet = excluded.packet, at = excluded.at, force_full = excluded.force_full",
+                params![owner, packet, at, force_full],
             )?;
             j.sweep_lean_handoffs()
         })
@@ -3814,9 +3841,10 @@ impl Journal {
         self.sweep_lean_handoffs()
     }
 
-    /// The packet a hand-off left for `owner`'s next fresh turn, while that turn hasn't named its conversation.
-    pub fn lean_handoff(&self, owner: &str) -> Result<Option<String>> {
-        self.conn.query_row("SELECT packet FROM lean_handoffs WHERE owner = ?1", [owner], |r| r.get(0)).optional()
+    /// The packet a hand-off left for `owner`'s next fresh turn, while that turn hasn't named its conversation, and
+    /// whether that conversation must begin full.
+    pub fn lean_handoff(&self, owner: &str) -> Result<Option<(String, bool)>> {
+        self.conn.query_row("SELECT packet, force_full FROM lean_handoffs WHERE owner = ?1", [owner], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0))).optional()
     }
 
     /// Forget the engine's conversation: the next turn starts a fresh one.
@@ -4328,7 +4356,7 @@ mod tests {
         assert!(j.engine_profile("desk-lean").unwrap().is_some(), "a month old, but its desk still names it");
         assert!(j.engine_profile("thread-lean").unwrap().is_some(), "a month old, but a thread still names it");
         assert_eq!(j.engine_profile("gone").unwrap(), None, "a month old and named nowhere: over");
-        assert_eq!(j.lean_handoff("desk:1").unwrap().as_deref(), Some("where it was"), "never carried: kept however old");
+        assert_eq!(j.lean_handoff("desk:1").unwrap(), Some(("where it was".to_owned(), false)), "never carried: kept however old");
         assert_eq!(j.lean_handoff("desk:2").unwrap(), None, "its desk is closed");
         // In use, a row's age starts again; marked unfit, it says so until a new conversation is bound under its name.
         j.touch_engine_profile("desk-lean").unwrap();

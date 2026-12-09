@@ -1447,6 +1447,10 @@ struct TurnDone {
     began: Option<cost_levers::Profile>,
     /// It carried a lean hand-off's packet: cleared only as its conversation is kept, never by a turn that didn't.
     handoff: bool,
+    /// The conversation it resumed, as it was named: one the engine renamed takes its profile along.
+    resumed: Option<String>,
+    /// Its conversation is taken up only once kept (`turn_launch::ClaudeTurn::strict`).
+    strict: bool,
 }
 
 struct ConversationTitleDone {
@@ -6455,7 +6459,10 @@ runbooks and reports live there, and work across the projects or on running them
         // A desk conversation grown too large, or gone cold, starts afresh.
         // Else one that reached its context budget — at the desk or on a
         // ticket — goes on in a fresh session, opened with a packet.
-        let opening = match self.refresh_desk(id) {
+        // A conversation that may be lean, with something open in it, isn't started over now (`LeanStart::keep_conversation`):
+        // the person's request to stays asked, for once that is settled.
+        let refreshed = if lean.keep_conversation { None } else { self.refresh_desk(id) };
+        let opening = match refreshed {
             Some(handoff) => Some(handoff),
             None => self.rotate_context(id, &body),
         };
@@ -7175,6 +7182,7 @@ runbooks and reports live there, and work across the projects or on running them
                 // life), and a hand-off that waited for it is over.
                 let began = (resume.is_none() && session.member.is_some()).then_some(profile);
                 let handoff = handoff && resume.is_none();
+                let strict = cost_levers::direct() || handoff || matches!(profile, cost_levers::Profile::Lean(_));
                 let tools = turn_plan::claude_tools(turn_plan::ToolsFor {
                     lite,
                     mcp: mcp_config.is_some(),
@@ -7244,6 +7252,7 @@ runbooks and reports live there, and work across the projects or on running them
                     fresh_mark,
                     began,
                     handoff,
+                    strict,
                 };
                 tokio::spawn(turn.run(internal))
             }
@@ -7452,10 +7461,11 @@ runbooks and reports live there, and work across the projects or on running them
             }
         }
         if let Some(engine_session) = done.claude_session {
-            // Kept first, then taken up: a new conversation whose profile couldn't be kept is not resumed (it would
-            // read as begun full); the next turn starts another, with any hand-off's packet still waiting.
+            // Kept first, then taken up (`strict`): a conversation whose name and profile couldn't be kept is not
+            // resumed from memory — new, it would read as begun full; resumed under a new name, its profile would be
+            // left behind. The next turn goes on from what is kept, with any hand-off's packet still waiting.
             let binds = done.began.is_some_and(|p| cost_levers::direct() || p != cost_levers::Profile::Full);
-            let mut take_up = true;
+            let mut take_up = !done.strict;
             if let Some(squad) = &squad
                 && let Some(journal) = journal_for(&mut self.journals, &self.config.home, squad)
             {
@@ -7477,6 +7487,10 @@ runbooks and reports live there, and work across the projects or on running them
                     if let Some(profile) = done.began.filter(|_| binds) {
                         j.bind_engine_profile(&engine_session, &role, profile.code(), cost_levers::LEAN_VERSION)?;
                     }
+                    // Resumed, and named anew by the engine: its profile goes with it.
+                    if let Some(was) = done.resumed.as_deref().filter(|was| *was != engine_session) {
+                        j.carry_engine_profile(was, &engine_session)?;
+                    }
                     // A conversation in use: its row outlasts any sweep (`Journal::touch_engine_profile`).
                     if done.began.is_none() && cost_levers::direct() {
                         j.touch_engine_profile(&engine_session)?;
@@ -7494,10 +7508,12 @@ runbooks and reports live there, and work across the projects or on running them
                         None => Ok(()),
                     }
                 });
-                if let Err(err) = kept {
-                    crate::daemon_log!("equipe: {squad}: a conversation's name wasn't kept: {err}");
-                    take_up = !binds;
+                match kept {
+                    Ok(()) => take_up = true,
+                    Err(err) => crate::daemon_log!("equipe: {squad}: a conversation's name wasn't kept: {err}"),
                 }
+            } else if done.strict {
+                crate::daemon_log!("equipe: {}: a conversation's name wasn't kept: the squad's journal couldn't be opened", squad.as_deref().unwrap_or("?"));
             }
             if take_up {
                 match &mut session.work {

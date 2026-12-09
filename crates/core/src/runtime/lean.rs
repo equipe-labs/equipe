@@ -24,6 +24,9 @@ pub(super) struct LeanStart {
     pub resumed: Option<LeanPlan>,
     /// The packet a new conversation opens with: from a hand-off made now, or one an earlier start left.
     pub opening: Option<String>,
+    /// Its conversation may be lean and something open waits in it: it is not started over now, by the person's
+    /// request or for room (`refresh_desk`) — the request is kept for when that is settled.
+    pub keep_conversation: bool,
 }
 
 impl LeanStart {
@@ -71,17 +74,18 @@ impl Runtime {
         cost_levers::lean_role_for(&facts).filter(|r| r.lever().on())
     }
 
-    /// The profile engine conversation `handle` of `squad` began with, as kept. One that can't be read is `Unknown`:
-    /// never taken for full — it may be lean.
-    fn kept_now(&mut self, squad: &str, handle: &str) -> KeptNow {
+    /// The profile engine conversation `handle` of `squad` began with, as kept. On a team that builds directly one
+    /// that can't be read is `Unknown`: never taken for full — it may be lean. Elsewhere (`direct` false) lean never
+    /// begins, and a row that can't be read is taken for what every conversation there began as: full.
+    fn kept_now(&mut self, squad: &str, handle: &str, direct: bool) -> KeptNow {
         match self.journal(squad).map(|j| j.engine_profile(handle)) {
             Some(Ok(None)) => KeptNow { kept: Kept::Legacy, unfit: false },
             Some(Ok(Some(row))) => KeptNow { kept: Profile::read(&row.code, row.version).map_or(Kept::Unknown, Kept::Known), unfit: row.unfit },
             Some(Err(err)) => {
                 crate::daemon_log!("equipe: {squad}: a conversation's profile couldn't be read: {err}");
-                KeptNow { kept: Kept::Unknown, unfit: false }
+                KeptNow { kept: if direct { Kept::Unknown } else { Kept::Legacy }, unfit: false }
             }
-            None => KeptNow { kept: Kept::Unknown, unfit: false },
+            None => KeptNow { kept: if direct { Kept::Unknown } else { Kept::Legacy }, unfit: false },
         }
     }
 
@@ -99,53 +103,71 @@ impl Runtime {
     }
 
     /// As session `id`'s turn is about to start, before anything of it changes: what the lean profile asks of it.
+    /// Whether a new conversation may begin lean (`cost_levers::direct`, its switch, its role) is one question; what
+    /// becomes of a conversation that began lean is another, answered on every team — one where lean no longer holds
+    /// (switched off, or the team no longer builds directly) is never resumed under a full charter it would never see.
     /// `Err(why)`: the turn can't safely run now and waits ([`Self::hold_lean`]) —
     ///
-    /// - lean is wanted, and its role's instructions can't be read safely (`Found::Rejected`): never run without them,
-    ///   nor handed to Claude Code's own loading;
+    /// - its role's instructions can't be read safely (`Found::Rejected`) while lean is wanted, or while a conversation
+    ///   that began lean is in play: never run without them, nor handed to Claude Code's own loading;
     /// - its conversation began lean (or its profile can't be told) and lean no longer holds for it, but it can't be
     ///   handed off now — something open waits in it (`rotation_blocked`: an approval, a question, a hand-in, kept on
-    ///   its own conversation) — and going on lean meanwhile would drop its role's instructions;
-    /// - a hand-off couldn't be written, or the packet an earlier one left couldn't be read.
+    ///   its own conversation) — and going on lean meanwhile would drop its instructions or its skills;
+    /// - on a team that builds directly, the squad's journal can't be opened, a hand-off couldn't be written, or the
+    ///   packet an earlier one left couldn't be read.
     ///
-    /// Otherwise a lean conversation lean no longer holds for is handed off now, once, to a fresh conversation.
+    /// Otherwise a lean conversation lean no longer holds for is handed off now, once, to a fresh conversation — full,
+    /// when it is handed off for having lost its skills.
     pub(super) fn lean_start(&mut self, id: SessionId, body: &str) -> Result<LeanStart, String> {
-        if !cost_levers::direct() {
-            return Ok(LeanStart::default());
-        }
+        let direct = cost_levers::direct();
         let Some(s) = self.sessions.get(&id) else { return Ok(LeanStart::default()) };
         let (Some(member), Some(squad)) = (s.member.as_ref(), s.squad.clone()) else { return Ok(LeanStart::default()) };
         if s.engine != Engine::Claude {
             return Ok(LeanStart::default());
         }
         let (name, role_id) = (member.name.clone(), member.role.clone());
-        // A desk the person asked to start over starts a new conversation anyway (`refresh_desk`): nothing to hand off.
-        let starting_over = s.work.is_none() && s.refresh.is_some();
-        let wanted = self.lean_wanted(id);
-        let resumable = self.resumable(id).filter(|_| !starting_over);
-        let kept = resumable.as_ref().map(|(handle, squad, _)| self.kept_now(squad, handle));
+        let refresh_asked = s.work.is_none() && s.refresh.is_some();
+        if self.journal(&squad).is_none() {
+            if direct {
+                return Err("the squad's journal couldn't be opened; it is tried again".into());
+            }
+            return Ok(LeanStart::default());
+        }
+        let wanted = if direct { self.lean_wanted(id) } else { None };
+        let resumable = self.resumable(id);
+        let kept = resumable.as_ref().map(|(handle, squad, _)| self.kept_now(squad, handle, direct));
         let kept_lean = match kept.as_ref().map(|k| &k.kept) {
             Some(Kept::Known(Profile::Lean(r))) => Some(*r),
             _ => None,
         };
         let unknown = matches!(kept.as_ref().map(|k| &k.kept), Some(Kept::Unknown));
-        let found = (wanted.is_some() || kept_lean.is_some() || unknown).then(|| crate::role_instructions::read(&self.config.home, &squad, &role_id));
+        // A conversation that may be lean, with something open in it, stays where it is: not started over, by the
+        // person's request or for room, until that is settled — the request is kept.
+        let may_be_lean = kept_lean.is_some() || unknown;
+        let blocked = may_be_lean && self.rotation_blocked(id, &squad);
+        let resumable = resumable.filter(|_| blocked || !refresh_asked);
+        let in_play = may_be_lean && resumable.is_some();
+        let found = (wanted.is_some() || in_play).then(|| crate::role_instructions::read(&self.config.home, &squad, &role_id));
         let plan = |role: LeanRole| found.clone().filter(Found::carried).map(|found| LeanPlan { role, found });
-        if wanted.is_some()
-            && let Some(Found::Rejected(r)) = &found
-        {
+        if let Some(Found::Rejected(r)) = &found {
             return Err(format!("its role's instructions can't be used safely: {}", r.said()));
         }
         if let Some(Found::Native(why)) = &found {
             crate::daemon_log!("equipe: {squad}: {name}'s role's instructions need Claude Code's own loading ({why}): not lean");
         }
         let Some((handle, _, ticket)) = resumable else {
-            // A new conversation: lean when wanted and carried, opened with a packet an earlier hand-off left.
-            let opening = match self.pending_handoff(id) {
-                Ok(opening) => opening,
-                Err(err) => return Err(format!("the summary its conversation is to go on from couldn't be read ({err}); it is tried again")),
+            // A new conversation: lean when wanted and carried — full when a hand-off says so — opened with the
+            // packet an earlier hand-off left.
+            let pending = match self.pending_handoff(id) {
+                Ok(pending) => pending,
+                Err(err) if direct => return Err(format!("the summary its conversation is to go on from couldn't be read ({err}); it is tried again")),
+                Err(err) => {
+                    crate::daemon_log!("equipe: {squad}: {name}'s hand-off packet couldn't be read: {err}");
+                    None
+                }
             };
-            return Ok(LeanStart { fresh: wanted.and_then(plan), resumed: None, opening });
+            let force_full = pending.as_ref().is_some_and(|(_, full)| *full);
+            return Ok(LeanStart { fresh: wanted.filter(|_| !force_full).and_then(plan), resumed: None, opening: pending.map(|(p, _)| p), keep_conversation: false });
         };
         let KeptNow { kept, unfit } = kept.unwrap_or(KeptNow { kept: Kept::Unknown, unfit: false });
         // A lean conversation that lost its skills, or can't carry its role's instructions now, goes on no further.
@@ -154,25 +176,25 @@ impl Runtime {
             step => step,
         };
         match step {
-            Step::Go(Profile::Full) => Ok(LeanStart { fresh: wanted.and_then(plan), ..LeanStart::default() }),
-            Step::Go(Profile::Lean(r)) => Ok(LeanStart { fresh: wanted.and_then(plan), resumed: plan(r), opening: None }),
-            Step::HandOff if self.rotation_blocked(id, &squad) => match kept_lean.and_then(plan) {
+            Step::Go(Profile::Full) => Ok(LeanStart { fresh: wanted.and_then(plan), keep_conversation: blocked, ..LeanStart::default() }),
+            Step::Go(Profile::Lean(r)) => Ok(LeanStart { fresh: wanted.and_then(plan), resumed: plan(r), opening: None, keep_conversation: blocked }),
+            Step::HandOff if blocked => match kept_lean.filter(|_| !unfit).and_then(plan) {
                 // Something open waits in it: it goes on lean, its instructions carried, and is handed off once that is
                 // settled. Its skills are written below; if they can't be, the turn waits (`lean_skills_lost`).
                 Some(resumed) => {
                     crate::daemon_log!("equipe: {squad}: {name}'s lean conversation waits on something open; it goes on lean and is handed off once that is settled");
-                    Ok(LeanStart { fresh: None, resumed: Some(resumed), opening: None })
+                    Ok(LeanStart { fresh: None, resumed: Some(resumed), opening: None, keep_conversation: true })
                 }
                 None if kept_lean.is_some() => Err(match &found {
+                    _ if unfit => "its skills couldn't be written, so its lean conversation goes on no further, and it can't move to a new one while something waits on you; it is tried again".to_owned(),
                     Some(Found::Native(_)) => "its role's instructions now import other files (`@path`), which its lean conversation can't load, and it can't move to a new conversation while something waits on you. Take the import out of the role's instructions file, or wait until what is open is settled elsewhere".to_owned(),
-                    Some(Found::Rejected(r)) => format!("its role's instructions can't be used safely: {}", r.said()),
                     _ => "its conversation can't carry its role's instructions, and can't move to a new one while something waits on you".to_owned(),
                 }),
                 None => Err("its conversation's profile can't be told, and it can't move to a new conversation while something waits on you; it is tried again".to_owned()),
             },
             Step::HandOff => {
-                let opening = self.hand_off(id, &squad, &handle, ticket, body)?;
-                Ok(LeanStart { fresh: wanted.and_then(plan), resumed: None, opening: Some(opening) })
+                let opening = self.hand_off(id, &squad, &handle, ticket, body, unfit)?;
+                Ok(LeanStart { fresh: wanted.filter(|_| !unfit).and_then(plan), resumed: None, opening: Some(opening), keep_conversation: false })
             }
         }
     }
@@ -181,8 +203,9 @@ impl Runtime {
     /// Code keeps the one it began with — but handed off, once, to a fresh conversation, the way a conversation at its
     /// context budget is: its handle forgotten, its profile row gone and the packet it opens with kept, in one write,
     /// so a failed start or a daemon stop opens the next fresh turn with the same packet ([`Self::pending_handoff`]).
-    /// The packet; `Err` when it couldn't be written (nothing changed: the turn waits and tries again).
-    fn hand_off(&mut self, id: SessionId, squad: &str, handle: &str, ticket: Option<TicketId>, body: &str) -> Result<String, String> {
+    /// `force_full`: the new conversation begins full, whatever is wanted then (it lost what lean needs). The packet;
+    /// `Err` when it couldn't be written (nothing changed: the turn waits and tries again).
+    fn hand_off(&mut self, id: SessionId, squad: &str, handle: &str, ticket: Option<TicketId>, body: &str, force_full: bool) -> Result<String, String> {
         let used = self.sessions.get(&id).map_or(0, |s| if s.work.is_some() { s.context.map_or(0, |(u, _)| u) } else { s.desk_context.map_or(0, |(u, _)| u) });
         let Some((packet, name, _)) = self.rotation_packet(id, squad, body, used) else {
             return Err("its conversation's summary couldn't be made; it is tried again".into());
@@ -190,7 +213,7 @@ impl Runtime {
         let owner = handoff_owner(id, ticket);
         let marker = ticket.is_none().then(|| cost_levers::fresh_turn_key(id));
         let kept = match self.journal(squad) {
-            Some(j) => j.hand_off_lean(&owner, handle, ticket.is_none().then_some(id), ticket, marker.as_deref().map(|m| (m, now_secs())), &packet).map_err(|e| e.to_string()),
+            Some(j) => j.hand_off_lean(&owner, handle, ticket.is_none().then_some(id), ticket, marker.as_deref().map(|m| (m, now_secs())), &packet, force_full).map_err(|e| e.to_string()),
             None => Err("the squad's journal isn't open".into()),
         };
         if let Err(err) = kept {
@@ -224,16 +247,17 @@ impl Runtime {
         Ok(packet)
     }
 
-    /// The packet an earlier hand-off left for session `id`'s new conversation, while none has been named: a start
-    /// that failed, or a daemon stopped before the engine named it, opens the next fresh turn with it again. A read
-    /// that fails is not taken for none: the turn would go on without it, and its end would clear it.
-    fn pending_handoff(&mut self, id: SessionId) -> Result<Option<String>, String> {
+    /// The packet an earlier hand-off left for session `id`'s new conversation, while none has been named, and
+    /// whether that conversation begins full: a start that failed, or a daemon stopped before the engine named it,
+    /// opens the next fresh turn with it again. A read that fails — the journal not open included — is not taken for
+    /// none: the turn would go on without it.
+    fn pending_handoff(&mut self, id: SessionId) -> Result<Option<(String, bool)>, String> {
         let Some(s) = self.sessions.get(&id) else { return Ok(None) };
         let owner = handoff_owner(id, s.work.as_ref().map(|w| w.ticket));
         let Some(squad) = s.squad.clone() else { return Ok(None) };
         match self.journal(&squad) {
             Some(j) => j.lean_handoff(&owner).map_err(|e| e.to_string()),
-            None => Ok(None),
+            None => Err("the squad's journal couldn't be opened".into()),
         }
     }
 

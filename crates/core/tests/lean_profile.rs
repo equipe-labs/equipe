@@ -51,7 +51,7 @@ fn credits() {
     });
 }
 
-/// The PM's switch is one file for this whole binary: its tests take turns.
+/// The switches (files) and `EQUIPE_DIRECT` (environment) are this whole binary's: its tests take turns.
 static PM_SWITCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn switch(lever: Lever, on: bool) {
@@ -345,6 +345,8 @@ async fn a_turn_that_cant_carry_its_instructions_safely_or_tell_its_profile_wait
     // the turn waits, and the conversation, its question with it, stays.
     let _question = ask(&handle, &mut events).await;
     std::fs::write(&file, "Follow @docs/pm-rules.md").unwrap();
+    // The person asks for a new conversation too: not while the question is open in this one.
+    handle.send(Command::Refresh { session: 1, summary: false });
     handle.send(Command::Submit { session: 1, text: "two".into(), about: None });
     let told = held(&mut events).await;
     assert!(told.contains("import"), "{told}");
@@ -413,7 +415,7 @@ async fn a_lean_conversation_that_lost_its_skills_never_runs_without_them_and_is
     let home = scratch("skills");
     squads::create_without_project(&home, "acme").unwrap();
     let fake = FakeLauncher::new();
-    for s in ["sess-p", "sess-q", "sess-q"] {
+    for s in ["sess-p", "sess-q", "sess-q", "sess-r"] {
         fake.answer(vec![], Ok(answered(s)));
     }
     let (handle, mut events) = runtime::start_with(config(&home), Seams { launcher: Arc::new(fake.clone()), ..Seams::default() });
@@ -433,26 +435,147 @@ async fn a_lean_conversation_that_lost_its_skills_never_runs_without_them_and_is
     let unfit: i64 = squad_db(&home).query_row("SELECT unfit FROM engine_profiles WHERE handle = 'sess-p'", [], |r| r.get(0)).unwrap();
     assert_eq!(unfit, 1);
 
-    // The daemon restarts; the skills can be written again; the person answers. The mark outlived the restart: the
-    // conversation is handed off, not resumed — and the new one, its own, begins lean.
+    // The daemon restarts and the skills can be written again. The mark outlived the restart: while the question is
+    // open the conversation still goes on no further, though its skills could be written now.
     handle.shutdown().await;
     std::fs::remove_file(&skills).unwrap();
     let (handle, mut events) = runtime::start_with(config(&home), Seams { launcher: Arc::new(fake.clone()), ..Seams::default() });
     handle.send(Command::Start { session: 1, spec: pm_spec(&home) });
+    handle.send(Command::Submit { session: 1, text: "two again".into(), about: None });
+    let told = held(&mut events).await;
+    assert!(told.contains("goes on no further"), "{told}");
+    assert_eq!(fake.turns().len(), 1, "never resumed lean again");
+    // The person answers: handed off — to a full conversation, though lean is on and the skills are back.
     let answer = equipe_core::protocol::decide::Answer { other: Some("Single review $49".into()), ..Default::default() };
     handle.send(Command::AnswerQuestions { squad: "acme".into(), id: question, answers: vec![answer], about: None });
     ended(&mut events).await;
     named(&home, Some("sess-q")).await;
     let turns = fake.turns();
     assert_eq!(turns[1].resume, None, "handed off after the restart");
-    assert_eq!(lever(&turns[1]).as_deref(), Some("lean_pm"), "a new conversation, lean");
+    assert_ne!(turns[1].charter.as_deref(), Some(equipe_core::roles::lean_charter(LeanRole::Pm).as_str()), "begins full");
+    assert!(lever(&turns[1]).is_none() && !extras_off(&turns[1]), "{:?}", headers(&turns[1]));
+    assert!(turns[1].prompt.contains("two again"), "what waited goes with it");
     assert_eq!(kept_profile(&home, "sess-p"), None);
-    let unfit: i64 = squad_db(&home).query_row("SELECT unfit FROM engine_profiles WHERE handle = 'sess-q'", [], |r| r.get(0)).unwrap();
-    assert_eq!(unfit, 0, "the mark was the old conversation's alone");
+    assert_eq!(kept_profile(&home, "sess-q").as_deref(), Some("full"));
+    let pending: i64 = squad_db(&home).query_row("SELECT COUNT(*) FROM lean_handoffs", [], |r| r.get(0)).unwrap();
+    assert_eq!(pending, 0, "over once the full conversation is kept");
     say(&handle, &mut events, "three").await;
-    assert_eq!(fake.turns()[2].resume.as_deref(), Some("sess-q"), "and it goes on in it");
-    assert_eq!(lever(&fake.turns()[2]).as_deref(), Some("lean_pm"));
+    assert_eq!(fake.turns()[2].resume.as_deref(), Some("sess-q"), "and it goes on in it, full");
+    assert!(lever(&fake.turns()[2]).is_none());
+    // The mark was the old conversation's alone: the next new one begins lean.
+    handle.send(Command::Refresh { session: 1, summary: false });
+    say(&handle, &mut events, "four").await;
+    assert_eq!(fake.turns()[3].resume, None);
+    assert_eq!(lever(&fake.turns()[3]).as_deref(), Some("lean_pm"));
     switch(Lever::LeanPm, false);
+    handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A fresh lean conversation for desk 1, named `session`: switch on, the PM's turn, kept.
+async fn lean_desk(handle: &Handle, events: &mut UnboundedReceiver<Event>, home: &Path, session: &str) {
+    switch(Lever::LeanPm, true);
+    say(handle, events, "begin").await;
+    named(home, Some(session)).await;
+    assert_eq!(kept_profile(home, session).as_deref(), Some("lean_pm"));
+}
+
+#[tokio::test]
+async fn switched_off_with_instructions_that_cant_be_trusted_a_lean_conversation_waits_before_it_moves_to_full() {
+    credits();
+    let _pm = PM_SWITCH.lock().await;
+    let home = scratch("off-rejected");
+    squads::create_without_project(&home, "acme").unwrap();
+    let fake = FakeLauncher::new();
+    for s in ["sess-r", "sess-s"] {
+        fake.answer(vec![], Ok(answered(s)));
+    }
+    let (handle, mut events) = runtime::start_with(config(&home), Seams { launcher: Arc::new(fake.clone()), ..Seams::default() });
+    handle.send(Command::Start { session: 1, spec: pm_spec(&home) });
+    lean_desk(&handle, &mut events, &home, "sess-r").await;
+    // Not UTF-8, then switched off: the full conversation it would move to would load the file itself.
+    let file = instructions(&home, "pm");
+    std::fs::write(&file, [0xff, 0xfe, b'x']).unwrap();
+    switch(Lever::LeanPm, false);
+    handle.send(Command::Submit { session: 1, text: "one".into(), about: None });
+    let told = held(&mut events).await;
+    assert!(told.contains("UTF-8") && told.contains("CLAUDE.md"), "{told}");
+    assert_eq!(fake.turns().len(), 1);
+    named(&home, Some("sess-r")).await;
+    // Fixed: handed off to full.
+    std::fs::write(&file, "Reply in Korean.").unwrap();
+    handle.turn_ends_due_at(now()).await;
+    ended(&mut events).await;
+    let turn = &fake.turns()[1];
+    assert_eq!(turn.resume, None);
+    assert!(lever(turn).is_none() && !extras_off(turn) && turn.prompt.contains("one"));
+    handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn a_team_that_no_longer_builds_directly_hands_its_lean_conversations_off_never_resumes_them_as_full() {
+    credits();
+    let _pm = PM_SWITCH.lock().await;
+    let home = scratch("not-direct");
+    squads::create_without_project(&home, "acme").unwrap();
+    let fake = FakeLauncher::new();
+    for s in ["sess-d", "sess-e", "sess-e"] {
+        fake.answer(vec![], Ok(answered(s)));
+    }
+    let (handle, mut events) = runtime::start_with(config(&home), Seams { launcher: Arc::new(fake.clone()), ..Seams::default() });
+    handle.send(Command::Start { session: 1, spec: pm_spec(&home) });
+    lean_desk(&handle, &mut events, &home, "sess-d").await;
+    switch(Lever::LeanPm, false);
+    handle.shutdown().await;
+    // SAFETY: this binary's tests hold `PM_SWITCH` while they run; only they read it.
+    unsafe { std::env::set_var(equipe_core::cost_levers::DIRECT_ENV, "0") };
+    let (handle, mut events) = runtime::start_with(config(&home), Seams { launcher: Arc::new(fake.clone()), ..Seams::default() });
+    handle.send(Command::Start { session: 1, spec: pm_spec(&home) });
+    say(&handle, &mut events, "one").await;
+    named(&home, Some("sess-e")).await;
+    say(&handle, &mut events, "two").await;
+    // SAFETY: as above.
+    unsafe { std::env::remove_var(equipe_core::cost_levers::DIRECT_ENV) };
+    let turns = fake.turns();
+    assert_eq!(turns[1].resume, None, "handed off, not resumed under a full charter");
+    assert_ne!(turns[1].charter.as_deref(), Some(equipe_core::roles::lean_charter(LeanRole::Pm).as_str()));
+    assert!(lever(&turns[1]).is_none() && !extras_off(&turns[1]));
+    assert_eq!(kept_profile(&home, "sess-d"), None);
+    assert_eq!(turns[2].resume.as_deref(), Some("sess-e"), "then the full one goes on");
+    handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn a_resumed_conversation_is_taken_up_only_once_kept_and_its_profile_follows_a_new_name() {
+    credits();
+    let _pm = PM_SWITCH.lock().await;
+    let home = scratch("resume-kept");
+    squads::create_without_project(&home, "acme").unwrap();
+    let fake = FakeLauncher::new();
+    // The engine renames the conversation as it resumes it.
+    for s in ["sess-a", "sess-a2", "sess-a3", "sess-a3"] {
+        fake.answer(vec![], Ok(answered(s)));
+    }
+    let (handle, mut events) = runtime::start_with(config(&home), Seams { launcher: Arc::new(fake.clone()), ..Seams::default() });
+    handle.send(Command::Start { session: 1, spec: pm_spec(&home) });
+    lean_desk(&handle, &mut events, &home, "sess-a").await;
+    // What a resumed turn keeps can't be written: its new name isn't taken up.
+    squad_db(&home).execute_batch("CREATE TRIGGER no_touch BEFORE UPDATE ON engine_profiles BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+    say(&handle, &mut events, "one").await;
+    named(&home, Some("sess-a")).await;
+    assert_eq!(kept_profile(&home, "sess-a2"), None, "rolled back whole");
+    squad_db(&home).execute_batch("DROP TRIGGER no_touch;").unwrap();
+    say(&handle, &mut events, "two").await;
+    named(&home, Some("sess-a3")).await;
+    say(&handle, &mut events, "three").await;
+    switch(Lever::LeanPm, false);
+    let turns = fake.turns();
+    assert_eq!(turns.iter().map(|t| t.resume.as_deref()).collect::<Vec<_>>(), [None, Some("sess-a"), Some("sess-a"), Some("sess-a3")]);
+    assert_eq!(kept_profile(&home, "sess-a3").as_deref(), Some("lean_pm"), "the profile went with the new name");
+    assert_eq!(kept_profile(&home, "sess-a"), None);
+    assert_eq!(lever(&turns[3]).as_deref(), Some("lean_pm"), "resumed lean under its new name, never as full");
     handle.shutdown().await;
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -465,6 +588,7 @@ fn git(dir: &Path, args: &[&str]) {
 #[tokio::test]
 async fn a_qa_lane_on_an_ordinary_ticket_runs_lean_and_is_told_to_hand_in_not_to_give_a_verdict() {
     credits();
+    let _levers = PM_SWITCH.lock().await;
     switch(Lever::LeanQa, true);
     let repo = scratch("repo");
     git(&repo, &["init", "-q", "-b", "main"]);

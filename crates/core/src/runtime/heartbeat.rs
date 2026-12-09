@@ -304,7 +304,7 @@ don't ask them in words meanwhile."
         } else {
             self.status_note_turns.remove(&id);
             let store = journal_for(&mut self.journals, &self.config.home, &squad).map(|j| j as &dyn crate::wake_gate::Store);
-            self.wake_gate.forget(&squad, store);
+            self.wake_gate.forget(&squad, now_secs(), store);
         }
     }
 

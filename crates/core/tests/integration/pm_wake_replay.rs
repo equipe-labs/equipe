@@ -63,7 +63,7 @@ fn replay() -> (Tally, BTreeMap<String, usize>) {
             let Some(kind) = &e.kind else {
                 // The person, a hand-in, a failure, a stop, a routine: never asked, always a turn.
                 t.others += 1;
-                gate.forget(&squad.squad, None);
+                gate.forget(&squad.squad, 0, None);
                 continue;
             };
             t.gate_kinds += 1;
@@ -112,7 +112,7 @@ fn every_change_wakes_the_pm() {
         let mut last: BTreeMap<String, (String, u64, u64)> = BTreeMap::new();
         for e in &squad.events {
             let Some(kind) = &e.kind else {
-                gate.forget(&squad.squad, None);
+                gate.forget(&squad.squad, 0, None);
                 last.clear();
                 continue;
             };

@@ -29,9 +29,11 @@
 //! every restart wake a cold PM over the same board (2026-12-07..09: 53
 //! self-watch wakes, $2.52). A kept row holds nothing back — the PM wakes, as it
 //! would have — when it can't be read, is older than [`DEDUPE_FOR`], or the
-//! PM's last turn of another kind (kept apart, as each turn ends:
-//! [`Store::last_real_turn`]) began at or after it, or that can't be told:
-//! clearing the rows as that turn began may have failed.
+//! PM's last turn of another kind began at or after it — kept apart from these
+//! rows as that turn begins ([`Store::note_real_turn`]) and again as it ends
+//! ([`Store::last_real_turn`]) — or that can't be told: clearing the rows as
+//! that turn began may have failed, and the daemon may have stopped before it
+//! ended.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -184,6 +186,8 @@ pub trait Store {
     fn load(&self) -> Result<Vec<(String, String, String, u64)>, String>;
     fn save(&self, kind: Kind, woke: Woke) -> Result<(), String>;
     fn clear(&self) -> Result<(), String>;
+    /// The PM's turn of another kind begins at `at`: kept before [`Self::clear`] is tried, in a write of its own.
+    fn note_real_turn(&self, at: u64) -> Result<(), String>;
     /// When the PM's last turn of another kind than these notes began, as kept apart from these rows: a row from
     /// before it no longer holds, whether or not [`Self::clear`] went through.
     fn last_real_turn(&self) -> Result<Option<u64>, String>;
@@ -200,6 +204,10 @@ impl Store for crate::journal::Journal {
 
     fn clear(&self) -> Result<(), String> {
         self.clear_wake_gate_woke().map_err(|e| e.to_string())
+    }
+
+    fn note_real_turn(&self, at: u64) -> Result<(), String> {
+        self.note_real_pm_turn(at).map_err(|e| e.to_string())
     }
 
     fn last_real_turn(&self) -> Result<Option<u64>, String> {
@@ -295,15 +303,20 @@ impl Gate {
         self.held.remove(squad);
     }
 
-    /// The PM took a turn of another kind (the person, an answer, a hand-in):
-    /// the next note wakes it whatever it says — after a restart too, so the
-    /// squad's kept rows go with it.
-    pub fn forget(&mut self, squad: &str, store: Option<&dyn Store>) {
+    /// The PM took a turn of another kind (the person, an answer, a hand-in) at
+    /// `now`: the next note wakes it whatever it says — after a restart too, so
+    /// the turn is kept as it begins and the squad's kept rows go with it.
+    pub fn forget(&mut self, squad: &str, now: u64, store: Option<&dyn Store>) {
         self.woke.retain(|(s, _), _| s != squad);
         // Nothing kept is read back over this: what it said no longer holds.
         self.hydrated.insert(squad.to_owned());
-        if let Some(Err(err)) = store.map(Store::clear) {
-            crate::daemon_log!("equipe: {squad}: the PM's kept wakes weren't cleared: {err}");
+        if let Some(store) = store {
+            if let Err(err) = store.note_real_turn(now) {
+                crate::daemon_log!("equipe: {squad}: the PM's turn wasn't kept as it began: {err}");
+            }
+            if let Err(err) = store.clear() {
+                crate::daemon_log!("equipe: {squad}: the PM's kept wakes weren't cleared: {err}");
+            }
         }
         self.read(squad);
     }
@@ -370,7 +383,7 @@ mod tests {
         assert_eq!(g.check("s", &IDLE.replace("T-62", "T-70"), 2, false, 120, None), Decision::Wake, "the note says something new");
         assert_eq!(g.check("s", &IDLE.replace("T-62", "T-70"), 2, false, 120 + DEDUPE_FOR, None), Decision::Wake, "long enough ago");
         assert_eq!(g.check("s", &IDLE.replace("T-62", "T-70"), 2, true, 125 + DEDUPE_FOR, None), Decision::Wake, "news waits for the PM");
-        g.forget("s", None);
+        g.forget("s", 0, None);
         assert_eq!(g.check("s", &IDLE.replace("T-62", "T-70"), 2, false, 130 + DEDUPE_FOR, None), Decision::Wake, "the PM had another turn");
     }
 
@@ -434,7 +447,7 @@ mod tests {
         let mut g = Gate::default();
         assert_eq!(g.check("s", IDLE, 7, false, t0, Some(&j)), Decision::Wake);
         // The person spoke to the PM: the next note wakes it, after a restart too.
-        g.forget("s", Some(&j));
+        g.forget("s", t0 + 30, Some(&j));
         assert!(j.wake_gate_woke().unwrap().is_empty(), "cleared in the journal");
         assert_eq!(Gate::default().check("s", IDLE, 7, false, t0 + 60, Some(&j)), Decision::Wake, "no kept row after forget");
         // Past the window the kept row holds nothing back.
@@ -459,6 +472,9 @@ mod tests {
         fn clear(&self) -> Result<(), String> {
             Err("disk I/O error".into())
         }
+        fn note_real_turn(&self, _: u64) -> Result<(), String> {
+            Err("disk I/O error".into())
+        }
         fn last_real_turn(&self) -> Result<Option<u64>, String> {
             Err("disk I/O error".into())
         }
@@ -476,6 +492,9 @@ mod tests {
         }
         fn clear(&self) -> Result<(), String> {
             Err("database is locked".into())
+        }
+        fn note_real_turn(&self, at: u64) -> Result<(), String> {
+            self.0.note_real_turn(at)
         }
         fn last_real_turn(&self) -> Result<Option<u64>, String> {
             self.0.last_real_turn()
@@ -501,11 +520,28 @@ mod tests {
         pm_turn(&j, t0 + 5, true);
         assert!(matches!(Gate::default().check("s", IDLE, 7, false, t0 + 60, Some(&j)), Decision::Skip { .. }), "control: the wake's own turn holds");
         // The person spoke to the PM; clearing the kept rows failed.
-        g.forget("s", Some(&ClearFails(&j)));
+        g.forget("s", t0 + 120, Some(&ClearFails(&j)));
         assert_eq!(j.wake_gate_woke().unwrap().len(), 1, "the row is still there");
         pm_turn(&j, t0 + 120, false);
         // The daemon restarts: the kept row is older than the PM's real turn, so the note wakes it.
         assert_eq!(Gate::default().check("s", IDLE, 7, false, t0 + 180, Some(&ClearFails(&j))), Decision::Wake);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_daemon_stopped_mid_turn_after_a_failed_clear_still_wakes_the_pm_on_the_next_note() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let t0 = now - 3600;
+        let (j, dir) = journal();
+        let mut g = Gate::default();
+        assert_eq!(g.check("s", IDLE, 7, false, t0, Some(&ClearFails(&j))), Decision::Wake);
+        // The person's turn begins; clearing fails; the daemon stops before the turn ends (no `turns` row).
+        g.forget("s", t0 + 120, Some(&ClearFails(&j)));
+        assert_eq!(j.wake_gate_woke().unwrap().len(), 1, "the row is still there");
+        drop(g);
+        // The journal opened again, as after a restart.
+        let reopened = crate::journal::Journal::open(&dir.join("squad.db")).unwrap();
+        assert_eq!(Gate::default().check("s", IDLE, 7, false, t0 + 150, Some(&reopened)), Decision::Wake, "the turn's start was kept");
         let _ = std::fs::remove_dir_all(dir);
     }
 
