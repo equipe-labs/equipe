@@ -441,6 +441,8 @@ async fn a_lean_conversation_that_lost_its_skills_never_runs_without_them_and_is
     std::fs::remove_file(&skills).unwrap();
     let (handle, mut events) = runtime::start_with(config(&home), Seams { launcher: Arc::new(fake.clone()), ..Seams::default() });
     handle.send(Command::Start { session: 1, spec: pm_spec(&home) });
+    // A request to start over doesn't skip the hand-off to full either.
+    handle.send(Command::Refresh { session: 1, summary: false });
     handle.send(Command::Submit { session: 1, text: "two again".into(), about: None });
     let told = held(&mut events).await;
     assert!(told.contains("goes on no further"), "{told}");
@@ -487,7 +489,7 @@ async fn switched_off_with_instructions_that_cant_be_trusted_a_lean_conversation
     let home = scratch("off-rejected");
     squads::create_without_project(&home, "acme").unwrap();
     let fake = FakeLauncher::new();
-    for s in ["sess-r", "sess-s"] {
+    for s in ["sess-r", "sess-s", "sess-s"] {
         fake.answer(vec![], Ok(answered(s)));
     }
     let (handle, mut events) = runtime::start_with(config(&home), Seams { launcher: Arc::new(fake.clone()), ..Seams::default() });
@@ -497,6 +499,8 @@ async fn switched_off_with_instructions_that_cant_be_trusted_a_lean_conversation
     let file = instructions(&home, "pm");
     std::fs::write(&file, [0xff, 0xfe, b'x']).unwrap();
     switch(Lever::LeanPm, false);
+    // The person asks for a new conversation too: it would be full, and load the file itself.
+    handle.send(Command::Refresh { session: 1, summary: false });
     handle.send(Command::Submit { session: 1, text: "one".into(), about: None });
     let told = held(&mut events).await;
     assert!(told.contains("UTF-8") && told.contains("CLAUDE.md"), "{told}");
@@ -509,6 +513,10 @@ async fn switched_off_with_instructions_that_cant_be_trusted_a_lean_conversation
     let turn = &fake.turns()[1];
     assert_eq!(turn.resume, None);
     assert!(lever(turn).is_none() && !extras_off(turn) && turn.prompt.contains("one"));
+    named(&home, Some("sess-s")).await;
+    // The hand-off met the request to start over: the next turn goes on in it.
+    say(&handle, &mut events, "two").await;
+    assert_eq!(fake.turns()[2].resume.as_deref(), Some("sess-s"));
     handle.shutdown().await;
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -520,21 +528,39 @@ async fn a_team_that_no_longer_builds_directly_hands_its_lean_conversations_off_
     let home = scratch("not-direct");
     squads::create_without_project(&home, "acme").unwrap();
     let fake = FakeLauncher::new();
-    for s in ["sess-d", "sess-e", "sess-e"] {
+    for s in ["sess-d", "sess-e", "sess-e", "sess-e"] {
         fake.answer(vec![], Ok(answered(s)));
     }
     let (handle, mut events) = runtime::start_with(config(&home), Seams { launcher: Arc::new(fake.clone()), ..Seams::default() });
     handle.send(Command::Start { session: 1, spec: pm_spec(&home) });
     lean_desk(&handle, &mut events, &home, "sess-d").await;
+    let question = ask(&handle, &mut events).await;
     switch(Lever::LeanPm, false);
     handle.shutdown().await;
     // SAFETY: this binary's tests hold `PM_SWITCH` while they run; only they read it.
     unsafe { std::env::set_var(equipe_core::cost_levers::DIRECT_ENV, "0") };
     let (handle, mut events) = runtime::start_with(config(&home), Seams { launcher: Arc::new(fake.clone()), ..Seams::default() });
     handle.send(Command::Start { session: 1, spec: pm_spec(&home) });
-    say(&handle, &mut events, "one").await;
+    // A question is open in it: it can't move, and lean doesn't go on where the team no longer builds directly.
+    handle.send(Command::Submit { session: 1, text: "one".into(), about: None });
+    let told = held(&mut events).await;
+    assert!(told.contains("no longer builds directly"), "{told}");
+    assert_eq!(fake.turns().len(), 1, "not resumed lean, nor as full");
+    // Answered: handed off to full.
+    let answer = equipe_core::protocol::decide::Answer { other: Some("Single review $49".into()), ..Default::default() };
+    handle.send(Command::AnswerQuestions { squad: "acme".into(), id: question, answers: vec![answer], about: None });
+    ended(&mut events).await;
     named(&home, Some("sess-e")).await;
     say(&handle, &mut events, "two").await;
+    // Its profile can't be read: not taken for full on this team either — the turn waits.
+    squad_db(&home).execute_batch("ALTER TABLE engine_profiles RENAME TO engine_profiles_away;").unwrap();
+    handle.send(Command::Submit { session: 1, text: "three".into(), about: None });
+    let told = held(&mut events).await;
+    assert!(told.contains("couldn't be moved") || told.contains("can't be told"), "{told}");
+    assert_eq!(fake.turns().len(), 3);
+    squad_db(&home).execute_batch("ALTER TABLE engine_profiles_away RENAME TO engine_profiles;").unwrap();
+    handle.turn_ends_due_at(now()).await;
+    ended(&mut events).await;
     // SAFETY: as above.
     unsafe { std::env::remove_var(equipe_core::cost_levers::DIRECT_ENV) };
     let turns = fake.turns();
@@ -543,6 +569,29 @@ async fn a_team_that_no_longer_builds_directly_hands_its_lean_conversations_off_
     assert!(lever(&turns[1]).is_none() && !extras_off(&turns[1]));
     assert_eq!(kept_profile(&home, "sess-d"), None);
     assert_eq!(turns[2].resume.as_deref(), Some("sess-e"), "then the full one goes on");
+    assert_eq!(turns[3].resume.as_deref(), Some("sess-e"), "and once its profile reads again (none: full)");
+    assert!(turns[3].prompt.contains("three"));
+    handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn a_plain_conversation_on_credits_resumes_its_first_turns_conversation() {
+    credits();
+    let _pm = PM_SWITCH.lock().await;
+    let home = scratch("plain");
+    let fake = FakeLauncher::new();
+    for s in ["sess-x", "sess-x"] {
+        fake.answer(vec![], Ok(answered(s)));
+    }
+    let (handle, mut events) = runtime::start_with(config(&home), Seams { launcher: Arc::new(fake.clone()), ..Seams::default() });
+    let spec = SessionSpec { engine: Some(Engine::Claude), model: None, access: Access::ReadOnly, cwd: home.clone(), role: None, squad: None };
+    handle.send(Command::Start { session: 1, spec });
+    assert!(equipe_core::cost_levers::direct(), "on a hosted team that builds directly");
+    say(&handle, &mut events, "what is here?").await;
+    say(&handle, &mut events, "and now?").await;
+    let turns = fake.turns();
+    assert_eq!(turns.iter().map(|t| t.resume.as_deref()).collect::<Vec<_>>(), [None, Some("sess-x")], "no journal to keep it in: taken up as before");
     handle.shutdown().await;
     let _ = std::fs::remove_dir_all(&home);
 }

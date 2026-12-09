@@ -7182,7 +7182,10 @@ runbooks and reports live there, and work across the projects or on running them
                 // life), and a hand-off that waited for it is over.
                 let began = (resume.is_none() && session.member.is_some()).then_some(profile);
                 let handoff = handoff && resume.is_none();
-                let strict = cost_levers::direct() || handoff || matches!(profile, cost_levers::Profile::Lean(_));
+                // Only a squad member's conversation keeps its name in a journal; a plain one (`equipe try`) has none.
+                let strict = session.squad.is_some()
+                    && session.member.is_some()
+                    && (cost_levers::direct() || handoff || matches!(profile, cost_levers::Profile::Lean(_)));
                 let tools = turn_plan::claude_tools(turn_plan::ToolsFor {
                     lite,
                     mcp: mcp_config.is_some(),

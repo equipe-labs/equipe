@@ -188,7 +188,11 @@ ledger         x-equipe-lever: lean_pm / lean_qa, only on a turn that runs lean
   over); only a new one begins lean. A row is touched on every turn that resumes it, and swept only after 30 days unused
   and no longer named by any desk, conversation, thread or ticket.
 - **Switching off, or no longer eligible.** A lean conversation is not resumed as if full — on a team that has stopped
-  building directly (`EQUIPE_DIRECT=0`) too: its kept profile is checked on every team, not only where lean may begin. Its next turn hands it off
+  building directly (`EQUIPE_DIRECT=0`) too: its kept profile is checked on every team, not only where lean may begin,
+  and one that can't be read is never taken for full there either. There, with something open in it, it waits: lean
+  doesn't go on where the team no longer builds directly. A request to start over never skips a check: a role file that
+  can't be trusted still holds the turn, and a conversation that lost its skills still goes through its hand-off to full
+  (which meets the request). Its next turn hands it off
   once, like a context rotation: its handle forgotten, its row gone and the packet it opens with kept (`lean_handoffs`)
   in one write, then a fresh full conversation. A start that fails reopens with the same packet; the hand-off ends only
   when a turn that carried the packet has its new conversation kept. A packet is never swept by age, only when its desk

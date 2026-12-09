@@ -74,18 +74,18 @@ impl Runtime {
         cost_levers::lean_role_for(&facts).filter(|r| r.lever().on())
     }
 
-    /// The profile engine conversation `handle` of `squad` began with, as kept. On a team that builds directly one
-    /// that can't be read is `Unknown`: never taken for full — it may be lean. Elsewhere (`direct` false) lean never
-    /// begins, and a row that can't be read is taken for what every conversation there began as: full.
-    fn kept_now(&mut self, squad: &str, handle: &str, direct: bool) -> KeptNow {
+    /// The profile engine conversation `handle` of `squad` began with, as kept: no row is a conversation begun before
+    /// profiles were kept (full); one that can't be read or told is `Unknown`, on every team — never taken for full,
+    /// it may be lean.
+    fn kept_now(&mut self, squad: &str, handle: &str) -> KeptNow {
         match self.journal(squad).map(|j| j.engine_profile(handle)) {
             Some(Ok(None)) => KeptNow { kept: Kept::Legacy, unfit: false },
             Some(Ok(Some(row))) => KeptNow { kept: Profile::read(&row.code, row.version).map_or(Kept::Unknown, Kept::Known), unfit: row.unfit },
             Some(Err(err)) => {
                 crate::daemon_log!("equipe: {squad}: a conversation's profile couldn't be read: {err}");
-                KeptNow { kept: if direct { Kept::Unknown } else { Kept::Legacy }, unfit: false }
+                KeptNow { kept: Kept::Unknown, unfit: false }
             }
-            None => KeptNow { kept: if direct { Kept::Unknown } else { Kept::Legacy }, unfit: false },
+            None => KeptNow { kept: Kept::Unknown, unfit: false },
         }
     }
 
@@ -135,18 +135,20 @@ impl Runtime {
         }
         let wanted = if direct { self.lean_wanted(id) } else { None };
         let resumable = self.resumable(id);
-        let kept = resumable.as_ref().map(|(handle, squad, _)| self.kept_now(squad, handle, direct));
+        let kept = resumable.as_ref().map(|(handle, squad, _)| self.kept_now(squad, handle));
         let kept_lean = match kept.as_ref().map(|k| &k.kept) {
             Some(Kept::Known(Profile::Lean(r))) => Some(*r),
             _ => None,
         };
         let unknown = matches!(kept.as_ref().map(|k| &k.kept), Some(Kept::Unknown));
+        let unfit = kept.as_ref().is_some_and(|k| k.unfit);
         // A conversation that may be lean, with something open in it, stays where it is: not started over, by the
-        // person's request or for room, until that is settled — the request is kept.
+        // person's request or for room, until that is settled — the request is kept. One that lost its skills isn't
+        // started over either: it is handed off, to a full conversation (`hand_off`, which takes the request too).
         let may_be_lean = kept_lean.is_some() || unknown;
         let blocked = may_be_lean && self.rotation_blocked(id, &squad);
-        let resumable = resumable.filter(|_| blocked || !refresh_asked);
-        let in_play = may_be_lean && resumable.is_some();
+        let in_play = may_be_lean;
+        let resumable = resumable.filter(|_| blocked || unfit || !refresh_asked);
         let found = (wanted.is_some() || in_play).then(|| crate::role_instructions::read(&self.config.home, &squad, &role_id));
         let plan = |role: LeanRole| found.clone().filter(Found::carried).map(|found| LeanPlan { role, found });
         if let Some(Found::Rejected(r)) = &found {
@@ -169,7 +171,7 @@ impl Runtime {
             let force_full = pending.as_ref().is_some_and(|(_, full)| *full);
             return Ok(LeanStart { fresh: wanted.filter(|_| !force_full).and_then(plan), resumed: None, opening: pending.map(|(p, _)| p), keep_conversation: false });
         };
-        let KeptNow { kept, unfit } = kept.unwrap_or(KeptNow { kept: Kept::Unknown, unfit: false });
+        let KeptNow { kept, .. } = kept.unwrap_or(KeptNow { kept: Kept::Unknown, unfit: false });
         // A lean conversation that lost its skills, or can't carry its role's instructions now, goes on no further.
         let step = match cost_levers::profile_step(kept, wanted) {
             Step::Go(Profile::Lean(_)) if unfit || !found.as_ref().is_some_and(Found::carried) => Step::HandOff,
@@ -178,7 +180,9 @@ impl Runtime {
         match step {
             Step::Go(Profile::Full) => Ok(LeanStart { fresh: wanted.and_then(plan), keep_conversation: blocked, ..LeanStart::default() }),
             Step::Go(Profile::Lean(r)) => Ok(LeanStart { fresh: wanted.and_then(plan), resumed: plan(r), opening: None, keep_conversation: blocked }),
-            Step::HandOff if blocked => match kept_lean.filter(|_| !unfit).and_then(plan) {
+            // Lean goes on meanwhile only where lean still may run: not once its skills were lost, nor on a team that
+            // no longer builds directly.
+            Step::HandOff if blocked => match kept_lean.filter(|_| !unfit && direct).and_then(plan) {
                 // Something open waits in it: it goes on lean, its instructions carried, and is handed off once that is
                 // settled. Its skills are written below; if they can't be, the turn waits (`lean_skills_lost`).
                 Some(resumed) => {
@@ -187,6 +191,7 @@ impl Runtime {
                 }
                 None if kept_lean.is_some() => Err(match &found {
                     _ if unfit => "its skills couldn't be written, so its lean conversation goes on no further, and it can't move to a new one while something waits on you; it is tried again".to_owned(),
+                    _ if !direct => "this team no longer builds directly, so its lean conversation goes on no further, and it can't move to a new one while something waits on you; it is tried again".to_owned(),
                     Some(Found::Native(_)) => "its role's instructions now import other files (`@path`), which its lean conversation can't load, and it can't move to a new conversation while something waits on you. Take the import out of the role's instructions file, or wait until what is open is settled elsewhere".to_owned(),
                     _ => "its conversation can't carry its role's instructions, and can't move to a new one while something waits on you".to_owned(),
                 }),
@@ -232,6 +237,8 @@ impl Runtime {
                     s.claude_session = None;
                     s.history.clear();
                     s.desk_context = None;
+                    // A request to start over is met: this is a new conversation.
+                    s.refresh = None;
                 }
             }
         }
