@@ -126,10 +126,11 @@ impl Runtime {
         let (name, role_id) = (member.name.clone(), member.role.clone());
         let refresh_asked = s.work.is_none() && s.refresh.is_some();
         if self.journal(&squad).is_none() {
-            if direct {
-                return Err("the squad's journal couldn't be opened; it is tried again".into());
-            }
-            return Ok(LeanStart::default());
+            let resuming = self.resumable(id).is_some();
+            return match without_journal(direct, resuming) {
+                Some(why) => Err(why),
+                None => Ok(LeanStart::default()),
+            };
         }
         let wanted = if direct { self.lean_wanted(id) } else { None };
         let resumable = self.resumable(id);
@@ -343,5 +344,25 @@ impl Runtime {
                 Some(_) => self.start_turn(id, String::new()),
             }
         }
+    }
+}
+
+/// A squad member's turn whose squad journal couldn't be opened: why it waits, or `None` when it may go on as it
+/// would have (a new conversation off a team that builds directly: nothing of lean is in play). A conversation it would
+/// resume may have begun lean — its profile can't be read — and on a team that builds directly every turn needs it.
+fn without_journal(direct: bool, resuming: bool) -> Option<String> {
+    (direct || resuming).then(|| "the squad's journal couldn't be opened, so its conversation's profile can't be read; it waits where it is and is tried again".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_journal;
+
+    #[test]
+    fn a_turn_without_its_squads_journal_waits_unless_it_starts_a_new_conversation_off_a_direct_team() {
+        assert!(without_journal(false, true).is_some(), "resuming a conversation whose profile can't be read: held");
+        assert!(without_journal(true, true).is_some());
+        assert!(without_journal(true, false).is_some(), "a team that builds directly needs it for any turn");
+        assert_eq!(without_journal(false, false), None, "a new conversation off a direct team goes on as before");
     }
 }
