@@ -51,6 +51,9 @@ fn credits() {
     });
 }
 
+/// The PM's switch is one file for this whole binary: its tests take turns.
+static PM_SWITCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn switch(lever: Lever, on: bool) {
     std::fs::write(machine().join(lever.file()), if on { "1" } else { "0" }).unwrap();
 }
@@ -142,6 +145,7 @@ fn instructions(home: &Path, role: &str) -> PathBuf {
 #[tokio::test]
 async fn the_pms_conversation_begins_lean_only_when_new_keeps_it_across_a_restart_and_hands_off_once_when_switched_off() {
     credits();
+    let _pm = PM_SWITCH.lock().await;
     switch(Lever::LeanPm, false);
     let home = scratch("pm");
     squads::create_without_project(&home, "acme").unwrap();
@@ -245,6 +249,209 @@ async fn the_pms_conversation_begins_lean_only_when_new_keeps_it_across_a_restar
     assert_eq!(lever(&turns[3]).as_deref(), Some("lean_pm"));
     assert!(lever(&turns[4]).is_none() && !extras_off(&turns[4]), "{:?}", headers(&turns[4]));
     assert_eq!(kept_profile(&home, "sess-e").as_deref(), Some("full"));
+    switch(Lever::LeanPm, false);
+    handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Until session 1's turn is put on hold: what the person is told.
+async fn held(events: &mut UnboundedReceiver<Event>) -> String {
+    let wait = async {
+        while let Some(event) = events.recv().await {
+            match event {
+                Event::Notice { session: 1, text, .. } if text.contains("is on hold") => return text,
+                Event::TurnEnded { session: 1, .. } => panic!("the turn ran"),
+                _ => {}
+            }
+        }
+        panic!("no more events")
+    };
+    tokio::time::timeout(Duration::from_secs(10), wait).await.expect("the turn waits")
+}
+
+/// Until session 1's turn ends.
+async fn ended(events: &mut UnboundedReceiver<Event>) {
+    let wait = async {
+        while let Some(event) = events.recv().await {
+            if matches!(event, Event::TurnEnded { session: 1, .. }) {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), wait).await.expect("the turn ended");
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+/// The PM puts a question to the person: its conversation now has something open (`rotation_blocked`).
+async fn ask(handle: &Handle, events: &mut UnboundedReceiver<Event>) -> u64 {
+    let asked = handle
+        .tool(ToolCall { run: None, squad: "acme".into(), member: "pm".into(), name: "ask_decision".into(), arguments: json!({ "questions": [{ "question": "What do your packages cost?" }] }) })
+        .await;
+    assert!(asked.text.starts_with("Asked"), "{}", asked.text);
+    let wait = async {
+        while let Some(event) = events.recv().await {
+            if let Event::QuestionsAsked { questions, .. } = event {
+                return questions.id;
+            }
+        }
+        panic!("no more events")
+    };
+    tokio::time::timeout(Duration::from_secs(10), wait).await.expect("asked")
+}
+
+fn meta(home: &Path, key: &str) -> String {
+    squad_db(home).query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_turn_that_cant_carry_its_instructions_safely_or_tell_its_profile_waits_and_nothing_open_moves() {
+    credits();
+    let _pm = PM_SWITCH.lock().await;
+    switch(Lever::LeanPm, true);
+    let home = scratch("held");
+    squads::create_without_project(&home, "acme").unwrap();
+    let fake = FakeLauncher::new();
+    for s in ["sess-a", "sess-a", "sess-b", "sess-c", "sess-c"] {
+        fake.answer(vec![], Ok(answered(s)));
+    }
+    let (handle, mut events) = runtime::start_with(config(&home), Seams { launcher: Arc::new(fake.clone()), ..Seams::default() });
+    handle.send(Command::Start { session: 1, spec: pm_spec(&home) });
+    let lean = equipe_core::roles::lean_charter(LeanRole::Pm);
+
+    // The role's instructions are a link out of its folder: the turn waits, the person told which file and why.
+    let outside = home.join("outside-rules.md");
+    std::fs::write(&outside, "someone else's rules").unwrap();
+    let file = instructions(&home, "pm");
+    std::os::unix::fs::symlink(&outside, &file).unwrap();
+    handle.send(Command::Submit { session: 1, text: "one".into(), about: None });
+    let told = held(&mut events).await;
+    assert!(told.contains("CLAUDE.md") && told.contains("links out"), "{told}");
+    assert!(fake.turns().is_empty(), "nothing ran, with or without them");
+    // Fixed: the turn that waited runs, its instructions carried.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(&file, "Reply in Korean.").unwrap();
+    handle.turn_ends_due_at(now()).await;
+    ended(&mut events).await;
+    named(&home, Some("sess-a")).await;
+    let first = &fake.turns()[0];
+    assert!(first.prompt.contains("one") && first.prompt.contains("<role-instructions>\nReply in Korean.\n</role-instructions>"), "{}", first.prompt);
+    assert_eq!(first.charter.as_deref(), Some(lean.as_str()));
+
+    // A question waits on the person in this conversation; the instructions now import a file only Claude Code's
+    // own loading follows. Handing off would leave the question behind, going on lean would drop the instructions:
+    // the turn waits, and the conversation, its question with it, stays.
+    let _question = ask(&handle, &mut events).await;
+    std::fs::write(&file, "Follow @docs/pm-rules.md").unwrap();
+    handle.send(Command::Submit { session: 1, text: "two".into(), about: None });
+    let told = held(&mut events).await;
+    assert!(told.contains("import"), "{told}");
+    assert_eq!(fake.turns().len(), 1);
+    named(&home, Some("sess-a")).await;
+    assert!(meta(&home, "questions").contains("What do your packages cost?"), "the question is still open");
+    // The import taken out: the conversation goes on, lean, where its question is.
+    std::fs::write(&file, "Reply in Korean.").unwrap();
+    handle.turn_ends_due_at(now()).await;
+    ended(&mut events).await;
+    let second = &fake.turns()[1];
+    assert_eq!(second.resume.as_deref(), Some("sess-a"));
+    assert_eq!(lever(second).as_deref(), Some("lean_pm"));
+    assert!(second.prompt.contains("two"), "{}", second.prompt);
+
+    // Its profile can't be told (written by a later version) while the question is open: never taken for full.
+    squad_db(&home).execute("UPDATE engine_profiles SET version = 99 WHERE handle = 'sess-a'", []).unwrap();
+    handle.send(Command::Submit { session: 1, text: "three".into(), about: None });
+    let told = held(&mut events).await;
+    assert!(told.contains("profile can't be told"), "{told}");
+    assert_eq!(fake.turns().len(), 2);
+    handle.shutdown().await;
+
+    // The question settled (as the daemon was down), the conversation is handed off — and the new one's name can't
+    // be kept: it isn't taken up, and the next turn starts another, with the same packet.
+    squad_db(&home).execute("UPDATE meta SET value = '[]' WHERE key = 'questions'", []).unwrap();
+    squad_db(&home).execute_batch("CREATE TRIGGER no_profiles BEFORE INSERT ON engine_profiles BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+    let (handle, mut events) = runtime::start_with(config(&home), Seams { launcher: Arc::new(fake.clone()), ..Seams::default() });
+    handle.send(Command::Start { session: 1, spec: pm_spec(&home) });
+    say(&handle, &mut events, "four").await;
+    let packet: String = squad_db(&home).query_row("SELECT packet FROM lean_handoffs WHERE owner = 'desk:1'", [], |r| r.get(0)).unwrap();
+    let third = &fake.turns()[2];
+    assert_eq!(third.resume, None);
+    assert!(third.prompt.contains(&packet), "opened with the packet: {}", third.prompt);
+    named(&home, None).await;
+    assert_eq!(kept_profile(&home, "sess-b"), None, "its profile wasn't kept");
+    // The packet can't be read now: the turn waits rather than start without it.
+    squad_db(&home).execute_batch("ALTER TABLE lean_handoffs RENAME TO lean_handoffs_away;").unwrap();
+    handle.send(Command::Submit { session: 1, text: "five".into(), about: None });
+    let told = held(&mut events).await;
+    assert!(told.contains("couldn't be read"), "{told}");
+    assert_eq!(fake.turns().len(), 3);
+    // Readable again, and names kept again: the turn runs with it, and its conversation is the one taken up.
+    squad_db(&home).execute_batch("ALTER TABLE lean_handoffs_away RENAME TO lean_handoffs; DROP TRIGGER no_profiles;").unwrap();
+    handle.turn_ends_due_at(now()).await;
+    ended(&mut events).await;
+    named(&home, Some("sess-c")).await;
+    let fourth = &fake.turns()[3];
+    assert_eq!(fourth.resume, None);
+    assert!(fourth.prompt.contains(&packet) && fourth.prompt.contains("five"), "{}", fourth.prompt);
+    assert_eq!(kept_profile(&home, "sess-c").as_deref(), Some("lean_pm"));
+    let pending: i64 = squad_db(&home).query_row("SELECT COUNT(*) FROM lean_handoffs", [], |r| r.get(0)).unwrap();
+    assert_eq!(pending, 0, "carried and kept: the hand-off is over");
+    say(&handle, &mut events, "six").await;
+    assert_eq!(fake.turns()[4].resume.as_deref(), Some("sess-c"));
+    switch(Lever::LeanPm, false);
+    handle.shutdown().await;
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn a_lean_conversation_that_lost_its_skills_never_runs_without_them_and_is_handed_off_after_a_restart() {
+    credits();
+    let _pm = PM_SWITCH.lock().await;
+    switch(Lever::LeanPm, true);
+    let home = scratch("skills");
+    squads::create_without_project(&home, "acme").unwrap();
+    let fake = FakeLauncher::new();
+    for s in ["sess-p", "sess-q", "sess-q"] {
+        fake.answer(vec![], Ok(answered(s)));
+    }
+    let (handle, mut events) = runtime::start_with(config(&home), Seams { launcher: Arc::new(fake.clone()), ..Seams::default() });
+    handle.send(Command::Start { session: 1, spec: pm_spec(&home) });
+    say(&handle, &mut events, "one").await;
+    named(&home, Some("sess-p")).await;
+    assert_eq!(lever(&fake.turns()[0]).as_deref(), Some("lean_pm"));
+    // A question is open, and the skills can't be written any more: the turn waits, the conversation marked.
+    let question = ask(&handle, &mut events).await;
+    let skills = home.join("skills");
+    std::fs::remove_dir_all(&skills).unwrap();
+    std::fs::write(&skills, "not a folder").unwrap();
+    handle.send(Command::Submit { session: 1, text: "two".into(), about: None });
+    let told = held(&mut events).await;
+    assert!(told.contains("skills couldn't be written"), "{told}");
+    assert_eq!(fake.turns().len(), 1, "never resumed without them");
+    let unfit: i64 = squad_db(&home).query_row("SELECT unfit FROM engine_profiles WHERE handle = 'sess-p'", [], |r| r.get(0)).unwrap();
+    assert_eq!(unfit, 1);
+
+    // The daemon restarts; the skills can be written again; the person answers. The mark outlived the restart: the
+    // conversation is handed off, not resumed — and the new one, its own, begins lean.
+    handle.shutdown().await;
+    std::fs::remove_file(&skills).unwrap();
+    let (handle, mut events) = runtime::start_with(config(&home), Seams { launcher: Arc::new(fake.clone()), ..Seams::default() });
+    handle.send(Command::Start { session: 1, spec: pm_spec(&home) });
+    let answer = equipe_core::protocol::decide::Answer { other: Some("Single review $49".into()), ..Default::default() };
+    handle.send(Command::AnswerQuestions { squad: "acme".into(), id: question, answers: vec![answer], about: None });
+    ended(&mut events).await;
+    named(&home, Some("sess-q")).await;
+    let turns = fake.turns();
+    assert_eq!(turns[1].resume, None, "handed off after the restart");
+    assert_eq!(lever(&turns[1]).as_deref(), Some("lean_pm"), "a new conversation, lean");
+    assert_eq!(kept_profile(&home, "sess-p"), None);
+    let unfit: i64 = squad_db(&home).query_row("SELECT unfit FROM engine_profiles WHERE handle = 'sess-q'", [], |r| r.get(0)).unwrap();
+    assert_eq!(unfit, 0, "the mark was the old conversation's alone");
+    say(&handle, &mut events, "three").await;
+    assert_eq!(fake.turns()[2].resume.as_deref(), Some("sess-q"), "and it goes on in it");
+    assert_eq!(lever(&fake.turns()[2]).as_deref(), Some("lean_pm"));
     switch(Lever::LeanPm, false);
     handle.shutdown().await;
     let _ = std::fs::remove_dir_all(&home);

@@ -37,7 +37,10 @@ money for nothing.
   (`wake_gate`), and what last woke the PM for each is kept in the squad's journal (`wake_gate_woke`, prints as hex), so
   a daemon restart, an engine update or a machine waking no longer lets the first repeat wake a cold PM (2026-12-07..09:
   53 self-watch wakes, $2.52). A row older than 6 hours, or one that doesn't read, holds nothing back; the PM's turn of
-  any other kind clears them.
+  any other kind clears them. Read back after a restart, a row also holds nothing back when the PM's last desk turn of
+  another kind began at or after it (`turns`, kept as each turn ends; turns that only read these notes are marked
+  `status_notes`), or when that can't be read: a clear that failed never keeps a note from waking the PM. The prints are
+  FNV-1a over bytes laid out field by field (`wake_gate::Print`), never `Hash`, and pinned by golden values in tests.
 
 ## Limits on what a turn drags along
 
@@ -165,21 +168,30 @@ ledger         x-equipe-lever: lean_pm / lean_qa, only on a turn that runs lean
 
 - **The role's own instructions.** `CLAUDE_CODE_DISABLE_CLAUDE_MDS` also stops Claude Code loading
   `members/<role>/instructions/CLAUDE.md` from the added folder (checked on 2.1.340), so equipe reads it and puts it in
-  every lean turn's message. A file it can't carry whole and safely — a link out of the squad's role folders, a FIFO,
-  unreadable, not UTF-8, over 64 KiB — or one that `@import`s another keeps the turn on the full prompt, where Claude Code
-  reads it as before; the daemon's log says why. When a lean conversation's file is gone, its next turn says the old
-  instructions no longer apply.
+  every lean turn's message. It trusts only that role's own instructions folder: every folder on the way must be a real
+  folder (no links, not even to another role's), and the file may link only within it. A sound file that `@import`s
+  another runs the turn on the full prompt, where Claude Code reads it. One it can't trust or read whole — a link out, a
+  FIFO, unreadable, not UTF-8, over 64 KiB — is never taken for "none" nor handed to Claude Code: while lean is wanted,
+  the member's turn waits and the person is told the file's path and what is wrong (`notice.lean_held`). When a lean
+  conversation's file is gone, its next turn says the old instructions no longer apply.
 - **A conversation keeps its profile for life.** Claude Code ignores a new system prompt on `--resume` (2.1.340), so the
   profile a new conversation began with is kept beside its name (`engine_profiles`, written in the same transaction as
-  the handle). A conversation with no row is full. Switching on while a full conversation is open changes nothing until
-  that conversation ends by itself (rotated, refreshed, the lane over); only a new one begins lean.
+  the handle; the handle is taken up only once that write commits). A conversation with no row is full. Switching on
+  while a full conversation is open changes nothing until that conversation ends by itself (rotated, refreshed, the lane
+  over); only a new one begins lean. A row is touched on every turn that resumes it, and swept only after 30 days unused
+  and no longer named by any desk, conversation, thread or ticket.
 - **Switching off, or no longer eligible.** A lean conversation is not resumed as if full. Its next turn hands it off
   once, like a context rotation: its handle forgotten, its row gone and the packet it opens with kept (`lean_handoffs`)
-  in one write, then a fresh full conversation. A start that fails reopens with the same packet; the hand-off ends when
-  the new conversation is named. Nothing is handed off while an approval, a question or a hand-in waits in the
-  conversation (`rotation_blocked`): it goes on lean meanwhile, and the person's yes is never rebuilt from a summary. A
-  lean conversation whose skills can't be written goes on lean that turn and is handed off at the next; a new one
-  begins full.
+  in one write, then a fresh full conversation. A start that fails reopens with the same packet; the hand-off ends only
+  when a turn that carried the packet has its new conversation kept. A packet is never swept by age, only when its desk
+  is closed or its ticket is over; one that can't be read makes the turn wait rather than start without it. Nothing is
+  handed off while an approval, a question or a hand-in waits in the conversation (`rotation_blocked`): the person's yes
+  is never rebuilt from a summary. Meanwhile the conversation goes on lean only if its role's instructions can still be
+  carried and its skills written; otherwise, or when its profile can't be read, the turn waits (`lean::hold_lean`) and is
+  tried again each minute and with the next message. A resumed lean conversation whose skills can't be written never
+  runs without them: its row is marked `unfit`, so it is handed off at its next start, after a restart too; a new
+  conversation whose skills can't be written begins full. Turns that wait are kept in memory: a daemon restart drops
+  them (the person's words stay in the transcript).
 - **Emergency off** is the switch file at `0` (a fleet env at `1` is not overridden by deleting the file). The next turn
   of each lean conversation hands off; nothing needs a restart. Before an engine downgrade, switch off and let the lean
   conversations hand off first: an older engine reads every conversation as full.

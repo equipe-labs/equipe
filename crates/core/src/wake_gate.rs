@@ -27,11 +27,13 @@
 //! `wake_gate_woke`): a hosted team's daemon restarts on an engine update or as
 //! its machine wakes, and a gate kept only in memory let the first repeat after
 //! every restart wake a cold PM over the same board (2026-12-07..09: 53
-//! self-watch wakes, $2.52). A row that can't be read, or is older than
-//! [`DEDUPE_FOR`], holds nothing back: the PM wakes, as it would have.
+//! self-watch wakes, $2.52). A kept row holds nothing back — the PM wakes, as it
+//! would have — when it can't be read, is older than [`DEDUPE_FOR`], or the
+//! PM's last turn of another kind (kept apart, as each turn ends:
+//! [`Store::last_real_turn`]) began at or after it, or that can't be told:
+//! clearing the rows as that turn began may have failed.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 
 /// How long a repeat of the same note over the same board is held back.
 pub const DEDUPE_FOR: u64 = 6 * 3600;
@@ -108,27 +110,62 @@ pub fn normalized(text: &str) -> String {
     out
 }
 
-/// A fingerprint of what the PM acts on: any change makes the next note news.
-/// FNV-1a, the same from build to build (std's hasher may change with the
-/// compiler), so a print kept in the journal still matches after an engine update.
-pub fn fingerprint<T: Hash>(parts: &T) -> u64 {
-    let mut h = Fnv(0xcbf2_9ce4_8422_2325);
-    parts.hash(&mut h);
-    h.finish()
+/// A fingerprint of what the PM acts on, FNV-1a over bytes laid out here, field by field — never by `Hash`, whose
+/// bytes std may change — so a print kept in the journal still matches after an engine update: a `u64` as its 8
+/// little-endian bytes, a string as its length (a `u64`) and its UTF-8, a list as its length and then its items, an
+/// absent value as `0` and a present one as `1` and then it. Any change makes the next note news.
+#[derive(Debug, Clone, Copy)]
+pub struct Print(u64);
+
+impl Default for Print {
+    fn default() -> Self {
+        Print(0xcbf2_9ce4_8422_2325)
+    }
 }
 
-struct Fnv(u64);
-
-impl Hasher for Fnv {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
+impl Print {
+    fn bytes(mut self, bytes: &[u8]) -> Self {
         for b in bytes {
             self.0 = (self.0 ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
         }
+        self
     }
+
+    pub fn u64(self, v: u64) -> Self {
+        self.bytes(&v.to_le_bytes())
+    }
+
+    pub fn str(self, s: &str) -> Self {
+        self.u64(s.len() as u64).bytes(s.as_bytes())
+    }
+
+    pub fn opt_str(self, s: Option<&str>) -> Self {
+        match s {
+            None => self.bytes(&[0]),
+            Some(s) => self.bytes(&[1]).str(s),
+        }
+    }
+
+    pub fn opt_u64(self, v: Option<u64>) -> Self {
+        match v {
+            None => self.bytes(&[0]),
+            Some(v) => self.bytes(&[1]).u64(v),
+        }
+    }
+
+    /// A list's length, before its items.
+    pub fn len(self, n: usize) -> Self {
+        self.u64(n as u64)
+    }
+
+    pub fn finish(self) -> u64 {
+        self.0
+    }
+}
+
+/// A note's print: its text with durations taken out ([`normalized`]).
+pub fn note_print(text: &str) -> u64 {
+    Print::default().str(&normalized(text)).finish()
 }
 
 /// What last woke a squad's PM for one [`Kind`]: the note's print, the
@@ -147,6 +184,9 @@ pub trait Store {
     fn load(&self) -> Result<Vec<(String, String, String, u64)>, String>;
     fn save(&self, kind: Kind, woke: Woke) -> Result<(), String>;
     fn clear(&self) -> Result<(), String>;
+    /// When the PM's last turn of another kind than these notes began, as kept apart from these rows: a row from
+    /// before it no longer holds, whether or not [`Self::clear`] went through.
+    fn last_real_turn(&self) -> Result<Option<u64>, String>;
 }
 
 impl Store for crate::journal::Journal {
@@ -160,6 +200,10 @@ impl Store for crate::journal::Journal {
 
     fn clear(&self) -> Result<(), String> {
         self.clear_wake_gate_woke().map_err(|e| e.to_string())
+    }
+
+    fn last_real_turn(&self) -> Result<Option<u64>, String> {
+        self.last_real_pm_turn().map_err(|e| e.to_string())
     }
 }
 
@@ -205,7 +249,7 @@ impl Gate {
     pub fn check(&mut self, squad: &str, text: &str, board: u64, news: bool, now: u64, store: Option<&dyn Store>) -> Decision {
         let Some(kind) = Kind::of(text) else { return Decision::Wake };
         self.hydrate(squad, now, store);
-        let note = fingerprint(&normalized(text));
+        let note = note_print(text);
         let key = (squad.to_owned(), kind);
         let repeat = !news && self.woke.get(&key).is_some_and(|w| w.note == note && w.board == board && now.saturating_sub(w.at) < DEDUPE_FOR);
         if !repeat {
@@ -222,19 +266,27 @@ impl Gate {
     }
 
     /// What woke `squad`'s PM before this gate began, from its store, once: a row
-    /// already in memory (newer) stays, a row that doesn't read is left out.
+    /// already in memory (newer) stays; a row that doesn't read, or that the PM's
+    /// last turn of another kind began at or after, is left out — all of them when
+    /// that turn can't be told.
     fn hydrate(&mut self, squad: &str, now: u64, store: Option<&dyn Store>) {
         let Some(store) = store else { return };
         if !self.hydrated.insert(squad.to_owned()) {
             return;
         }
-        match store.load() {
-            Ok(rows) => {
-                for (kind, woke) in rows.iter().filter_map(|row| read_row(row, now)) {
-                    self.woke.entry((squad.to_owned(), kind)).or_insert(woke);
-                }
+        let rows = match store.load() {
+            Ok(rows) => rows,
+            Err(err) => return crate::daemon_log!("equipe: {squad}: the PM's kept wakes weren't read, so the next note wakes it: {err}"),
+        };
+        let real = match store.last_real_turn() {
+            Ok(real) => real,
+            Err(err) => return crate::daemon_log!("equipe: {squad}: the PM's last turn couldn't be told, so its kept wakes hold nothing back: {err}"),
+        };
+        for (kind, woke) in rows.iter().filter_map(|row| read_row(row, now)) {
+            if real.is_some_and(|r| r >= woke.at) {
+                continue;
             }
-            Err(err) => crate::daemon_log!("equipe: {squad}: the PM's kept wakes weren't read, so the next note wakes it: {err}"),
+            self.woke.entry((squad.to_owned(), kind)).or_insert(woke);
         }
     }
 
@@ -390,7 +442,7 @@ mod tests {
         // A row that doesn't read (or claims a later time) wakes the PM.
         j.set_wake_gate_woke("self_watch", "not-hex", &hex(7), t0, 0).unwrap();
         assert_eq!(Gate::default().check("s", IDLE, 7, false, t0 + 60, Some(&j)), Decision::Wake, "unreadable");
-        j.set_wake_gate_woke("self_watch", &hex(fingerprint(&normalized(IDLE))), &hex(7), t0 + 10_000, 0).unwrap();
+        j.set_wake_gate_woke("self_watch", &hex(note_print(IDLE)), &hex(7), t0 + 10_000, 0).unwrap();
         assert_eq!(Gate::default().check("s", IDLE, 7, false, t0 + 60, Some(&j)), Decision::Wake, "from the future");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -407,6 +459,54 @@ mod tests {
         fn clear(&self) -> Result<(), String> {
             Err("disk I/O error".into())
         }
+        fn last_real_turn(&self) -> Result<Option<u64>, String> {
+            Err("disk I/O error".into())
+        }
+    }
+
+    /// The squad's journal, but clearing the gate's rows fails — as it may, apart from the turn's own record.
+    struct ClearFails<'a>(&'a crate::journal::Journal);
+
+    impl Store for ClearFails<'_> {
+        fn load(&self) -> Result<Vec<(String, String, String, u64)>, String> {
+            self.0.load()
+        }
+        fn save(&self, kind: Kind, woke: Woke) -> Result<(), String> {
+            self.0.save(kind, woke)
+        }
+        fn clear(&self) -> Result<(), String> {
+            Err("database is locked".into())
+        }
+        fn last_real_turn(&self) -> Result<Option<u64>, String> {
+            self.0.last_real_turn()
+        }
+    }
+
+    fn pm_turn(j: &crate::journal::Journal, began: u64, status_notes: bool) {
+        let turn = crate::retro::Turn { member: "pm".into(), role: crate::roles::PM.into(), ticket: None, began, ended: began + 30, outcome: "completed".into(), tokens: 1 };
+        let row = j.record_turn_use(&turn, None).unwrap();
+        if status_notes {
+            j.mark_status_notes_turn(row).unwrap();
+        }
+    }
+
+    #[test]
+    fn after_a_restart_a_real_pm_turn_since_the_wake_lets_the_note_wake_even_when_clearing_failed() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let t0 = now - 3600;
+        let (j, dir) = journal();
+        let mut g = Gate::default();
+        assert_eq!(g.check("s", IDLE, 7, false, t0, Some(&ClearFails(&j))), Decision::Wake);
+        // The wake's own turn read only the note: it doesn't count.
+        pm_turn(&j, t0 + 5, true);
+        assert!(matches!(Gate::default().check("s", IDLE, 7, false, t0 + 60, Some(&j)), Decision::Skip { .. }), "control: the wake's own turn holds");
+        // The person spoke to the PM; clearing the kept rows failed.
+        g.forget("s", Some(&ClearFails(&j)));
+        assert_eq!(j.wake_gate_woke().unwrap().len(), 1, "the row is still there");
+        pm_turn(&j, t0 + 120, false);
+        // The daemon restarts: the kept row is older than the PM's real turn, so the note wakes it.
+        assert_eq!(Gate::default().check("s", IDLE, 7, false, t0 + 180, Some(&ClearFails(&j))), Decision::Wake);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -419,9 +519,26 @@ mod tests {
 
     #[test]
     fn prints_are_the_same_from_build_to_build() {
-        // FNV-1a of `abc` and the 0xff that ends a hashed str (worked out apart from this code): a print kept in
-        // the journal must match after an engine update.
-        assert_eq!(fingerprint(&"abc"), 0xfc18_2483_ee08_06dc);
+        // Golden prints, worked out apart from this code (FNV-1a 64 over the bytes laid out as `Print` says): a print
+        // kept in the journal must match after an engine update.
+        assert_eq!(Print::default().str("abc").finish(), 0xc11a_b6d2_519b_c2b2);
+        let board = Print::default()
+            .len(2)
+            .u64(62)
+            .str("in progress")
+            .opt_str(Some("kai"))
+            .opt_u64(Some(1_765_000_000))
+            .u64(63)
+            .str("todo")
+            .opt_str(None)
+            .opt_u64(None)
+            .len(1)
+            .str("Domain")
+            .len(1)
+            .u64(5)
+            .u64(1_764_990_000)
+            .finish();
+        assert_eq!(board, 0x9e19_1100_60ad_2f43, "a representative board");
         assert_eq!(read_row(&("self_watch".into(), hex(u64::MAX), hex(1), 5), 5), Some((Kind::SelfWatch, Woke { note: u64::MAX, board: 1, at: 5 })), "every bit of the print survives");
     }
 }

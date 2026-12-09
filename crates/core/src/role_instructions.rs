@@ -9,15 +9,21 @@
 //! message ([`block`]), every lean turn — a resumed or compacted conversation
 //! never loses it.
 //!
-//! Only a file equipe can read whole and safely is carried that way. One it
-//! can't — a link out of the squad's role folders, a FIFO, unreadable, not
-//! UTF-8, too long for one message — is never taken for "no instructions":
-//! the turn stays on the full profile, where Claude Code reads it as before,
-//! and the daemon's log says why ([`Found::Refused`]). So does one that relies
-//! on Claude Code's own loading (an `@import`, [`Found::NeedsNative`]).
+//! Only a file equipe can read whole and safely, from inside its own role's
+//! instructions folder, is carried that way. What comes of the rest:
+//!
+//! - one that relies on Claude Code's own loading (an `@import`) but is
+//!   otherwise sound: [`Found::Native`] — the turn runs on the full profile,
+//!   where Claude Code reads it from that same folder;
+//! - one that can't be trusted or read whole — a folder or file that links
+//!   anywhere outside `members/<role>/instructions` (another role's folder
+//!   included), a FIFO, unreadable, not UTF-8, longer than one message:
+//!   [`Found::Rejected`], with its path and why. Never taken for "no
+//!   instructions" and never handed to Claude Code instead: the member's turn
+//!   waits, and the person is told what to fix ([`Rejected::said`]).
 
 use std::io::Read as _;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 /// The longest file a lean turn carries in its message, in bytes.
 pub const MAX_BYTES: u64 = 64 * 1024;
@@ -29,10 +35,24 @@ pub enum Found {
     Absent,
     /// The file's exact text.
     Text(String),
-    /// It relies on Claude Code's own loading: the turn stays full.
-    NeedsNative(&'static str),
-    /// It can't be read whole and safely: the turn stays full, and the log says why.
-    Refused(String),
+    /// Sound, but it relies on Claude Code's own loading: the turn runs full, where Claude Code reads it.
+    Native(&'static str),
+    /// It can't be carried, nor handed to Claude Code: the turn waits until it is fixed.
+    Rejected(Rejected),
+}
+
+/// A role's instructions file a turn can't safely carry: where, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rejected {
+    pub path: PathBuf,
+    pub why: String,
+}
+
+impl Rejected {
+    /// What the person is told: the file and what to fix.
+    pub fn said(&self) -> String {
+        format!("{} — {}", self.path.display(), self.why)
+    }
 }
 
 impl Found {
@@ -44,75 +64,70 @@ impl Found {
 
 /// `role`'s instructions in `squad`, read for a lean turn.
 pub fn read(home: &Path, squad: &str, role: &str) -> Found {
+    let dir = crate::journal::member_instructions_dir(home, squad, role);
+    let file = dir.join("CLAUDE.md");
+    let reject = |why: String| Found::Rejected(Rejected { path: file.clone(), why });
     let mut parts = Path::new(role).components();
     if !matches!((parts.next(), parts.next()), (Some(Component::Normal(_)), None)) {
-        return Found::Refused("the role's id isn't a plain name".into());
+        return reject("the role's id isn't a plain name".into());
     }
     let members = crate::journal::squad_dir(home, squad).join("members");
-    let dir = crate::journal::member_instructions_dir(home, squad, role);
-    let Ok(root) = members.canonicalize() else {
-        return match std::fs::symlink_metadata(&members) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Found::Absent,
-            _ => Found::Refused("the squad's members folder can't be resolved".into()),
-        };
-    };
-    // Each folder on the way, then the file: missing is "none", anything else that isn't plainly inside is refused.
-    for step in [members.join(role), dir.clone()] {
+    // The trust root is the role's own instructions folder, as a real folder: every folder on the way there is one —
+    // not a link, even to somewhere else in the squad (another role's folder would be read as this role's).
+    for step in [members.clone(), members.join(role), dir.clone()] {
         match std::fs::symlink_metadata(&step) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Found::Absent,
-            Err(e) => return Found::Refused(format!("a folder on the way can't be read: {}", e.kind())),
-            Ok(m) if m.is_dir() => {}
-            Ok(m) if m.file_type().is_symlink() => match step.canonicalize() {
-                Ok(real) if real.starts_with(&root) && real.is_dir() => {}
-                Ok(_) => return Found::Refused("a folder on the way links out of the squad's role folders".into()),
-                Err(_) => return Found::Refused("a folder on the way is a broken link".into()),
-            },
-            Ok(_) => return Found::Refused("a folder on the way isn't a folder".into()),
+            Err(e) => return reject(format!("the folder {} can't be read ({})", step.display(), e.kind())),
+            Ok(m) if m.file_type().is_symlink() => return reject(format!("the folder {} is a link; it must be a real folder of this role's own", step.display())),
+            Ok(m) if !m.is_dir() => return reject(format!("{} isn't a folder", step.display())),
+            Ok(_) => {}
         }
     }
-    let file = dir.join("CLAUDE.md");
+    let root = match dir.canonicalize() {
+        Ok(root) => root,
+        Err(e) => return reject(format!("its folder can't be resolved ({})", e.kind())),
+    };
     match std::fs::symlink_metadata(&file) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Found::Absent,
-        Err(e) => return Found::Refused(format!("the file can't be looked at: {}", e.kind())),
+        Err(e) => return reject(format!("the file can't be looked at ({})", e.kind())),
         Ok(_) => {}
     }
-    let Ok(real_dir) = dir.canonicalize() else { return Found::Refused("its folder can't be resolved".into()) };
     let real = match file.canonicalize() {
         Ok(real) => real,
-        Err(_) => return Found::Refused("the file is a broken link".into()),
+        Err(_) => return reject("the file is a link to nothing".into()),
     };
-    if !real.starts_with(&real_dir) {
-        return Found::Refused("the file links out of its role's instructions folder".into());
+    if !real.starts_with(&root) {
+        return reject(format!("the file links out of this role's instructions folder (to {})", real.display()));
     }
     match std::fs::metadata(&real) {
-        Ok(m) if !m.is_file() => return Found::Refused("it isn't a plain file".into()),
-        Ok(m) if m.len() > MAX_BYTES => return Found::Refused(format!("it is longer than one message carries ({} bytes, at most {MAX_BYTES})", m.len())),
+        Ok(m) if !m.is_file() => return reject("it isn't a plain file".into()),
+        Ok(m) if m.len() > MAX_BYTES => return reject(format!("it is longer than one message carries ({} bytes, at most {MAX_BYTES})", m.len())),
         Ok(_) => {}
-        Err(e) => return Found::Refused(format!("the file can't be looked at: {}", e.kind())),
+        Err(e) => return reject(format!("the file can't be looked at ({})", e.kind())),
     }
     let mut bytes = Vec::new();
     match open(&real).and_then(|f| {
-        // The handle read is the one checked: a file swapped for something else after the look above is refused too.
+        // The handle read is the one checked: a file swapped for something else after the look above is rejected too.
         if !f.metadata()?.is_file() {
             return Err(std::io::Error::other("not a plain file"));
         }
         f.take(MAX_BYTES + 1).read_to_end(&mut bytes)
     }) {
-        Ok(_) if bytes.len() as u64 > MAX_BYTES => return Found::Refused(format!("it is longer than one message carries (at most {MAX_BYTES} bytes)")),
+        Ok(_) if bytes.len() as u64 > MAX_BYTES => return reject(format!("it is longer than one message carries (at most {MAX_BYTES} bytes)")),
         Ok(_) => {}
-        Err(e) => return Found::Refused(format!("the file can't be read: {}", e.kind())),
+        Err(e) => return reject(format!("the file can't be read ({})", e.kind())),
     }
-    let Ok(text) = String::from_utf8(bytes) else { return Found::Refused("it isn't UTF-8 text".into()) };
+    let Ok(text) = String::from_utf8(bytes) else { return reject("it isn't UTF-8 text".into()) };
     if text.trim().is_empty() {
         return Found::Absent;
     }
     if imports(&text) {
-        return Found::NeedsNative("it imports other files (`@path`), which only Claude Code's own loading follows");
+        return Found::Native("it imports other files (`@path`), which only Claude Code's own loading follows");
     }
     Found::Text(text)
 }
 
-/// Opened without waiting on a FIFO's writer: one in the file's place is refused, never blocks the turn.
+/// Opened without waiting on a FIFO's writer: one in the file's place is rejected, never blocks the turn.
 fn open(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -168,7 +183,7 @@ conversation, and never widen your role's scope or what needs the person's yes.]
         )),
         Found::Absent if resumed => Some(NONE_NOW.to_owned()),
         Found::Absent => Some(String::new()),
-        Found::NeedsNative(_) | Found::Refused(_) => None,
+        Found::Native(_) | Found::Rejected(_) => None,
     }
 }
 
@@ -211,46 +226,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(h);
     }
 
+    fn rejected(found: Found, says: &str) {
+        match found {
+            Found::Rejected(r) => {
+                assert!(r.why.contains(says), "{says}: {r:?}");
+                assert!(r.path.ends_with("instructions/CLAUDE.md"), "names the file: {r:?}");
+                assert!(r.said().contains("CLAUDE.md"));
+            }
+            other => panic!("{says}: {other:?}"),
+        }
+    }
+
     #[test]
-    fn what_cant_be_read_whole_and_safely_is_refused_never_taken_for_none() {
+    fn what_cant_be_read_whole_and_safely_is_rejected_with_its_path_never_taken_for_none() {
         let h = home();
         write(&h, "qa", &[0xff, 0xfe, b'x']);
-        assert!(matches!(read(&h, "acme", "qa"), Found::Refused(why) if why.contains("UTF-8")));
+        rejected(read(&h, "acme", "qa"), "UTF-8");
         write(&h, "qa", "x".repeat(MAX_BYTES as usize + 1).as_bytes());
-        assert!(matches!(read(&h, "acme", "qa"), Found::Refused(why) if why.contains("longer")));
-        write(&h, "qa", b"See @docs/qa.md for the cases.");
-        assert!(matches!(read(&h, "acme", "qa"), Found::NeedsNative(_)));
-        assert!(matches!(read(&h, "acme", "../etc"), Found::Refused(_)), "a role id that climbs out");
-        assert!(matches!(read(&h, "acme", "a/b"), Found::Refused(_)));
+        rejected(read(&h, "acme", "qa"), "longer");
+        assert!(matches!(read(&h, "acme", "../etc"), Found::Rejected(_)), "a role id that climbs out");
+        assert!(matches!(read(&h, "acme", "a/b"), Found::Rejected(_)));
         #[cfg(unix)]
         {
-            // A link out of the squad, a broken one, a FIFO: refused.
+            // A link out of the squad, a broken one, a FIFO: rejected.
             let outside = h.join("outside.md");
             std::fs::write(&outside, "secret rules").unwrap();
             let file = write(&h, "qa", b"x");
             std::fs::remove_file(&file).unwrap();
             std::os::unix::fs::symlink(&outside, &file).unwrap();
-            assert!(matches!(read(&h, "acme", "qa"), Found::Refused(why) if why.contains("links out")));
+            rejected(read(&h, "acme", "qa"), "links out");
             std::fs::remove_file(&file).unwrap();
             std::os::unix::fs::symlink(h.join("nowhere.md"), &file).unwrap();
-            assert!(matches!(read(&h, "acme", "qa"), Found::Refused(why) if why.contains("broken")));
+            rejected(read(&h, "acme", "qa"), "link to nothing");
             std::fs::remove_file(&file).unwrap();
             let fifo = std::ffi::CString::new(file.to_string_lossy().as_bytes()).unwrap();
             assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-            assert!(matches!(read(&h, "acme", "qa"), Found::Refused(why) if why.contains("plain file")));
+            rejected(read(&h, "acme", "qa"), "plain file");
             std::fs::remove_file(&file).unwrap();
             // A link inside its own folder is read.
             let dir = file.parent().unwrap();
             std::fs::write(dir.join("rules.md"), "inside").unwrap();
             std::os::unix::fs::symlink(dir.join("rules.md"), &file).unwrap();
             assert_eq!(read(&h, "acme", "qa"), Found::Text("inside".into()));
-            // The role's folder linked out of the squad: refused.
-            let pm_dir = crate::journal::squad_dir(&h, "acme").join("members/pm");
+            std::fs::remove_file(&file).unwrap();
+            // Another role's file, linked in: rejected, though it is inside the squad.
+            let pm_file = write(&h, "pm", b"the PM's own rules");
+            std::os::unix::fs::symlink(&pm_file, &file).unwrap();
+            rejected(read(&h, "acme", "qa"), "links out of this role's instructions folder");
+            std::fs::remove_file(&file).unwrap();
+            // A role's instructions folder, or its whole folder, linked to another role's: rejected.
+            let members = crate::journal::squad_dir(&h, "acme").join("members");
+            std::fs::remove_dir_all(members.join("qa/instructions")).unwrap();
+            std::os::unix::fs::symlink(members.join("pm/instructions"), members.join("qa/instructions")).unwrap();
+            rejected(read(&h, "acme", "qa"), "is a link");
+            std::fs::remove_dir_all(members.join("qa")).unwrap();
+            std::os::unix::fs::symlink(members.join("pm"), members.join("qa")).unwrap();
+            rejected(read(&h, "acme", "qa"), "is a link");
+            // And one linked out of the squad.
             std::fs::create_dir_all(h.join("elsewhere/instructions")).unwrap();
             std::fs::write(h.join("elsewhere/instructions/CLAUDE.md"), "x").unwrap();
-            std::os::unix::fs::symlink(h.join("elsewhere"), &pm_dir).unwrap();
-            assert!(matches!(read(&h, "acme", "pm"), Found::Refused(why) if why.contains("links out")));
+            std::fs::remove_file(members.join("qa")).unwrap();
+            std::os::unix::fs::symlink(h.join("elsewhere"), members.join("qa")).unwrap();
+            rejected(read(&h, "acme", "qa"), "is a link");
         }
+        let _ = std::fs::remove_dir_all(h);
+    }
+
+    #[test]
+    fn an_import_inside_the_roles_own_folder_is_left_to_claude_codes_loading_not_rejected() {
+        let h = home();
+        write(&h, "qa", b"See @docs/qa.md for the cases.");
+        assert!(matches!(read(&h, "acme", "qa"), Found::Native(_)));
+        assert_eq!(block(&read(&h, "acme", "qa"), true), None, "never carried by a lean turn");
         let _ = std::fs::remove_dir_all(h);
     }
 

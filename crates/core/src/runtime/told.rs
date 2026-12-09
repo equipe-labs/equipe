@@ -55,7 +55,7 @@ impl Runtime {
     /// member must know at once goes in front of its message ([`turn_context`]). A fresh conversation only starts a print.
     pub(super) fn note_charter(&self, id: SessionId, resume: Option<&str>, charter: Option<&str>) {
         let Some(charter) = charter else { return };
-        let print = crate::wake_gate::fingerprint(&charter);
+        let print = crate::wake_gate::Print::default().str(charter).finish();
         let Ok(mut prints) = self.charter_prints.lock() else { return };
         let before = prints.insert(id, (resume.map(str::to_owned), print, charter.len()));
         if let (Some(resume), Some((Some(was), old, len))) = (resume, before)
