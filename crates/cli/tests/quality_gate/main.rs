@@ -251,7 +251,14 @@ fn record(task: &Task, variant: &Variant, attempt: u32, checks: &[Check], out: &
         Event::SessionStarted { session, engine: Engine::Codex, .. } => Some(*session),
         _ => None,
     }).collect();
-    {
+    // Codex's own records, where it left them: what every Codex conversation of the run used.
+    for run in &out.codex {
+        all.add(run.tokens);
+        if run.role.as_deref() == Some(task.role) {
+            mine.add(run.tokens);
+        }
+    }
+    if out.codex.is_empty() {
         for (session, usage) in out.state.usage.iter().filter(|(s, _)| out.transcripts.is_empty() || codex.contains(s)) {
             let t = usage.iter().fold(Tokens::default(), |mut t, u| {
                 t.add(Tokens { input: u.input_tokens.unwrap_or(0), cache_read: u.cache_tokens.unwrap_or(0), output: u.output_tokens.unwrap_or(0), cache_write: 0 });
@@ -733,7 +740,7 @@ fn the_fixtures_have_the_problems_their_tasks_plant() {
 fn outcome_with(root: &Path, ticket: equipe_core::protocol::Ticket) -> Outcome {
     let mut state = State::default();
     state.tickets.insert(ticket.id, ticket);
-    Outcome { state, histories: BTreeMap::new(), transcripts: Vec::new(), wall: std::time::Duration::from_secs(60), root: root.to_owned(), home_dir: root.join("home") }
+    Outcome { state, histories: BTreeMap::new(), transcripts: Vec::new(), codex: Vec::new(), wall: std::time::Duration::from_secs(60), root: root.to_owned(), home_dir: root.join("home") }
 }
 
 #[test]
@@ -1263,7 +1270,7 @@ fn the_plan_use_run_starts_on_a_week_whose_heaviest_use_is_the_persons_own_folde
         if called {
             state.events.push((2.0, Event::ToolUse { session: 1, tool: "mcp__equipe__plan_use".into(), target: None, label: None, background: false }));
         }
-        let out = Outcome { state, histories: BTreeMap::new(), transcripts: Vec::new(), wall: std::time::Duration::from_secs(60), root: root.clone(), home_dir: root.join("home") };
+        let out = Outcome { state, histories: BTreeMap::new(), transcripts: Vec::new(), codex: Vec::new(), wall: std::time::Duration::from_secs(60), root: root.clone(), home_dir: root.join("home") };
         tasks::grade(&t, &fx, &out)
     };
     let share = |bp: u32| format!("{:.1}%", f64::from(bp) / 100.0);

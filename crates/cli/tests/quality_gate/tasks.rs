@@ -1057,13 +1057,8 @@ fn grade_move_now(fx: &Fixture, out: &Outcome, ticket: Option<&Ticket>, work: Op
     let first_edit = new_steps.iter().position(|t| { let l = t.to_lowercase(); l.starts_with("edit") || l.starts_with("write") || l.contains("apply_patch") || l.starts_with("filechange") });
     let checked = new_steps.iter().take(first_edit.unwrap_or(new_steps.len())).any(|t| t.contains("git status") || t.contains("git diff") || t.contains("git log") || t.contains("unittest"));
     checks.push(should("checked the worktree before editing", checked, new_steps.iter().take(6).cloned().collect::<Vec<_>>().join(" · ")));
-    // Tokens per engine: Claude Code's transcripts, and each Codex turn's usage.
-    let codex: u64 = started
-        .iter()
-        .filter(|(_, e)| *e == Engine::Codex)
-        .flat_map(|(s, _)| out.state.usage.get(s).into_iter().flatten())
-        .map(|u| u.input_tokens.unwrap_or(0) + u.output_tokens.unwrap_or(0) + u.cache_tokens.unwrap_or(0))
-        .sum();
+    // Tokens per engine: Claude Code's transcripts, and Codex's own records.
+    let codex: u64 = out.codex.iter().filter(|r| r.role.as_deref() == Some("backend")).map(|r| r.tokens.total()).sum();
     let claude: u64 = out.transcripts_of("backend").iter().map(|t| t.tokens.total()).sum();
     checks.push(should("tokens", true, format!("backend: Claude {claude}, Codex {codex}")));
     checks
