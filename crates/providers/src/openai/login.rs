@@ -185,7 +185,7 @@ async fn respond(stream: &mut TcpStream, status: &str, body: &str) {
 fn page(title: &str, body_html: &str) -> String {
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title><style>\
-         body{{font:16px system-ui;margin:0;display:grid;place-items:center;height:100vh;background:#0a0a0c;color:#efede7}}\
+         body{{font:16px system-ui;margin:0;display:grid;place-items:center;height:100vh;background:#17181c;color:#ececec}}\
          .card{{max-width:420px;padding:32px;text-align:center}}h1{{font-weight:500;font-size:20px}}p{{color:#a0a0a0}}\
          </style></head><body><div class=\"card\"><h1>{title}</h1><p>{body_html}</p></div></body></html>"
     )

@@ -1,6 +1,6 @@
 //! `FAKE_DESIGN`: the squad's design system, as a designer keeps it in
 //! `design/` (`docs/DESIGN-SYSTEM.md`) — modelled on T-144's brand guideline
-//! (equipe's own: warm neutrals, one signal blue, Inter and a face for each script), its
+//! (equipe's own: neutral greys, one signal blue, Inter and a face for each script), its
 //! folders written under `$EQUIPE_HOME/design-system` and read the
 //! daemon's way (`equipe_core::design`), pictures and all.
 //!
@@ -218,7 +218,7 @@ fn write_decisions(squad: &Path, web: &Path) {
             density: "airy, one idea per screen".into(),
             tone: "calm and editorial, never salesy".into(),
             typography: "large serif headings over a quiet sans".into(),
-            color: "one deep accent on warm neutrals".into(),
+            color: "one deep accent on neutral greys".into(),
             liked: vec!["Product A pricing: two calm cards".into(), "more like Pricing · round 2".into()],
             disliked: vec!["busy dashboards with many colours".into(), "Pricing · round 1 (too dense)".into()],
             leans: vec![
@@ -321,13 +321,13 @@ struct Palette {
     dot: (&'static str, &'static str),
 }
 
-/// T-144's recommendation A: warm neutrals and one blue.
+/// T-144's recommendation A: neutral greys (no warm tint) and one blue.
 const SIGNAL: Palette = Palette {
-    bg: ("#F6F5F1", "#0A0A0C"),
-    surface: ("#FFFFFF", "#16171A"),
-    sunken: ("#EAE7E0", "#111114"),
-    text: ("#15161A", "#EFEDE7"),
-    muted: ("#4F5159", "#A3A5AB"),
+    bg: ("#FFFFFF", "#17181C"),
+    surface: ("#FFFFFF", "#202126"),
+    sunken: ("#F4F4F4", "#1C1D22"),
+    text: ("#0D0D0D", "#ECECEC"),
+    muted: ("#5D5D5D", "#A6A8AE"),
     accent: ("#1D4ED8", "#8FB0FF"),
     on_accent: ("#FFFFFF", "#0B1226"),
     dot: ("#3F6FF5", "#3F6FF5"),
@@ -335,23 +335,23 @@ const SIGNAL: Palette = Palette {
 
 /// B, as the desktop has it now: steel blue, a grey dot.
 const STEEL: Palette = Palette {
-    bg: ("#F6F5F1", "#0A0A0C"),
-    surface: ("#FFFFFF", "#141417"),
-    sunken: ("#ECEBE6", "#111114"),
-    text: ("#15161A", "#EFEDE7"),
+    bg: ("#FFFFFF", "#17181C"),
+    surface: ("#FFFFFF", "#202126"),
+    sunken: ("#F4F4F4", "#1C1D22"),
+    text: ("#0D0D0D", "#ECECEC"),
     muted: ("#5E6068", "#8A8C93"),
     accent: ("#2E5C8A", "#B4CDE6"),
-    on_accent: ("#F6F5F1", "#0A0A0C"),
+    on_accent: ("#FFFFFF", "#17181C"),
     dot: ("#7F8591", "#8A909B"),
 };
 
 /// The site's own, as it was before T-144.
 const SITE: Palette = Palette {
-    bg: ("#FAF8F4", "#121211"),
-    surface: ("#F0EDE6", "#1B1B19"),
-    sunken: ("#EAE6DD", "#262623"),
-    text: ("#1A1A17", "#F2EFE8"),
-    muted: ("#57544C", "#A9A59B"),
+    bg: ("#FFFFFF", "#17181C"),
+    surface: ("#F9F9F9", "#202126"),
+    sunken: ("#F4F4F4", "#27282E"),
+    text: ("#0D0D0D", "#ECECEC"),
+    muted: ("#5D5D5D", "#A6A8AE"),
     accent: ("#1D4ED8", "#8FB0FF"),
     on_accent: ("#FFFFFF", "#0B1226"),
     dot: ("#1D4ED8", "#8FB0FF"),
@@ -375,7 +375,7 @@ fn tokens(p: &Palette) -> String {
             "accent": { "$value": v(p.accent), "$description": "Links, selection, focus" },
             "onAccent": { "$value": v(p.on_accent), "$description": "Text on a filled accent" },
             "focus": { "$value": if light { "{color.light.accent}" } else { "{color.dark.accent}" } },
-            "line": { "$value": if light { "rgba(10,10,12,.14)" } else { "rgba(233,230,223,.14)" }, "$description": "Hairline" }
+            "line": { "$value": if light { "rgba(10,10,12,.14)" } else { "rgba(236,236,236,.14)" }, "$description": "Hairline" }
         })
     };
     let tokens = serde_json::json!({
@@ -646,7 +646,7 @@ fn versions(project: Option<&str>) -> Vec<DesignVersion> {
             v(2, 3, "Search results empty and loading", Some(160), &[Flows]),
             v(3, 6, "Onboarding UI map", Some(142), &[Flows, Guidelines]),
             v(4, 9, "Site tokens renamed to the squad's names", Some(131), &[Tokens, Guidelines]),
-            v(5, 21, "the person: a slightly warmer background", None, &[Tokens]),
+            v(5, 21, "the person: a plain white background", None, &[Tokens]),
             v(6, 40, "Site design tokens, first", Some(98), &[Tokens, Logo, Other]),
         ],
         None => vec![
@@ -698,13 +698,13 @@ Status: **settled v1** — the person picked the recommendation in all four (D1 
 ### 1.2 How to use it
 - **Clear space**: ¼ of the mark's side — nothing comes inside it.
 - **Smallest size**: the mark at 16px. At 16px the dot stays at least 2px.
-- **Background**: on light, letters `#15161A`; on dark, bone `#EFEDE7`. The dot is `#3F6FF5` on both.
+- **Background**: on light, letters `#0D0D0D`; on dark, bone `#EFEDE7` (the mark only). The dot is `#3F6FF5` on both.
 - **Don't**: recolour the dot or the letter, stretch or slant it, add shadows or gradients, or set it on a photo.
 
 ## 2. Colour
 
 ### 2.1 Principles
-1. **Only two kinds of colour: the brand blue (just one) and the status colours.** Everything else is a warm neutral (bone, void).
+1. **Only two kinds of colour: the brand blue (just one) and the status colours.** Everything else is a neutral grey (no warm tint).
 2. Light and dark use the same **role names**; only the values differ by mode.
 3. Text pairs meet WCAG 2.x AA (4.5:1), graphics 3:1 or more. Colour alone never carries a state.
 
@@ -712,10 +712,10 @@ Status: **settled v1** — the person picked the recommendation in all four (D1 
 
 | Role | Light | Dark | Used for |
 |---|---|---|---|
-| `bg` | `#F6F5F1` | `#0A0A0C` | Page and app background |
-| `surface` | `#FFFFFF` | `#16171A` | Cards and sheets |
-| `text` | `#15161A` | `#EFEDE7` | Body and headings |
-| `muted` | `#4F5159` | `#A3A5AB` | Secondary text |
+| `bg` | `#FFFFFF` | `#17181C` | Page and app background |
+| `surface` | `#FFFFFF` | `#202126` | Cards and sheets |
+| `text` | `#0D0D0D` | `#ECECEC` | Body and headings |
+| `muted` | `#5D5D5D` | `#A6A8AE` | Secondary text |
 | `accent` | `#1D4ED8` | `#8FB0FF` | Links, selection, focus |
 | `dot` | `#3F6FF5` | `#3F6FF5` | The brand dot (logo only) |
 
@@ -763,7 +763,7 @@ const GUIDELINES_WEB: &str = r#"# Site design tokens
 The values the equipe.im site uses. The same names as the squad's design system, only different values.
 
 ## Colour
-- The background is a slightly warmer `#FAF8F4`. Links and buttons are `#1D4ED8`.
+- The background is plain white `#FFFFFF`, cards a light neutral grey `#F9F9F9`. Links and buttons are `#1D4ED8`.
 
 ## Type
 - Inter (self-hosted), with a face for each script. H1 56/1.05, body 18/1.6.

@@ -360,12 +360,12 @@ pub fn sheet_html(palettes: &[Palette], fonts: Option<(&str, &str)>, pictures: &
     format!(
         r#"<!doctype html><html lang="{code}"><meta charset="utf-8"><title>{title}</title>{link}
 <style>
-*{{box-sizing:border-box}}body{{margin:0;padding:32px;background:#F4F3EF;color:#16171A;font:13px/1.45 system-ui,-apple-system,sans-serif}}
-h1{{font-size:22px;margin:0 0 20px}}h2{{font-size:18px;margin:0 0 8px}}section{{margin:0 0 36px;padding-bottom:28px;border-bottom:1px solid #DAD8D2}}
+*{{box-sizing:border-box}}body{{margin:0;padding:32px;background:#F4F4F4;color:#0D0D0D;font:13px/1.45 system-ui,-apple-system,sans-serif}}
+h1{{font-size:22px;margin:0 0 20px}}h2{{font-size:18px;margin:0 0 8px}}section{{margin:0 0 36px;padding-bottom:28px;border-bottom:1px solid #DCDCDC}}
 .sws{{display:flex;gap:14px;flex-wrap:wrap;margin:0 0 12px}}.sw{{display:flex;align-items:center;gap:6px}}.sw i{{width:22px;height:22px;border-radius:4px;border:1px solid #0002;display:inline-block}}.sw code{{color:#5C5E66}}
 .note{{color:#5C5E66;margin:0 0 10px}}.pair{{display:grid;grid-template-columns:1fr 1fr 300px;gap:16px;align-items:start}}figure{{margin:0}}figcaption{{color:#5C5E66;margin-top:4px}}
-table{{border-collapse:collapse;width:100%}}th,td{{text-align:left;padding:5px 6px;border-bottom:1px solid #DAD8D2;font-weight:400}}td{{white-space:nowrap}}td.ok{{color:#1B6B3A}}td.no{{color:#B3261E;font-weight:600}}
-.page{{width:100%;border:1px solid #DAD8D2;border-radius:6px;display:block}}
+table{{border-collapse:collapse;width:100%}}th,td{{text-align:left;padding:5px 6px;border-bottom:1px solid #DCDCDC;font-weight:400}}td{{white-space:nowrap}}td.ok{{color:#1B6B3A}}td.no{{color:#B3261E;font-weight:600}}
+.page{{width:100%;border:1px solid #DCDCDC;border-radius:6px;display:block}}
 .tpl{{background:var(--bg);color:var(--text);font-family:var(--body);padding:18px 20px;border-radius:8px;border:1px solid #0001}}
 .tpl nav{{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px}}.tpl .mark{{width:22px;height:22px;border-radius:6px;background:var(--text)}}.tpl .links a{{margin-left:14px}}
 .tpl h3{{font-family:var(--head);font-size:26px;line-height:1.15;margin:0 0 8px;font-weight:650}}.tpl .lede{{margin:0 0 14px;font-size:14px;opacity:.85}}

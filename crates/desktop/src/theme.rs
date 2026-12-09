@@ -113,31 +113,31 @@ impl Palette {
 
     fn dark() -> Self {
         Self {
-            // One warm neutral (the brand's Bone) throughout. The reading
-            // surface sits a step off black — the brand's Void glares under
-            // long text and leaves no room for layers — and the sidebar a
-            // step behind it.
-            bg: rgb(0x151513),
-            side: rgb(0x100F0E),
-            side_hover: rgb(0x1C1C1A),
-            side_sel: rgb(0x272624),
+            // Neutral greys, no warm tint: the cloud app's soft zinc base
+            // (equipe-cloud runtime/agent/theme.js DARK). The reading surface
+            // sits a step off black — the brand's Void glares under long text
+            // and leaves no room for layers — and the sidebar a step behind it.
+            bg: rgb(0x17181C),
+            side: rgb(0x111216),
+            side_hover: rgb(0x1C1D22),
+            side_sel: rgb(0x27282E),
             wash: rgba(0xFFFFFF12),
-            text: rgb(0xF3F0E9),
-            prose: rgb(0xE5E2DB),
-            text2: rgb(0xCCC8C2),
+            text: rgb(0xECECEC),
+            prose: rgb(0xE3E3E3),
+            text2: rgb(0xCBCBCB),
             // At least 4.5:1 (WCAG AA, small text) on every surface it sits
             // on, the selected sidebar row and the popover included.
-            muted: rgb(0xA2A09A),
+            muted: rgb(0xA6A8AE),
             hair: rgba(0xFFFFFF1A),
             // The one colour, the cool rim: deep enough to stand apart from
             // the words, not a pastel that reads as faded text.
             accent: rgb(0x7EB8F3),
             accent_bg: rgba(0x7EB8F31F),
-            code_bg: rgb(0x1B1A19),
-            raised: rgb(0x1F1E1C),
-            primary: rgb(0xECEAE4),
-            on_primary: rgb(0x151513),
-            on_accent: rgb(0x151513),
+            code_bg: rgb(0x1C1D22),
+            raised: rgb(0x202126),
+            primary: rgb(0xECECEC),
+            on_primary: rgb(0x17181C),
+            on_accent: rgb(0x17181C),
             amber: rgb(0xEABA67),
             // What waits on the person: clear, not peach — filled once (the
             // sidebar's total, a number in it), a dot beside the words and
@@ -151,27 +151,31 @@ impl Palette {
 
     fn light() -> Self {
         Self {
-            bg: rgb(0xFAF9F6),
-            side: rgb(0xF3F2EF),
-            side_hover: rgb(0xEEEDE8),
-            side_sel: rgb(0xE7E6E1),
+            // ChatGPT-like neutral white, no ivory or warm tint (owner,
+            // 2026-12-10): the cloud app's light tokens (equipe-cloud
+            // runtime/agent/theme.js LIGHT). Cards are white on the white page
+            // and carry their edge with the hairline.
+            bg: rgb(0xFFFFFF),
+            side: rgb(0xF9F9F9),
+            side_hover: rgb(0xECECEC),
+            side_sel: rgb(0xE3E3E3),
             wash: rgba(0x0000000C),
-            text: rgb(0x181713),
-            prose: rgb(0x24231F),
-            text2: rgb(0x45443E),
-            muted: rgb(0x62605A),
+            text: rgb(0x0D0D0D),
+            prose: rgb(0x1A1A1A),
+            text2: rgb(0x363636),
+            muted: rgb(0x5D5D5D),
             hair: rgba(0x0000001A),
             accent: rgb(0x2160AB),
             accent_bg: rgba(0x2160AB14),
-            code_bg: rgb(0xF2F1ED),
+            code_bg: rgb(0xF4F4F4),
             raised: rgb(0xFFFFFF),
-            primary: rgb(0x181713),
-            on_primary: rgb(0xFAF9F6),
-            on_accent: rgb(0xFAF9F6),
+            primary: rgb(0x0D0D0D),
+            on_primary: rgb(0xFFFFFF),
+            on_accent: rgb(0xFFFFFF),
             // Darker than the dark appearance's, to be read as words (a
             // status in the sidebar) at 4.5:1 on any surface.
             amber: rgb(0x865901),
-            orange: rgb(0xB83A0B),
+            orange: rgb(0xB6390B),
             red: rgb(0xAA2A27),
             // OKLCH 0.49, 0.12: 4.5:1 even on the selected sidebar row.
             members: [0x835600, 0x943C6B, 0x0065A4, 0x0D7435, 0x674EA1, 0x006F68, 0x984500, 0x5F6700].map(rgb),
@@ -368,26 +372,26 @@ impl Palette {
 
     /// What floats over the window: menus, popovers, the jump button.
     pub fn popover(&self) -> Rgba {
-        if self.is_dark() { rgb(0x252422) } else { rgb(0xFFFFFF) }
+        if self.is_dark() { rgb(0x27282E) } else { rgb(0xFFFFFF) }
     }
 
     /// A popover under the pointer: a step from it, and as solid — a
     /// floating control is never see-through to what scrolls beneath.
     pub fn popover_hover(&self) -> Rgba {
-        if self.is_dark() { rgb(0x2F2E2B) } else { rgb(0xF2F1EE) }
+        if self.is_dark() { rgb(0x32333A) } else { rgb(0xF4F4F4) }
     }
 
     /// A tooltip: a small dark chip in either appearance.
     pub fn tip_bg(&self) -> Rgba {
-        if self.is_dark() { rgb(0x2F2E2C) } else { rgb(0x232220) }
+        if self.is_dark() { rgb(0x32333A) } else { rgb(0x232323) }
     }
 
     pub fn tip_text(&self) -> Rgba {
-        rgb(0xF3F0E9)
+        rgb(0xECECEC)
     }
 
     pub fn tip_muted(&self) -> Rgba {
-        rgb(0xA9A7A1)
+        rgb(0xA8A8A8)
     }
 
     /// All good: the green of the members' palette, one lightness for both appearances' text.
@@ -408,12 +412,12 @@ impl Palette {
 
     /// The main button under the pointer: a step lighter (dark) or softer (light).
     pub fn primary_hover(&self) -> Rgba {
-        if self.is_dark() { rgb(0xFFFFFF) } else { rgb(0x2C2B27) }
+        if self.is_dark() { rgb(0xFFFFFF) } else { rgb(0x2B2B2B) }
     }
 
     /// The main button held down: a step deeper.
     pub fn primary_press(&self) -> Rgba {
-        if self.is_dark() { rgb(0xD6D3CC) } else { rgb(0x050504) }
+        if self.is_dark() { rgb(0xD4D4D4) } else { rgb(0x050505) }
     }
 
     /// A key hint inside the main button (⌘↵): the label's colour, held back.
@@ -433,12 +437,12 @@ impl Palette {
 
     /// A switch that is off: a neutral track, a step off the card.
     pub fn switch_off(&self) -> Rgba {
-        if self.is_dark() { rgb(0x42413E) } else { rgb(0xC9C7C2) }
+        if self.is_dark() { rgb(0x42434A) } else { rgb(0xC8C8C8) }
     }
 
     /// The switch's knob, in either state.
     pub fn knob(&self) -> Rgba {
-        if self.is_dark() { rgb(0xF3F0E9) } else { rgb(0xFFFFFF) }
+        if self.is_dark() { rgb(0xECECEC) } else { rgb(0xFFFFFF) }
     }
 }
 
@@ -530,25 +534,26 @@ mod tests {
         }
         assert!(lightness(p.side) < lightness(p.side_hover) && lightness(p.side_hover) < lightness(p.side_sel));
         let p = Palette::new(WindowAppearance::Light);
-        assert!(lightness(p.side) < lightness(p.bg) && lightness(p.bg) < lightness(p.raised));
+        assert!(lightness(p.side) < lightness(p.bg) && lightness(p.bg) <= lightness(p.raised));
         assert!(lightness(p.side_sel) < lightness(p.side_hover) && lightness(p.side_hover) < lightness(p.side));
     }
 
-    /// Every neutral, surface or ink, leans the same warm way (the brand's
-    /// Bone), never the cool blue-grey some of them had.
+    /// No neutral, surface or ink, leans warm (ivory, beige, the old Bone):
+    /// light mode is neutral white and grey, dark mode the cloud app's soft
+    /// zinc, so the desktop and the cloud look the same (owner, 2026-12-10).
     #[test]
-    fn the_neutrals_share_one_warm_hue() {
+    fn no_neutral_leans_warm() {
         for appearance in [WindowAppearance::Dark, WindowAppearance::Light] {
             let p = Palette::new(appearance);
-            let neutrals = [("bg", p.bg), ("side", p.side), ("side_hover", p.side_hover), ("side_sel", p.side_sel), ("raised", p.raised), ("code_bg", p.code_bg), ("text", p.text), ("prose", p.prose), ("text2", p.text2), ("muted", p.muted), ("tip_bg", p.tip_bg()), ("tip_muted", p.tip_muted()), ("switch_off", p.switch_off())];
+            let neutrals = [("bg", p.bg), ("side", p.side), ("side_hover", p.side_hover), ("side_sel", p.side_sel), ("raised", p.raised), ("code_bg", p.code_bg), ("popover", p.popover()), ("popover_hover", p.popover_hover()), ("text", p.text), ("prose", p.prose), ("text2", p.text2), ("muted", p.muted), ("primary", p.primary), ("on_primary", p.on_primary), ("tip_bg", p.tip_bg()), ("tip_text", p.tip_text()), ("tip_muted", p.tip_muted()), ("switch_off", p.switch_off()), ("knob", p.knob())];
             for (name, c) in neutrals {
                 let hsla = gpui_kit::Hsla::from(c);
-                if hsla.s > 0.01 && c != gpui_kit::rgb(0xFFFFFF) {
-                    let hue = hsla.h * 360.;
-                    assert!((20. ..=100.).contains(&hue), "{name} ({appearance:?}) leans {hue:.0}°");
-                }
+                let hue = hsla.h * 360.;
+                assert!(hsla.s <= 0.01 || !(15. ..=110.).contains(&hue), "{name} ({appearance:?}) leans warm: {hue:.0}° s {:.3}", hsla.s);
             }
         }
+        let light = Palette::new(WindowAppearance::Light);
+        assert_eq!(light.bg, gpui_kit::rgb(0xFFFFFF), "the light page is pure white");
     }
 
     /// Ink comes in even steps — titles, reading text, secondary, muted — and

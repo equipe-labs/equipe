@@ -32,7 +32,7 @@ const OUT: Duration = Duration::from_millis(200);
 
 /// `color.sunken`: the track and the chip's face (the design system's own).
 fn sunken(p: &Palette) -> Rgba {
-    if crate::render::is_dark(p) { rgb(0x111114) } else { rgb(0xEAE7E0) }
+    if crate::render::is_dark(p) { rgb(0x1C1D22) } else { rgb(0xF4F4F4) }
 }
 
 /// The reduced-motion setting; for pictures, `EQUIPE_REDUCE_MOTION` stands in.

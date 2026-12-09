@@ -11,9 +11,9 @@ use std::path::Path;
 pub const WORKING_TICKET: u32 = 412;
 pub const WORKING_TITLE: &str = "Search results — source chips";
 
-const INK: &str = "#1B1B19";
-const LINE: &str = "#1B1B1924";
-const SOFT: &str = "#5B5A5466";
+const INK: &str = "#1B1B1B";
+const LINE: &str = "#1B1B1B24";
+const SOFT: &str = "#5B5B5B66";
 const PAPER: &str = "#FFFFFF";
 const ACCENT: &str = "#1D4ED8";
 
@@ -58,7 +58,7 @@ pub fn seed(repo: &Path, extra: Option<&str>) {
         ("components/button.svg", button(ACCENT, PAPER, None)),
         ("components/button/outline.svg", button(PAPER, INK, Some(LINE))),
         ("components/button/ghost.svg", button("none", INK, None)),
-        ("components/button/disabled.svg", button("#1B1B1914", "#1B1B1966", None)),
+        ("components/button/disabled.svg", button("#1B1B1B14", "#1B1B1B66", None)),
         ("components/evidence-card.svg", evidence_card()),
         ("components/dialog.svg", dialog()),
         ("components/sign-in.svg", sign_in()),
@@ -114,9 +114,9 @@ fn evidence_card() -> String {
         bar(56, 58, 190, 7, SOFT),
         bar(56, 72, 200, 7, SOFT),
         bar(56, 86, 120, 7, SOFT),
-        format!(r##"<rect x="40" y="118" width="108" height="24" rx="12" fill="#1B1B190D" stroke="{LINE}"/><circle cx="54" cy="130" r="6" fill="#E8590C"/>"##),
+        format!(r##"<rect x="40" y="118" width="108" height="24" rx="12" fill="#1B1B1B0D" stroke="{LINE}"/><circle cx="54" cy="130" r="6" fill="#E8590C"/>"##),
         bar(66, 126, 70, 7, INK),
-        bar(40, 158, 240, 6, "#1B1B1914"),
+        bar(40, 158, 240, 6, "#1B1B1B14"),
         bar(40, 158, 176, 6, "#2F9E44"),
     ];
     svg(320, 200, &body.concat())
@@ -133,7 +133,7 @@ fn source_chip() -> String {
 }
 
 fn question_step() -> String {
-    let mut body = vec![bar(30, 24, 260, 6, "#1B1B1914"), bar(30, 24, 104, 6, ACCENT), bar(30, 48, 200, 12, INK)];
+    let mut body = vec![bar(30, 24, 260, 6, "#1B1B1B14"), bar(30, 24, 104, 6, ACCENT), bar(30, 48, 200, 12, INK)];
     for (n, y) in [80u32, 114, 148].into_iter().enumerate() {
         let on = n == 1;
         body.push(format!(r##"<rect x="30" y="{y}" width="260" height="28" rx="8" fill="{PAPER}" stroke="{}" stroke-width="2"/>"##, if on { ACCENT } else { LINE }));
@@ -145,7 +145,7 @@ fn question_step() -> String {
 
 fn dialog() -> String {
     let body = [
-        r##"<rect width="320" height="200" fill="#1B1B1933"/>"##.to_owned(),
+        r##"<rect width="320" height="200" fill="#1B1B1B33"/>"##.to_owned(),
         format!(r##"<rect x="50" y="30" width="220" height="140" rx="14" fill="{PAPER}"/>"##),
         bar(70, 52, 120, 10, INK),
         bar(70, 74, 170, 7, SOFT),
@@ -173,21 +173,21 @@ fn sign_in() -> String {
 fn sheet(cols: u32, rows: u32) -> String {
     let (cw, ch, pad) = (120u32, 64u32, 12u32);
     let (w, h) = (pad + cols * (cw + pad), pad + rows * 2 * (ch + pad));
-    let mut body = vec![format!(r##"<rect width="{w}" height="{h}" fill="#F4F3EF"/>"##)];
+    let mut body = vec![format!(r##"<rect width="{w}" height="{h}" fill="#F4F4F4"/>"##)];
     for r in 0..rows * 2 {
         let dark = r >= rows;
         for c in 0..cols {
             let (x, y) = (pad + c * (cw + pad), pad + r * (ch + pad));
-            body.push(format!(r##"<rect x="{x}" y="{y}" width="{cw}" height="{ch}" rx="8" fill="{}"/>"##, if dark { "#121211" } else { PAPER }));
+            body.push(format!(r##"<rect x="{x}" y="{y}" width="{cw}" height="{ch}" rx="8" fill="{}"/>"##, if dark { "#17181C" } else { PAPER }));
             let fill = match (r % rows, c) {
-                (_, 4) => "#1B1B1926",
+                (_, 4) => "#1B1B1B26",
                 (0, _) => ACCENT,
                 (1, _) => "none",
-                _ => if dark { "#FFFFFF1A" } else { "#1B1B190F" },
+                _ => if dark { "#FFFFFF1A" } else { "#1B1B1B0F" },
             };
             let stroke = if c == 2 { format!(r##" stroke="{ACCENT}" stroke-width="3""##) } else if r % rows == 1 { format!(r##" stroke="{}" stroke-width="2""##, if dark { "#FFFFFF33" } else { LINE }) } else { String::new() };
             body.push(format!(r##"<rect x="{}" y="{}" width="80" height="28" rx="7" fill="{fill}"{stroke}/>"##, x + 20, y + 18));
-            body.push(bar(x + 38, y + 29, 44, 6, if r % rows == 0 && c != 4 { PAPER } else if dark { "#EFEDE7" } else { INK }));
+            body.push(bar(x + 38, y + 29, 44, 6, if r % rows == 0 && c != 4 { PAPER } else if dark { "#ECECEC" } else { INK }));
         }
     }
     svg(w, h, &body.concat())

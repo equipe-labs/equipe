@@ -1060,7 +1060,7 @@ fn swatch(shell: &Shell, system: &DesignSystem, token: &Token, cx: &mut Context<
         let surface = contrast::is_surface(token);
         let base = if dark { Color::rgb(0x0A0A0C) } else { Color::WHITE };
         let on = contrast::drawn_on(&system.tokens, token).and_then(|t| values::color(t.value_in(mode.as_deref())).map(|c| (t.leaf().to_owned(), c)));
-        let against = if surface { contrast::text(&system.tokens, mode.as_deref(), if dark { Color::rgb(0xEFEDE7) } else { Color::rgb(0x15161A) }) } else { contrast::background(&system.tokens, mode.as_deref(), base) };
+        let against = if surface { contrast::text(&system.tokens, mode.as_deref(), if dark { Color::rgb(0xECECEC) } else { Color::rgb(0x0D0D0D) }) } else { contrast::background(&system.tokens, mode.as_deref(), base) };
         let what = |ratio: f64| {
             let ratio = format!("{ratio:.2}");
             match &on {
@@ -1384,7 +1384,7 @@ fn checkerboard(dark: bool) -> Arc<Image> {
             let _ = board.write_to(&mut out, image::ImageFormat::Png);
             Arc::new(Image::from_bytes(ImageFormat::Png, out.into_inner()))
         };
-        [make(0xFFFFFF, 0xEFEEEA), make(0x26272B, 0x1E1F22)]
+        [make(0xFFFFFF, 0xEEEEEE), make(0x26272B, 0x1E1F22)]
     });
     boards[usize::from(dark)].clone()
 }
