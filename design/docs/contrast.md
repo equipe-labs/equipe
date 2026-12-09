@@ -15,13 +15,15 @@ The disabled state (`opacity.disabled` 0.4) is a WCAG 1.4.3 exception and is lef
 | `muted` #5D5D5D | `surface` #FFFFFF | 6.58:1 | 4.5:1 | ✅ | secondary text·placeholder on card/field |
 | `muted` #5D5D5D | `raised` #FFFFFF | 6.58:1 | 4.5:1 | ✅ | secondary text on sheet |
 | `muted` #5D5D5D | `sunken` #F4F4F4 | 5.99:1 | 4.5:1 | ✅ | secondary text on pressed surface (neutral badge) |
-| `accent` #2160AB | `bg` #FFFFFF | 6.31:1 | 4.5:1 | ✅ | link·text button on page |
-| `accent` #2160AB | `surface` #FFFFFF | 6.31:1 | 4.5:1 | ✅ | link on card |
-| `accent` #2160AB | `raised` #FFFFFF | 6.31:1 | 4.5:1 | ✅ | link on sheet |
-| `accent` #2160AB | `surface` + `accent-bg` #EEF3F8 | 5.64:1 | 4.5:1 | ✅ | selected chip·row text (accent on accent-bg) |
-| `text` #0D0D0D | `surface` + `accent-bg` #EEF3F8 | 17.35:1 | 4.5:1 | ✅ | selected row body text |
-| `muted` #5D5D5D | `surface` + `accent-bg` #EEF3F8 | 5.88:1 | 4.5:1 | ✅ | selected row secondary text |
-| `on-accent` #FFFFFF | `accent` #2160AB | 6.31:1 | 4.5:1 | ✅ | filled brand button text (web marketing) |
+| `accent` #2550D6 | `bg` #FFFFFF | 6.57:1 | 4.5:1 | ✅ | link·text button on page |
+| `accent` #2550D6 | `surface` #FFFFFF | 6.57:1 | 4.5:1 | ✅ | link on card |
+| `accent` #2550D6 | `raised` #FFFFFF | 6.57:1 | 4.5:1 | ✅ | link on sheet |
+| `accent` #2550D6 | `surface` + `accent-bg` #EFF2FD | 5.88:1 | 4.5:1 | ✅ | selected chip·row text (accent on accent-bg) |
+| `text` #0D0D0D | `surface` + `accent-bg` #EFF2FD | 17.40:1 | 4.5:1 | ✅ | selected row body text |
+| `muted` #5D5D5D | `surface` + `accent-bg` #EFF2FD | 5.89:1 | 4.5:1 | ✅ | selected row secondary text |
+| `on-accent` #FFFFFF | `accent-fill` #2F5BEA | 5.52:1 | 4.5:1 | ✅ | filled accent text (brand button, badge) |
+| `accent-fill` #2F5BEA | `bg` #FFFFFF | 5.52:1 | info | ℹ️ | solid accent fill on page (badge, button): identified by its label, on-accent above |
+| `accent-fill` #2F5BEA | `surface` #FFFFFF | 5.52:1 | info | ℹ️ | solid accent fill on card (badge, button): identified by its label |
 | `on-action` #FFFFFF | `action` #0D0D0D | 19.44:1 | 4.5:1 | ✅ | primary button text |
 | `on-action` #FFFFFF | `action-hover` #2B2B2B | 14.16:1 | 4.5:1 | ✅ | primary button hover |
 | `on-action` #FFFFFF | `action-pressed` #050505 | 20.38:1 | 4.5:1 | ✅ | primary button pressed |
@@ -33,7 +35,7 @@ The disabled state (`opacity.disabled` 0.4) is a WCAG 1.4.3 exception and is lef
 | `text` #0D0D0D | `surface` + `hover` #F3F3F3 | 17.52:1 | 4.5:1 | ✅ | text on row hover inside a card |
 | `muted` #5D5D5D | `surface` + `hover` #F3F3F3 | 5.93:1 | 4.5:1 | ✅ | secondary text on row hover |
 | `text` #0D0D0D | `bg` + `pressed` #E7E7E7 | 15.72:1 | 4.5:1 | ✅ | text on pressed row |
-| `accent` #2160AB | `bg` + `pressed` #E7E7E7 | 5.11:1 | 4.5:1 | ✅ | pressed text button |
+| `accent` #2550D6 | `bg` + `pressed` #E7E7E7 | 5.31:1 | 4.5:1 | ✅ | pressed text button |
 | `ok` #1F6B33 | `bg` #FFFFFF | 6.54:1 | 4.5:1 | ✅ | done text on page |
 | `work` #865901 | `bg` #FFFFFF | 6.10:1 | 4.5:1 | ✅ | in-progress text on page |
 | `wait` #B6390B | `bg` #FFFFFF | 5.87:1 | 4.5:1 | ✅ | your-turn text on page |
@@ -54,20 +56,20 @@ The disabled state (`opacity.disabled` 0.4) is a WCAG 1.4.3 exception and is lef
 | `wait` #B6390B | `bg` + `wait-bg` #F9EFEC | 5.21:1 | 4.5:1 | ✅ | badge wait (on page) |
 | `err` #AA2A27 | `bg` + `err-bg` #F8EEEE | 6.03:1 | 4.5:1 | ✅ | badge·banner err (on page) |
 | `on-inverse` #FFFFFF | `inverse` #0D0D0D | 19.44:1 | 4.5:1 | ✅ | toast text |
-| `inverse-accent` #7EB8F3 | `inverse` #0D0D0D | 9.29:1 | 4.5:1 | ✅ | toast action |
-| `focus` #2160AB | `bg` #FFFFFF | 6.31:1 | 3:1 | ✅ | focus ring on page |
-| `focus` #2160AB | `surface` #FFFFFF | 6.31:1 | 3:1 | ✅ | focus ring on card |
-| `focus` #2160AB | `raised` #FFFFFF | 6.31:1 | 3:1 | ✅ | focus ring on sheet |
-| `focus` #2160AB | `sunken` #F4F4F4 | 5.74:1 | 3:1 | ✅ | focus ring on pressed surface |
+| `inverse-accent` #7099FE | `inverse` #0D0D0D | 7.10:1 | 4.5:1 | ✅ | toast action |
+| `focus` #2F5BEA | `bg` #FFFFFF | 5.52:1 | 3:1 | ✅ | focus ring on page |
+| `focus` #2F5BEA | `surface` #FFFFFF | 5.52:1 | 3:1 | ✅ | focus ring on card |
+| `focus` #2F5BEA | `raised` #FFFFFF | 5.52:1 | 3:1 | ✅ | focus ring on sheet |
+| `focus` #2F5BEA | `sunken` #F4F4F4 | 5.02:1 | 3:1 | ✅ | focus ring on pressed surface |
 | `border-strong` #858585 | `bg` #FFFFFF | 3.69:1 | 3:1 | ✅ | field·secondary button border on page |
 | `border-strong` #858585 | `surface` #FFFFFF | 3.69:1 | 3:1 | ✅ | field border on card |
 | `border-strong` #858585 | `raised` #FFFFFF | 3.69:1 | 3:1 | ✅ | sheet handle·field on sheet |
-| `accent` #2160AB | `surface` + `accent-bg` #EEF3F8 | 5.64:1 | 3:1 | ✅ | selected chip border |
+| `accent` #2550D6 | `surface` + `accent-bg` #EFF2FD | 5.88:1 | 3:1 | ✅ | selected chip border |
 | `wait` #B6390B | `surface` #FFFFFF | 5.87:1 | 3:1 | ✅ | decision card border (wait) |
 | `err` #AA2A27 | `surface` #FFFFFF | 6.84:1 | 3:1 | ✅ | error field border |
-| `dot` #3F6FF5 | `bg` #FFFFFF | 4.37:1 | 3:1 | ✅ | brand dot on page (graphic·logo only) |
-| `dot` #3F6FF5 | `surface` #FFFFFF | 4.37:1 | 3:1 | ✅ | brand dot on card |
-| `dot` #3F6FF5 | `raw.neutral.950` #0A0A0C | 4.52:1 | 3:1 | ✅ | brand dot on icon tile (void) |
+| `dot` #2F5BEA | `bg` #FFFFFF | 5.52:1 | 3:1 | ✅ | brand dot on page (graphic·logo only) |
+| `dot` #2F5BEA | `surface` #FFFFFF | 5.52:1 | info | ℹ️ | brand dot on card (logo, exempt under WCAG 1.4.11: equipe blue is 2.9:1 on the dark card) |
+| `dot` #2F5BEA | `raw.neutral.950` #0A0A0C | 3.58:1 | 3:1 | ✅ | brand dot on icon tile (void) |
 | `prose` #1A1A1A | `bg` #FFFFFF | 17.40:1 | 4.5:1 | ✅ | reading text on page |
 | `prose` #1A1A1A | `raised` #FFFFFF | 17.40:1 | 4.5:1 | ✅ | reading text on card |
 | `text-soft` #363636 | `bg` #FFFFFF | 12.08:1 | 4.5:1 | ✅ | text-soft on page |
@@ -89,11 +91,12 @@ The disabled state (`opacity.disabled` 0.4) is a WCAG 1.4.3 exception and is lef
 | `wait` #B6390B | `side-selected` #E3E3E3 | 4.57:1 | 4.5:1 | ✅ | wait status on side-selected |
 | `err` #AA2A27 | `side` #F9F9F9 | 6.50:1 | 4.5:1 | ✅ | err status on side |
 | `err` #AA2A27 | `side-selected` #E3E3E3 | 5.33:1 | 4.5:1 | ✅ | err status on side-selected |
-| `accent` #2160AB | `side` #F9F9F9 | 6.00:1 | 4.5:1 | ✅ | accent status on side |
-| `accent` #2160AB | `side-selected` #E3E3E3 | 4.92:1 | 4.5:1 | ✅ | accent status on side-selected |
+| `accent` #2550D6 | `side` #F9F9F9 | 6.24:1 | 4.5:1 | ✅ | accent status on side |
+| `accent` #2550D6 | `side-selected` #E3E3E3 | 5.12:1 | 4.5:1 | ✅ | accent status on side-selected |
 | `on-tooltip` #ECECEC | `tooltip` #232323 | 13.30:1 | 4.5:1 | ✅ | tooltip text |
 | `on-tooltip-muted` #A8A8A8 | `tooltip` #232323 | 6.61:1 | 4.5:1 | ✅ | tooltip key hint |
-| `switch-knob` #FFFFFF | `switch-on` #2160AB | 6.31:1 | 3:1 | ✅ | switch knob on the on track |
+| `switch-knob` #FFFFFF | `switch-on` #2F5BEA | 5.52:1 | 3:1 | ✅ | switch knob on the on track |
+| `switch-on` #2F5BEA | `surface` #FFFFFF | 5.52:1 | 3:1 | ✅ | switch on track on card |
 | `member-0` #835600 | `bg` #FFFFFF | 6.37:1 | 4.5:1 | ✅ | member colour 0 as words on bg |
 | `member-0` #835600 | `side-selected` #E3E3E3 | 4.96:1 | 4.5:1 | ✅ | member colour 0 as words on side-selected |
 | `member-1` #943C6B | `bg` #FFFFFF | 6.74:1 | 4.5:1 | ✅ | member colour 1 as words on bg |
@@ -123,13 +126,15 @@ The disabled state (`opacity.disabled` 0.4) is a WCAG 1.4.3 exception and is lef
 | `muted` #A6A8AE | `surface` #202126 | 6.76:1 | 4.5:1 | ✅ | secondary text·placeholder on card/field |
 | `muted` #A6A8AE | `raised` #202126 | 6.76:1 | 4.5:1 | ✅ | secondary text on sheet |
 | `muted` #A6A8AE | `sunken` #1C1D22 | 7.08:1 | 4.5:1 | ✅ | secondary text on pressed surface (neutral badge) |
-| `accent` #7EB8F3 | `bg` #17181C | 8.48:1 | 4.5:1 | ✅ | link·text button on page |
-| `accent` #7EB8F3 | `surface` #202126 | 7.68:1 | 4.5:1 | ✅ | link on card |
-| `accent` #7EB8F3 | `raised` #202126 | 7.68:1 | 4.5:1 | ✅ | link on sheet |
-| `accent` #7EB8F3 | `surface` + `accent-bg` #2B333F | 6.06:1 | 4.5:1 | ✅ | selected chip·row text (accent on accent-bg) |
-| `text` #ECECEC | `surface` + `accent-bg` #2B333F | 10.73:1 | 4.5:1 | ✅ | selected row body text |
-| `muted` #A6A8AE | `surface` + `accent-bg` #2B333F | 5.33:1 | 4.5:1 | ✅ | selected row secondary text |
-| `on-accent` #17181C | `accent` #7EB8F3 | 8.48:1 | 4.5:1 | ✅ | filled brand button text (web marketing) |
+| `accent` #7099FE | `bg` #17181C | 6.48:1 | 4.5:1 | ✅ | link·text button on page |
+| `accent` #7099FE | `surface` #202126 | 5.87:1 | 4.5:1 | ✅ | link on card |
+| `accent` #7099FE | `raised` #202126 | 5.87:1 | 4.5:1 | ✅ | link on sheet |
+| `accent` #7099FE | `surface` + `accent-bg` #242F55 | 4.77:1 | 4.5:1 | ✅ | selected chip·row text (accent on accent-bg) |
+| `text` #ECECEC | `surface` + `accent-bg` #242F55 | 11.05:1 | 4.5:1 | ✅ | selected row body text |
+| `muted` #A6A8AE | `surface` + `accent-bg` #242F55 | 5.49:1 | 4.5:1 | ✅ | selected row secondary text |
+| `on-accent` #FFFFFF | `accent-fill` #2F5BEA | 5.52:1 | 4.5:1 | ✅ | filled accent text (brand button, badge) |
+| `accent-fill` #2F5BEA | `bg` #17181C | 3.21:1 | info | ℹ️ | solid accent fill on page (badge, button): identified by its label, on-accent above |
+| `accent-fill` #2F5BEA | `surface` #202126 | 2.91:1 | info | ℹ️ | solid accent fill on card (badge, button): identified by its label |
 | `on-action` #17181C | `action` #ECECEC | 15.02:1 | 4.5:1 | ✅ | primary button text |
 | `on-action` #17181C | `action-hover` #FFFFFF | 17.74:1 | 4.5:1 | ✅ | primary button hover |
 | `on-action` #17181C | `action-pressed` #D4D4D4 | 11.97:1 | 4.5:1 | ✅ | primary button pressed |
@@ -140,8 +145,8 @@ The disabled state (`opacity.disabled` 0.4) is a WCAG 1.4.3 exception and is lef
 | `text` #ECECEC | `bg` + `hover` #27282C | 12.42:1 | 4.5:1 | ✅ | text on row hover |
 | `text` #ECECEC | `surface` + `hover` #303135 | 11.04:1 | 4.5:1 | ✅ | text on row hover inside a card |
 | `muted` #A6A8AE | `surface` + `hover` #303135 | 5.49:1 | 4.5:1 | ✅ | secondary text on row hover |
-| `text` #ECECEC | `bg` + `pressed` #38393C | 9.82:1 | 4.5:1 | ✅ | text on pressed row |
-| `accent` #7EB8F3 | `bg` + `pressed` #38393C | 5.55:1 | 4.5:1 | ✅ | pressed text button |
+| `text` #ECECEC | `bg` + `pressed` #333438 | 10.51:1 | 4.5:1 | ✅ | text on pressed row |
+| `accent` #7099FE | `bg` + `pressed` #333438 | 4.54:1 | 4.5:1 | ✅ | pressed text button |
 | `ok` #7FCB8E | `bg` #17181C | 9.15:1 | 4.5:1 | ✅ | done text on page |
 | `work` #EABA67 | `bg` #17181C | 9.90:1 | 4.5:1 | ✅ | in-progress text on page |
 | `wait` #FF7A45 | `bg` #17181C | 6.86:1 | 4.5:1 | ✅ | your-turn text on page |
@@ -162,20 +167,20 @@ The disabled state (`opacity.disabled` 0.4) is a WCAG 1.4.3 exception and is lef
 | `wait` #FF7A45 | `bg` + `wait-bg` #332421 | 5.74:1 | 4.5:1 | ✅ | badge wait (on page) |
 | `err` #F2857D | `bg` + `err-bg` #322528 | 5.89:1 | 4.5:1 | ✅ | badge·banner err (on page) |
 | `on-inverse` #17181C | `inverse` #ECECEC | 15.02:1 | 4.5:1 | ✅ | toast text |
-| `inverse-accent` #2160AB | `inverse` #ECECEC | 5.34:1 | 4.5:1 | ✅ | toast action |
-| `focus` #7EB8F3 | `bg` #17181C | 8.48:1 | 3:1 | ✅ | focus ring on page |
-| `focus` #7EB8F3 | `surface` #202126 | 7.68:1 | 3:1 | ✅ | focus ring on card |
-| `focus` #7EB8F3 | `raised` #202126 | 7.68:1 | 3:1 | ✅ | focus ring on sheet |
-| `focus` #7EB8F3 | `sunken` #1C1D22 | 8.04:1 | 3:1 | ✅ | focus ring on pressed surface |
+| `inverse-accent` #2550D6 | `inverse` #ECECEC | 5.56:1 | 4.5:1 | ✅ | toast action |
+| `focus` #4B7BFE | `bg` #17181C | 4.70:1 | 3:1 | ✅ | focus ring on page |
+| `focus` #4B7BFE | `surface` #202126 | 4.26:1 | 3:1 | ✅ | focus ring on card |
+| `focus` #4B7BFE | `raised` #202126 | 4.26:1 | 3:1 | ✅ | focus ring on sheet |
+| `focus` #4B7BFE | `sunken` #1C1D22 | 4.46:1 | 3:1 | ✅ | focus ring on pressed surface |
 | `border-strong` #76777F | `bg` #17181C | 3.98:1 | 3:1 | ✅ | field·secondary button border on page |
 | `border-strong` #76777F | `surface` #202126 | 3.61:1 | 3:1 | ✅ | field border on card |
 | `border-strong` #76777F | `raised` #202126 | 3.61:1 | 3:1 | ✅ | sheet handle·field on sheet |
-| `accent` #7EB8F3 | `surface` + `accent-bg` #2B333F | 6.06:1 | 3:1 | ✅ | selected chip border |
+| `accent` #7099FE | `surface` + `accent-bg` #242F55 | 4.77:1 | 3:1 | ✅ | selected chip border |
 | `wait` #FF7A45 | `surface` #202126 | 6.21:1 | 3:1 | ✅ | decision card border (wait) |
 | `err` #F2857D | `surface` #202126 | 6.45:1 | 3:1 | ✅ | error field border |
-| `dot` #3F6FF5 | `bg` #17181C | 4.06:1 | 3:1 | ✅ | brand dot on page (graphic·logo only) |
-| `dot` #3F6FF5 | `surface` #202126 | 3.68:1 | 3:1 | ✅ | brand dot on card |
-| `dot` #3F6FF5 | `raw.neutral.950` #0A0A0C | 4.52:1 | 3:1 | ✅ | brand dot on icon tile (void) |
+| `dot` #2F5BEA | `bg` #17181C | 3.21:1 | 3:1 | ✅ | brand dot on page (graphic·logo only) |
+| `dot` #2F5BEA | `surface` #202126 | 2.91:1 | info | ℹ️ | brand dot on card (logo, exempt under WCAG 1.4.11: equipe blue is 2.9:1 on the dark card) |
+| `dot` #2F5BEA | `raw.neutral.950` #0A0A0C | 3.58:1 | 3:1 | ✅ | brand dot on icon tile (void) |
 | `prose` #E3E3E3 | `bg` #17181C | 13.82:1 | 4.5:1 | ✅ | reading text on page |
 | `prose` #E3E3E3 | `raised` #202126 | 12.52:1 | 4.5:1 | ✅ | reading text on card |
 | `text-soft` #CBCBCB | `bg` #17181C | 10.93:1 | 4.5:1 | ✅ | text-soft on page |
@@ -197,11 +202,12 @@ The disabled state (`opacity.disabled` 0.4) is a WCAG 1.4.3 exception and is lef
 | `wait` #FF7A45 | `side-selected` #27282E | 5.68:1 | 4.5:1 | ✅ | wait status on side-selected |
 | `err` #F2857D | `side` #111216 | 7.51:1 | 4.5:1 | ✅ | err status on side |
 | `err` #F2857D | `side-selected` #27282E | 5.90:1 | 4.5:1 | ✅ | err status on side-selected |
-| `accent` #7EB8F3 | `side` #111216 | 8.95:1 | 4.5:1 | ✅ | accent status on side |
-| `accent` #7EB8F3 | `side-selected` #27282E | 7.02:1 | 4.5:1 | ✅ | accent status on side-selected |
+| `accent` #7099FE | `side` #111216 | 6.84:1 | 4.5:1 | ✅ | accent status on side |
+| `accent` #7099FE | `side-selected` #27282E | 5.37:1 | 4.5:1 | ✅ | accent status on side-selected |
 | `on-tooltip` #ECECEC | `tooltip` #32333A | 10.64:1 | 4.5:1 | ✅ | tooltip text |
 | `on-tooltip-muted` #A8A8A8 | `tooltip` #32333A | 5.29:1 | 4.5:1 | ✅ | tooltip key hint |
-| `switch-knob` #ECECEC | `switch-on` #4378AD | 3.93:1 | 3:1 | ✅ | switch knob on the on track |
+| `switch-knob` #ECECEC | `switch-on` #4B7BFE | 3.20:1 | 3:1 | ✅ | switch knob on the on track |
+| `switch-on` #4B7BFE | `surface` #202126 | 4.26:1 | 3:1 | ✅ | switch on track on card |
 | `member-0` #E3B667 | `bg` #17181C | 9.42:1 | 4.5:1 | ✅ | member colour 0 as words on bg |
 | `member-0` #E3B667 | `side-selected` #27282E | 7.80:1 | 4.5:1 | ✅ | member colour 0 as words on side-selected |
 | `member-1` #F4A0C8 | `bg` #17181C | 9.05:1 | 4.5:1 | ✅ | member colour 1 as words on bg |

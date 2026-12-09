@@ -129,10 +129,11 @@ impl Palette {
             // on, the selected sidebar row and the popover included.
             muted: rgb(0xA6A8AE),
             hair: rgba(0xFFFFFF1A),
-            // The one colour, the cool rim: deep enough to stand apart from
-            // the words, not a pastel that reads as faded text.
-            accent: rgb(0x7EB8F3),
-            accent_bg: rgba(0x7EB8F31F),
+            // equipe blue, the cloud app's dark accent (equipe-cloud
+            // runtime/agent/theme.js DARK accent-text / accent-bg): the brand
+            // lightened just enough for 4.5:1 on every dark layer.
+            accent: rgb(0x7099FE),
+            accent_bg: rgba(0x2F5BEA3D),
             code_bg: rgb(0x1C1D22),
             raised: rgb(0x202126),
             primary: rgb(0xECECEC),
@@ -165,8 +166,11 @@ impl Palette {
             text2: rgb(0x363636),
             muted: rgb(0x5D5D5D),
             hair: rgba(0x0000001A),
-            accent: rgb(0x2160AB),
-            accent_bg: rgba(0x2160AB14),
+            // equipe blue, the cloud app's light accent (theme.js LIGHT
+            // accent-text / accent-bg): the brand's hover shade for words,
+            // 4.5:1 even on the selected sidebar row.
+            accent: rgb(0x2550D6),
+            accent_bg: rgba(0x2F5BEA14),
             code_bg: rgb(0xF4F4F4),
             raised: rgb(0xFFFFFF),
             primary: rgb(0x0D0D0D),
@@ -430,9 +434,11 @@ impl Palette {
         Rgba { a: (self.wash.a * 2.).min(1.), ..self.wash }
     }
 
-    /// A switch that is on: the accent, deep enough to carry a white knob.
+    /// A switch that is on: equipe blue (#2F5BEA) carrying the white knob in
+    /// light; on dark the focus shade (#4B7BFE), since the brand itself is
+    /// under 3:1 on a dark card (design/tokens `switch-on`).
     pub fn switch_on(&self) -> Rgba {
-        if self.is_dark() { rgb(0x4378AD) } else { self.accent }
+        if self.is_dark() { rgb(0x4B7BFE) } else { rgb(0x2F5BEA) }
     }
 
     /// A switch that is off: a neutral track, a step off the card.

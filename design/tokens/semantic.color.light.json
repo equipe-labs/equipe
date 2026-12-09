@@ -56,18 +56,22 @@
     },
     "accent": {
       "$value": "{color.raw.blue.700}",
-      "$description": "links, text buttons, selection, focus"
+      "$description": "links, text buttons, selection (text and icons; solid fills use accent-fill)"
+    },
+    "accent-fill": {
+      "$value": "{color.raw.blue.500}",
+      "$description": "a solid accent fill (brand button, badge, tick) — equipe blue in both appearances, on-accent on it"
     },
     "on-accent": {
-      "$value": "{color.raw.grey.18}",
-      "$description": "text on a filled accent area"
+      "$value": "{color.raw.neutral.0}",
+      "$description": "text on a filled accent area (accent-fill): white in both appearances"
     },
     "accent-bg": {
-      "$value": "{color.raw.alpha.blue700-8}",
+      "$value": "{color.raw.alpha.blue500-8}",
       "$description": "selected row / selected chip tint"
     },
     "focus": {
-      "$value": "{color.raw.blue.700}",
+      "$value": "{color.raw.blue.500}",
       "$description": "focus ring (graphic, 3:1)"
     },
     "dot": {
@@ -135,7 +139,7 @@
       "$description": "tooltip secondary text (a key hint)"
     },
     "switch-on": {
-      "$value": "{color.raw.blue.700}",
+      "$value": "{color.raw.blue.500}",
       "$description": "switch track, on"
     },
     "switch-off": {

@@ -23,10 +23,10 @@ before they read a word.
 | Token        | Hex / value              | Use                                   |
 | ------------ | ------------------------ | ------------------------------------- |
 | Void         | `#0A0A0C`                | background                            |
-| Bone         | `#EFEDE7`                | wordmark, primary text                |
-| Warm grey    | `#CFCCC4`                | secondary text / tagline              |
+| Light        | `#EDEDED`                | wordmark, primary text (neutral; was the warm bone `#EFEDE7`) |
+| Grey         | `#CCCCCC`                | secondary text / tagline              |
 | Muted        | `#7C7E85`                | tracked-caps kickers, captions        |
-| Hairline     | `rgba(233,230,223,.14)`  | frames, rules                         |
+| Hairline     | `rgba(232,232,232,.14)`  | frames, rules                         |
 | Chrome ramp  | `#F6F7F8 → #D2D6DC → #8A909B → #3B4049 → #0B0D11` | metallic objects |
 | Cool rim     | `rgba(180,205,230,.5)`   | the *only* color — a whisper on chrome edges |
 
@@ -41,7 +41,7 @@ System grotesque: **Helvetica Neue** (fallback Arial / system-ui). Two moves onl
   150px). The `.` is a chrome-grey period, the one brand mark.
 - **Editorial caps** — kickers, credits, footers: UPPERCASE, `letter-spacing`
   2.5–3.5px, 13–15px, muted. Set like film/fashion credits.
-- Tagline / body: weight 300, generous size, warm grey.
+- Tagline / body: weight 300, generous size, grey.
 
 ## Motif
 
@@ -71,7 +71,7 @@ system" without being a literal diagram. Always paired with:
     --screenshot="$PWD/demo/social-card.png" "file://$PWD/demo/social-card.html"
   ```
 - `demo/avatar.html` → `demo/render-avatar.sh` renders `demo/avatar.png` (1024×1024),
-  the org avatar: a **label** — bone ground, a black lowercase **e** and its
+  the org avatar: a **label** — neutral light ground (`#EDEDED`), a black lowercase **e** and its
   chrome-grey period. The wordmark reduced to what still reads at 20px; inverted,
   so it stands apart from the dark icons around it on GitHub's light and dark themes.
 - Terminal demo gifs (`demo/*.tape`) inherit the same palette (Dracula-ish dark);

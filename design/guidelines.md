@@ -30,8 +30,8 @@ Source: the brand part (§0–§7) is carried over as is from the T-144 brand gu
 
 ### 1.1 Construction (per D1①)
 
-- **Mark `e.`**: a void `#0A0A0C` tile + a bone `#EFEDE7` lowercase `e` + the brand dot. App icon·favicon·avatar. Corner radius = 22% of a side (the same as the site tile's 14/64).
-- **Wordmark `equipe.`**: lowercase + dot. Helvetica Neue Bold, tracking −0.04em (BRAND.md's −6px@150px). The dot is a **circle** (diameter ≈ 0.115em), colour `brand.dot` `#3F6FF5`.
+- **Mark `e.`**: a void `#0A0A0C` tile + a neutral `#EDEDED` lowercase `e` (the warm bone `#EFEDE7` until 2026-12-10) + the brand dot. App icon·favicon·avatar. Corner radius = 22% of a side (the same as the site tile's 14/64).
+- **Wordmark `equipe.`**: lowercase + dot. Helvetica Neue Bold, tracking −0.04em (BRAND.md's −6px@150px). The dot is a **circle** (diameter ≈ 0.115em), colour `brand.dot` `#2F5BEA` (equipe blue; `#3F6FF5` until 2026-12-10).
 - **What the dot means**: the site's four dots' "filled dot = the person who leads", reduced to one dot (carrying on the meaning in `equipe-site/design/tokens.md`, T-105). The four dots leave the logo and stay as an illustration in the body.
 - Pictures: `logo-usage.png` ①, in use: `logo-in-use.png`.
 
@@ -44,7 +44,7 @@ Source: the brand part (§0–§7) is carried over as is from the T-144 brand gu
 ### 1.3 Usage rules (`logo-usage.png`)
 - **Clear space**: x = ¼ of the mark's side, for the wordmark ½ of the `e`'s height — nothing comes inside.
 - **Minimum size**: mark 16px, wordmark letter height 16px (≈ 72px wide). At 16px the dot still keeps 2px or more (checked by rendering). Print 8mm / 20mm wide is **a proposal (not checked in print)**.
-- **Backgrounds**: on light backgrounds the letters are `#15161A`, on dark ones bone `#EFEDE7`. The dot is `#3F6FF5` on both (contrast §2.4: light `bg` 4.01:1, void 4.52:1, white 4.37:1 — above the 3:1 graphics threshold).
+- **Backgrounds**: on light backgrounds the letters are `#15161A`, on dark ones `#EDEDED`. The dot is equipe blue `#2F5BEA` on both (white 5.52:1, void 3.58:1, the dark page 3.21:1 — above the 3:1 graphics threshold; 2.91:1 on a dark card, where a logo is exempt).
 - **One-colour version**: one-colour print, Android themed icons, iOS tint → the dot takes the same single colour as the letters.
 - **Don't**: change the dot's or letters' colour, stretch·slant, add shadows·gradients, set it on a blue background·a photo, use another font, replace the `e` with the four dots (the last is the site's current logo — dropped by D1①).
 
@@ -65,7 +65,7 @@ Source: the brand part (§0–§7) is carried over as is from the T-144 brand gu
 ## Brand 2. Colour
 
 ### 2.1 Principles
-1. **Only two kinds of colour: the brand blue (just one) and the semantic colours.** Everything else is neutral grey: no ivory, cream or beige tint in either mode (owner, 2026-12-10). Bone `#EFEDE7` survives only as the mark's letter.
+1. **Only two kinds of colour: the brand blue (just one) and the semantic colours.** Everything else is neutral grey: no ivory, cream or beige tint in either mode (owner, 2026-12-10). The mark's letter is the neutral `#EDEDED` too (the warm bone `#EFEDE7` is gone).
 2. Light and dark use the same **role names**. Only the values differ per mode.
 3. Text pairs meet WCAG 2.x AA (4.5:1), graphics (focus ring·dot·icons) 3:1 or more. A status is never told by colour alone (words·icons with it).
 4. BRAND.md's "no second accent colour" becomes "**one blue** is the only colour (+ semantic colours)" (per D2 A·B. C keeps BRAND.md as is).
@@ -89,10 +89,14 @@ page with neutral grey surfaces, dark mode the cloud app's soft zinc base, the s
 | `prose` | `#1A1A1A` | `#E3E3E3` | reading text — a shade softer than `text` |
 | `text-soft` | `#363636` | `#CBCBCB` | secondary text a step above `muted` |
 | `muted` | `#5D5D5D` | `#A6A8AE` | secondary text·meta |
-| `accent` · `focus` | `#2160AB` | `#7EB8F3` | links·text buttons·selection·focus |
-| `onAccent` | `#FFFFFF` | `#17181C` | text on a filled accent surface |
+| `accent` | `#2550D6` | `#7099FE` | links·text buttons·selection (equipe blue for words: the cloud app's `accent-text`) |
+| `accentFill` | `#2F5BEA` | `#2F5BEA` | a solid accent fill (brand button·badge·tick): equipe blue itself |
+| `onAccent` | `#FFFFFF` | `#FFFFFF` | text on `accentFill` (5.52:1) |
+| `accentBg` | `#2F5BEA` 8% | `#2F5BEA` 24% | selected row·chip tint |
+| `focus` | `#2F5BEA` | `#4B7BFE` | focus ring (3:1 on every layer) |
+| `switchOn` | `#2F5BEA` | `#4B7BFE` | switch track, on (dark uses the focus shade: the brand is 2.91:1 on a dark card) |
 | `action` (hover · pressed) | `#0D0D0D` (`#2B2B2B` · `#050505`) | `#ECECEC` (`#FFFFFF` · `#D4D4D4`) | the main button: the text colour inverted |
-| `dot` | `#3F6FF5` | `#3F6FF5` | **the brand dot** (a logo-only graphic, not a text colour) |
+| `dot` | `#2F5BEA` | `#2F5BEA` | **the brand dot** (a logo-only graphic, not a text colour) |
 | `ok` / `work` / `wait` / `err` | `#1F6B33` / `#865901` / `#B6390B` / `#AA2A27` | `#7FCB8E` / `#EABA67` / `#FF7A45` / `#F2857D` | done / in progress / your turn·waiting for permission / error |
 | `errFill` (hover · pressed) | `#EEE0DE` (`#EBD9D7` · `#E9D2CF`) | `#352728` (`#3C2A2B` · `#442E2E`) | opaque fill behind `err` text — the soft destructive button (Deny) |
 | `tooltip` | `#232323` | `#32333A` | a small dark chip in either mode; text `#ECECEC`, hint `#A8A8A8` |

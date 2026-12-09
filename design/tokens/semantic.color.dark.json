@@ -56,18 +56,22 @@
     },
     "accent": {
       "$value": "{color.raw.blue.300}",
-      "$description": "links, text buttons, selection, focus"
+      "$description": "links, text buttons, selection (text and icons; solid fills use accent-fill)"
+    },
+    "accent-fill": {
+      "$value": "{color.raw.blue.500}",
+      "$description": "a solid accent fill (brand button, badge, tick) — equipe blue in both appearances, on-accent on it"
     },
     "on-accent": {
-      "$value": "{color.raw.grey.805}",
-      "$description": "text on a filled accent area"
+      "$value": "{color.raw.neutral.0}",
+      "$description": "text on a filled accent area (accent-fill): white in both appearances"
     },
     "accent-bg": {
-      "$value": "{color.raw.alpha.blue300-12}",
+      "$value": "{color.raw.alpha.blue500-24}",
       "$description": "selected row / selected chip tint"
     },
     "focus": {
-      "$value": "{color.raw.blue.300}",
+      "$value": "{color.raw.blue.400}",
       "$description": "focus ring (graphic, 3:1)"
     },
     "dot": {
@@ -103,8 +107,8 @@
       "$description": "neutral overlay: pointer over a row / ghost control"
     },
     "pressed": {
-      "$value": "{color.raw.alpha.white-14}",
-      "$description": "neutral overlay: pressed — the hover wash doubled"
+      "$value": "{color.raw.alpha.white-12}",
+      "$description": "neutral overlay: pressed — about the hover wash doubled (12%, so accent text stays 4.5:1)"
     },
     "scrim": {
       "$value": "{color.raw.alpha.black-60}",
@@ -135,8 +139,8 @@
       "$description": "tooltip secondary text (a key hint)"
     },
     "switch-on": {
-      "$value": "{color.raw.blue.600}",
-      "$description": "switch track, on"
+      "$value": "{color.raw.blue.400}",
+      "$description": "switch track, on — the dark focus shade, since equipe blue itself is 2.9:1 on a dark card"
     },
     "switch-off": {
       "$value": "{color.raw.grey.625}",

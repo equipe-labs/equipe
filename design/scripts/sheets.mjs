@@ -159,7 +159,7 @@ const sheets = {
   foundations: () => {
     const groups = {
       'Backgrounds·surfaces': ['bg', 'surface', 'raised', 'sunken'], 'Desktop chrome': ['side', 'side-hover', 'side-selected', 'popover', 'popover-hover', 'tooltip', 'on-tooltip', 'on-tooltip-muted'],
-      'Text': ['text', 'prose', 'text-soft', 'muted'], 'Switch': ['switch-on', 'switch-off', 'switch-knob'], 'Accent': ['accent', 'on-accent', 'accent-bg', 'focus', 'dot'],
+      'Text': ['text', 'prose', 'text-soft', 'muted'], 'Switch': ['switch-on', 'switch-off', 'switch-knob'], 'Accent': ['accent', 'accent-fill', 'on-accent', 'accent-bg', 'focus', 'dot'],
       'Action': ['action', 'on-action', 'action-hover', 'action-pressed', 'hover', 'pressed', 'border-strong', 'line', 'scrim'], 'Status': ['ok', 'work', 'wait', 'err', 'ok-bg', 'work-bg', 'wait-bg', 'err-bg', 'on-err'], 'Inverse': ['inverse', 'on-inverse', 'inverse-accent'],
       'Members·projects': [0, 1, 2, 3, 4, 5, 6, 7].map((i) => `member-${i}`),
     };

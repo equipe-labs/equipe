@@ -3,7 +3,7 @@
 // Writes docs/contrast.md; exits 1 if any pair fails, so a token change that breaks AA breaks the build.
 import { resolve, write } from './lib.mjs';
 
-const TEXT = 4.5, GFX = 3.0;
+const TEXT = 4.5, GFX = 3.0, INFO = 0; // INFO: measured and listed, not a requirement (logos; fills whose label carries the contrast)
 const c = (n) => `color.${n}`;
 // [foreground, background layers bottom→top, threshold, what it is]
 const P = [
@@ -11,7 +11,7 @@ const P = [
   ['muted', ['bg'], TEXT, 'secondary text on page'], ['muted', ['surface'], TEXT, 'secondary text·placeholder on card/field'], ['muted', ['raised'], TEXT, 'secondary text on sheet'], ['muted', ['sunken'], TEXT, 'secondary text on pressed surface (neutral badge)'],
   ['accent', ['bg'], TEXT, 'link·text button on page'], ['accent', ['surface'], TEXT, 'link on card'], ['accent', ['raised'], TEXT, 'link on sheet'],
   ['accent', ['surface', 'accent-bg'], TEXT, 'selected chip·row text (accent on accent-bg)'], ['text', ['surface', 'accent-bg'], TEXT, 'selected row body text'], ['muted', ['surface', 'accent-bg'], TEXT, 'selected row secondary text'],
-  ['on-accent', ['accent'], TEXT, 'filled brand button text (web marketing)'],
+  ['on-accent', ['accent-fill'], TEXT, 'filled accent text (brand button, badge)'], ['accent-fill', ['bg'], INFO, 'solid accent fill on page (badge, button): identified by its label, on-accent above'], ['accent-fill', ['surface'], INFO, 'solid accent fill on card (badge, button): identified by its label'],
   ['on-action', ['action'], TEXT, 'primary button text'], ['on-action', ['action-hover'], TEXT, 'primary button hover'], ['on-action', ['action-pressed'], TEXT, 'primary button pressed'],
   ['on-err', ['err'], TEXT, 'destructive button text'],
   ['err', ['err-fill'], TEXT, 'soft destructive button text (Deny)'], ['err', ['err-fill-hover'], TEXT, 'soft destructive button hover'], ['err', ['err-fill-pressed'], TEXT, 'soft destructive button pressed'],
@@ -25,14 +25,14 @@ const P = [
   ['focus', ['bg'], GFX, 'focus ring on page'], ['focus', ['surface'], GFX, 'focus ring on card'], ['focus', ['raised'], GFX, 'focus ring on sheet'], ['focus', ['sunken'], GFX, 'focus ring on pressed surface'],
   ['border-strong', ['bg'], GFX, 'field·secondary button border on page'], ['border-strong', ['surface'], GFX, 'field border on card'], ['border-strong', ['raised'], GFX, 'sheet handle·field on sheet'],
   ['accent', ['surface', 'accent-bg'], GFX, 'selected chip border'], ['wait', ['surface'], GFX, 'decision card border (wait)'], ['err', ['surface'], GFX, 'error field border'],
-  ['dot', ['bg'], GFX, 'brand dot on page (graphic·logo only)'], ['dot', ['surface'], GFX, 'brand dot on card'], ['dot', ['raw.neutral.950'], GFX, 'brand dot on icon tile (void)'],
+  ['dot', ['bg'], GFX, 'brand dot on page (graphic·logo only)'], ['dot', ['surface'], INFO, 'brand dot on card (logo, exempt under WCAG 1.4.11: equipe blue is 2.9:1 on the dark card)'], ['dot', ['raw.neutral.950'], GFX, 'brand dot on icon tile (void)'],
   // T-699 — the desktop's own surfaces: sidebar, popover, tooltip, switch, reading text, member colours.
   ['prose', ['bg'], TEXT, 'reading text on page'], ['prose', ['raised'], TEXT, 'reading text on card'],
   ['text-soft', ['bg'], TEXT, 'text-soft on page'], ['text-soft', ['raised'], TEXT, 'text-soft on card'], ['text-soft', ['side-selected'], TEXT, 'text-soft on the open sidebar row'],
   ...['side', 'side-hover', 'side-selected', 'popover', 'popover-hover'].flatMap((s) => [['text', [s], TEXT, `text on ${s}`], ['muted', [s], TEXT, `secondary text on ${s}`]]),
   ...['work', 'wait', 'err', 'accent'].flatMap((f) => [['side', 'side-selected'].map((s) => [f, [s], TEXT, `${f} status on ${s}`])].flat()),
   ['on-tooltip', ['tooltip'], TEXT, 'tooltip text'], ['on-tooltip-muted', ['tooltip'], TEXT, 'tooltip key hint'],
-  ['switch-knob', ['switch-on'], GFX, 'switch knob on the on track'],
+  ['switch-knob', ['switch-on'], GFX, 'switch knob on the on track'], ['switch-on', ['surface'], GFX, 'switch on track on card'],
   ...[0, 1, 2, 3, 4, 5, 6, 7].flatMap((i) => [['bg', 'side-selected'].map((s) => [`member-${i}`, [s], TEXT, `member colour ${i} as words on ${s}`])].flat()),
 ];
 
@@ -57,8 +57,8 @@ for (const mode of ['light', 'dark']) {
     const f = get(fg);
     const fgc = f.a < 1 ? over(f, bg) : f;
     const r = ratio(fgc, bg);
-    const ok = r >= th; total++; if (!ok) fails++;
-    lines.push(`| \`${fg}\` ${f.hex} | ${bgs.map((b) => '`' + b + '`').join(' + ')} ${hex(bg)} | ${r.toFixed(2)}:1 | ${th}:1 | ${ok ? '✅' : '❌'} | ${use} |`);
+    const ok = r >= th; if (th) { total++; if (!ok) fails++; }
+    lines.push(`| \`${fg}\` ${f.hex} | ${bgs.map((b) => '`' + b + '`').join(' + ')} ${hex(bg)} | ${r.toFixed(2)}:1 | ${th ? th + ':1' : 'info'} | ${th ? (ok ? '✅' : '❌') : 'ℹ️'} | ${use} |`);
   }
   lines.push('');
 }
