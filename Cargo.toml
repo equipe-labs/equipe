@@ -7,7 +7,7 @@ exclude = ["vendor"]
 [workspace.package]
 edition = "2024"
 license = "MIT"
-version = "0.103.261"
+version = "0.103.262"
 
 [profile.release]
 lto = "thin"
