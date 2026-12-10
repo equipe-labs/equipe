@@ -9,17 +9,24 @@
 //! PM's briefing; the person's message is not shown twice.
 //!
 //! Routing ([`route`]): code turns away what is plainly no edit at once; the
-//! rest is put to a small model off the loop. While it answers (about half a
-//! second, never more than [`route::ROUTER_TIMEOUT`]) the message waits
-//! unshown, and what the person says meanwhile waits behind it; then the
-//! message is shown once, by the lane or by the PM's path exactly as it would
-//! have been, and what waited follows in order. Before the lane starts,
-//! everything that let it is looked at again: the PM still free, the project
-//! still there, not paused, and no engineer building on it.
+//! rest is put to a small model off the loop, with every project of the squad
+//! (it names the one meant; only a squad of one project, or a project on the
+//! screen, needs no name). While it answers (about half a second, never more
+//! than [`route::ROUTER_TIMEOUT`]) the message waits unshown, and what the
+//! person says meanwhile waits behind it, taken in as it came (once) and kept
+//! with the project and screen it was said from; then the message is shown
+//! once, by the lane or by the PM's path exactly as it would have been, and
+//! what waited follows in order. Before the lane starts, everything that let
+//! it is looked at again: the switch, the conversation, the very project
+//! (its folder, not only its name), and that it is free.
 //!
-//! A project the person paused (a pause in force for it, `crate::stops`) or
-//! one an engineer is building on (a code ticket under way on it) is never
-//! the lane's: the lane would land on main beside, or despite, that work.
+//! A project is free for the lane when the person hasn't paused it (no pause
+//! in force for it, `crate::stops`), no engineer is building on it (no code
+//! ticket under way on it, one without a project counting as on the squad's
+//! first) and its state could be read: a failed read is a no. Its name must
+//! be the squad's only one alike in case. While the lane works on a project,
+//! no code ticket of it starts; and right before the change lands on main,
+//! the builder's deploy asks the runtime once more ([`Note::MayLand`]).
 //!
 //! On for hosted teams unless the team's machine turns it off
 //! (`quick_edit::Switch`, `quick_edit::HOSTED_DEFAULT`); nothing here runs for
@@ -34,8 +41,10 @@ use crate::quick_edit::{self as qe, agent, record, route, tools};
 pub(super) struct Lanes {
     /// The request under way, by squad: one at a time per squad.
     running: HashMap<String, Running>,
-    /// A message the router is reading, by squad: the conversation it was said in.
-    routing: HashMap<String, SessionId>,
+    /// A message the router is reading, by squad.
+    routing: HashMap<String, Routing>,
+    /// The last routing's number: a router's answer is for the routing it was asked in.
+    generation: u64,
     /// A question the builder asked in a conversation, waiting for the answer.
     asked: HashMap<SessionId, Asked>,
     /// What the person said meanwhile, in that conversation, in order.
@@ -46,11 +55,26 @@ pub(super) struct Lanes {
     pub(super) now: HashSet<(String, String)>,
 }
 
-/// A message said while the lane worked, and the project its screen showed (as `Command::Submit` has it).
-type Waiting = (String, Option<Option<String>>);
+/// A message said while the lane routed or worked, as it came in: already
+/// taken in (`Runtime::person_said` and the rest), it is only delivered later.
+pub(super) struct Waiting {
+    /// Sent with `Command::SubmitLater`.
+    later: bool,
+    text: String,
+    /// The project it was said about, as it was then (`None`: the whole squad).
+    about: Option<String>,
+    /// Said from the person's phone.
+    phone: bool,
+}
 
 struct Running {
     session: SessionId,
+    project: PathBuf,
+}
+
+struct Routing {
+    session: SessionId,
+    generation: u64,
 }
 
 struct Asked {
@@ -69,6 +93,8 @@ pub(super) enum Note {
     Step { session: SessionId, step: agent::Step },
     Done(Box<Finished>),
     Routed(Box<Routed>),
+    /// The builder's deploy asks whether its change may land on `project` now.
+    MayLand { squad: String, project: PathBuf, reply: oneshot::Sender<Result<(), String>> },
 }
 
 pub(super) struct Finished {
@@ -88,51 +114,76 @@ pub(super) struct Finished {
 pub(super) struct Routed {
     squad: String,
     session: SessionId,
+    generation: u64,
     /// As it was said (the platform's notes in it too).
     text: String,
     /// The person's own words in it.
     words: String,
-    /// The project it was said about, as `Command::Submit` left it (`Runtime::said_about`).
-    about: Option<Option<String>>,
+    /// The project it was said about, as it was then (`None`: the whole squad).
+    about: Option<String>,
+    /// Said from the person's phone.
+    phone: bool,
     id: String,
+    /// The projects the router was shown, as folders, in the order of their names.
+    candidates: Vec<PathBuf>,
     /// Whether the person's earlier quick edits on its project were looked at already (its project was known).
     followed: bool,
     routed: route::Classified,
 }
 
 impl Runtime {
+    /// Whether the lane routes or works in conversation `id` now: what is said there waits behind it.
+    pub(super) fn quick_holds(&self, id: SessionId) -> bool {
+        let Some(squad) = self.sessions.get(&id).and_then(|s| s.squad.as_deref()) else { return false };
+        self.quick.running.get(squad).is_some_and(|r| r.session == id) || self.quick.routing.get(squad).is_some_and(|r| r.session == id)
+    }
+
+    /// Keep what the person said in `id` until the lane is done there; taken in already.
+    pub(super) fn quick_wait(&mut self, id: SessionId, text: String, later: bool) {
+        let about = self.looking_at(id);
+        let phone = self.on_phone;
+        self.quick.queued.entry(id).or_default().push(Waiting { later, text, about, phone });
+    }
+
     /// Whether the lane takes the person's `text`, said in conversation `id`:
     /// it is then under way (or being routed, or waiting behind a request under
-    /// way), and nothing else is to be done with it now.
-    pub(super) fn quick_edit_takes(&mut self, id: SessionId, text: &str, about: Option<Option<String>>) -> bool {
-        if !crate::cost_levers::credits_profile() {
-            return false;
-        }
+    /// way), and nothing else is to be done with it now. `Runtime::said_about`
+    /// as the message left it.
+    pub(super) fn quick_edit_takes(&mut self, id: SessionId, text: &str) -> bool {
         let Some(s) = self.sessions.get(&id) else { return false };
         if !s.is_pm() || s.work.is_some() {
             return false;
         }
         let Some(squad) = s.squad.clone() else { return false };
         // A request under way, or a message being routed: what is said meanwhile in its conversation waits behind it.
-        let lane = self.quick.running.get(&squad).map(|r| r.session).or_else(|| self.quick.routing.get(&squad).copied());
-        if let Some(lane) = lane {
-            if lane == id {
-                self.quick.queued.entry(id).or_default().push((text.to_owned(), about));
-                return true;
-            }
+        if self.quick_holds(id) {
+            self.quick_wait(id, text.to_owned(), false);
+            return true;
+        }
+        if self.quick.running.contains_key(&squad) || self.quick.routing.contains_key(&squad) {
             return false;
         }
-        let Some(s) = self.sessions.get(&id) else { return false };
-        if s.is_working() || s.is_preparing() {
+        let busy = s.is_working() || s.is_preparing();
+        if !crate::cost_levers::credits_profile() || busy || quick_switch() == qe::Switch::Off {
+            // Not the lane's now: a question its builder asked here is no longer waiting for this answer.
+            self.quick.asked.remove(&id);
             return false;
         }
+        let switch = quick_switch();
         let words: String = split_said(text, &self.system_said).into_iter().filter(|(system, _)| !system).map(|(_, part)| part).collect::<Vec<_>>().join("\n\n");
-        let home_dir = std::env::var_os("HOME").map(PathBuf::from);
-        let switch = qe::Switch::read(home_dir.as_deref(), qe::HOSTED_DEFAULT);
-        if switch == qe::Switch::Off {
-            return false;
-        }
-        let projects = self.projects(&squad);
+        let projects = match self.quick_projects(&squad) {
+            Ok(p) if !alike_names(&p) => p,
+            Ok(_) => {
+                crate::daemon_log!("equipe: {squad}: two projects go by one name: the quick-edit lane leaves the message to the PM");
+                self.quick.asked.remove(&id);
+                return false;
+            }
+            Err(e) => {
+                crate::daemon_log!("equipe: {squad}: the quick-edit lane couldn't read the squad's projects ({e}); the PM's");
+                self.quick.asked.remove(&id);
+                return false;
+            }
+        };
         let now = now_secs();
         // The answer to the builder's question: the request goes on where it was, not routed again.
         if let Some(a) = self.quick.asked.remove(&id).filter(|a| now.saturating_sub(a.at) < ANSWER_WAIT) {
@@ -159,8 +210,9 @@ impl Runtime {
         if route::precheck(&words, self.attachments_in(&words)) != route::Route::Quick {
             return false;
         }
-        // Which project: the one the message is about, else the squad's only one; with several and
-        // none on the screen, the router picks among those free for the lane.
+        // Which project: the one on the screen, else the squad's only one; with several and none on the
+        // screen, the router is shown them all and must name one. Whether it is free is looked at once
+        // it is known: a project left out could make another the only one shown.
         let looking_at = self.looking_at(id);
         let known = match &looking_at {
             Some(n) => match projects.iter().find(|p| board::project_name(p) == *n) {
@@ -171,16 +223,13 @@ impl Runtime {
             None => None,
         };
         let candidates: Vec<PathBuf> = match &known {
-            Some(project) => {
-                if let Some(why) = self.quick_blocked(&squad, project) {
-                    crate::daemon_log!("equipe: {squad}: the quick-edit lane leaves a message to the PM ({why})");
-                    return false;
-                }
-                vec![project.clone()]
-            }
-            None => projects.into_iter().filter(|p| !self.quick_held(&squad, &board::project_name(p))).collect(),
+            Some(project) => vec![project.clone()],
+            None => projects,
         };
-        if candidates.is_empty() {
+        // None of them free: nothing the router could pick (the call saved). One known and not free: the same.
+        let free: Vec<Option<&'static str>> = candidates.iter().map(|p| self.quick_blocked(&squad, p)).collect();
+        if let Some(why) = free.iter().copied().flatten().next().filter(|_| free.iter().all(Option::is_some)) {
+            crate::daemon_log!("equipe: {squad}: the quick-edit lane leaves a message to the PM ({why})");
             return false;
         }
         if let Some(project) = &known {
@@ -215,14 +264,19 @@ impl Runtime {
             message: words.clone(),
         };
         let gw = gw.for_router(known.as_deref().map(board::project_name).as_deref(), &rid);
-        self.quick.routing.insert(squad.clone(), id);
+        self.quick.generation += 1;
+        let generation = self.quick.generation;
+        self.quick.routing.insert(squad.clone(), Routing { session: id, generation });
         let pending = Routed {
             squad,
             session: id,
+            generation,
             text: text.to_owned(),
             words,
-            about: self.said_about.clone(),
+            about: self.looking_at(id),
+            phone: self.on_phone,
             id: rid,
+            candidates,
             followed: known.is_some(),
             routed: route::Classified { verdict: route::Verdict::Fuller("router_pending"), tokens: qe::Tokens::default(), secs: 0.0 },
         };
@@ -235,15 +289,28 @@ impl Runtime {
     }
 
     /// The router answered about a message: to the lane if everything that let
-    /// it still holds, else to the PM as it would have gone. Shown once, either way;
-    /// then what was said meanwhile, in order.
+    /// it still holds, else to the PM as it would have gone. Shown once, either way,
+    /// from the project and screen it was said from; then what was said meanwhile, in order.
     async fn quick_edit_routed(&mut self, routed: Routed) {
-        let Routed { squad, session, text, words, about, id, followed, routed } = routed;
-        if self.quick.routing.get(&squad) == Some(&session) {
+        let Routed { squad, session, generation, text, words, about, phone, id, candidates, followed, routed } = routed;
+        let current = self.quick.routing.get(&squad).is_some_and(|r| r.session == session && r.generation == generation);
+        if current {
             self.quick.routing.remove(&squad);
         }
+        // The conversation closed meanwhile, or is no longer this squad's PM desk: nowhere to show it or what waited.
+        let alive = self.sessions.get(&session).is_some_and(|s| s.squad.as_deref() == Some(squad.as_str()) && s.is_pm() && s.work.is_none());
+        if !alive {
+            let dropped = self.quick.queued.remove(&session).map_or(0, |q| q.len());
+            self.quick.asked.remove(&session);
+            crate::daemon_log!("equipe: {squad}: the quick-edit router ({id}) answered for a conversation that is gone; its message and {dropped} waiting are dropped");
+            return;
+        }
         let taken = match &routed.verdict {
-            route::Verdict::Quick { project } => self.quick_still_free(session, &squad, project),
+            _ if !current => Err("stale"),
+            route::Verdict::Quick { project } => match candidates.iter().find(|p| board::project_name(p) == *project) {
+                Some(p) => self.quick_still_free(session, &squad, p),
+                None => Err("router_project"),
+            },
             route::Verdict::Fuller(why) => Err(*why),
         };
         let gw = agent::Gateway::from_env();
@@ -257,69 +324,149 @@ impl Runtime {
                 Err(why) => format!("the PM's ({why})"),
             }
         );
-        // As `Command::Submit` had it: the project the message is about.
-        self.said_about = about;
+        // As it was said: the project it was about, the screen it came from.
+        let screen = std::mem::replace(&mut self.on_phone, phone);
+        self.note_screen(session);
+        self.said_about = Some(about);
         match (taken, gw) {
             (Ok(project), Some(gw)) => {
                 self.publish_said(session, &text, false);
                 if !followed {
                     self.quick_follow_up(&squad, &project, &board::project_name(&project), &words);
                 }
-                self.quick_start(gw, session, squad.clone(), project, id, words, None);
+                self.quick_start(gw, session, squad, project, id, words, None);
             }
             _ => self.submit_to_pm(session, text).await,
         }
         self.said_about = None;
-        // What was said meanwhile goes its own way now, unless the lane took the message: it waits for the lane.
-        if !self.quick.running.get(&squad).is_some_and(|r| r.session == session) {
-            for (text, about) in self.quick.queued.remove(&session).unwrap_or_default() {
-                Box::pin(self.handle(Command::Submit { session, text, about })).await;
+        self.on_phone = screen;
+        self.quick_deliver_waiting(session).await;
+    }
+
+    /// What the person said in `id` while the lane held it, delivered in order
+    /// as it would have been then, unless the lane holds it again (one of them
+    /// routed): the rest wait on.
+    async fn quick_deliver_waiting(&mut self, id: SessionId) {
+        let mut waiting = self.quick.queued.remove(&id).unwrap_or_default().into_iter();
+        while let Some(w) = waiting.next() {
+            if self.quick_holds(id) {
+                let mut rest = vec![w];
+                rest.extend(waiting);
+                rest.extend(self.quick.queued.remove(&id).unwrap_or_default());
+                self.quick.queued.insert(id, rest);
+                return;
             }
+            let screen = std::mem::replace(&mut self.on_phone, w.phone);
+            self.note_screen(id);
+            self.said_about = Some(w.about);
+            if w.later {
+                self.submit_later(id, w.text).await;
+            } else if !self.quick_edit_takes(id, &w.text) {
+                self.submit_to_pm(id, w.text).await;
+            }
+            self.said_about = None;
+            self.on_phone = screen;
         }
     }
 
-    /// The project named `name` of `squad`, when the lane may still take a
-    /// request on it from conversation `id` now: else why not.
-    fn quick_still_free(&mut self, id: SessionId, squad: &str, name: &str) -> Result<PathBuf, &'static str> {
+    /// `project` of `squad`, when the lane may still take a request on it
+    /// from conversation `id` now: else why not.
+    fn quick_still_free(&mut self, id: SessionId, squad: &str, project: &Path) -> Result<PathBuf, &'static str> {
+        if !crate::cost_levers::credits_profile() || quick_switch() == qe::Switch::Off {
+            return Err("switched_off");
+        }
         let free = self.sessions.get(&id).is_some_and(|s| s.is_pm() && s.work.is_none() && !s.is_working() && !s.is_preparing());
         if !free || self.quick.running.contains_key(squad) {
             return Err("busy");
         }
-        let project = self.projects(squad).into_iter().find(|p| board::project_name(p) == name).ok_or("gone")?;
+        let projects = self.quick_projects(squad).map_err(|_| "unknown")?;
+        if alike_names(&projects) {
+            return Err("ambiguous");
+        }
+        let project = projects.into_iter().find(|p| p == project).ok_or("gone")?;
         match self.quick_blocked(squad, &project) {
             Some(why) => Err(why),
             None => Ok(project),
         }
     }
 
-    /// Why the lane may not take a request on `project` now, if it may not:
-    /// the person paused it (`held`), or an engineer builds on it (`busy_project`).
-    fn quick_blocked(&mut self, squad: &str, project: &Path) -> Option<&'static str> {
-        let name = board::project_name(project);
-        if self.quick_held(squad, &name) {
-            return Some("held");
-        }
-        let building = |p: &Path| board::project_name(p) == name;
-        // A run at work on it now, or a code ticket on it under way (its run between turns, or not yet back after a restart).
-        let at_work = self.sessions.values().any(|s| s.squad.as_deref() == Some(squad) && s.work.as_ref().is_some_and(|w| w.kind == TicketKind::Code && building(&w.project)));
-        let busy = at_work || self.tickets(squad).iter().any(|t| t.kind == TicketKind::Code && t.status == TicketStatus::InProgress && t.project.as_deref().is_some_and(building));
-        busy.then_some("busy_project")
+    /// The squad's projects, or why they couldn't be read.
+    fn quick_projects(&mut self, squad: &str) -> Result<Vec<PathBuf>, String> {
+        self.journal(squad).ok_or("the squad's journal couldn't be opened")?.projects().map_err(|e| e.to_string())
     }
 
-    /// Whether a pause in force holds `squad`'s project `name` (the team's, or that project's).
-    fn quick_held(&self, squad: &str, name: &str) -> bool {
-        crate::stops::pause_for(&self.stops_in_force(squad), Some(name)).is_some()
+    /// Why the lane may not take a request on `project` now, if it may not:
+    /// the person paused it (`held`), an engineer builds on it (`busy_project`),
+    /// or that couldn't be read (`unknown`).
+    fn quick_blocked(&mut self, squad: &str, project: &Path) -> Option<&'static str> {
+        match self.quick_project_state(squad, project) {
+            Ok(why) => why,
+            Err(e) => {
+                crate::daemon_log!("equipe: {squad}: whether {} is free for the quick-edit lane couldn't be read: {e}", board::project_name(project));
+                Some("unknown")
+            }
+        }
+    }
+
+    /// `held`, `busy_project` or nothing, read from the journal: an error when it can't be.
+    fn quick_project_state(&mut self, squad: &str, project: &Path) -> Result<Option<&'static str>, String> {
+        let name = board::project_name(project);
+        let on_it = |p: &Path| p == project || board::project_name(p) == name;
+        // A run at work on it now.
+        let at_work = self.sessions.values().any(|s| s.squad.as_deref() == Some(squad) && s.work.as_ref().is_some_and(|w| w.kind == TicketKind::Code && on_it(&w.project)));
+        let journal = self.journal(squad).ok_or("the squad's journal couldn't be opened")?;
+        let stops = journal.stops().in_force_checked().map_err(|e| e.to_string())?;
+        if crate::stops::pause_for(&stops, Some(&name)).is_some() {
+            return Ok(Some("held"));
+        }
+        // A code ticket on it under way (its run between turns, or not back yet after a restart);
+        // one that names no project works on the squad's first, as its run does.
+        let first = journal.projects().map_err(|e| e.to_string())?.into_iter().next();
+        let board = journal.board().map_err(|e| e.to_string())?;
+        let under_way = board.iter().any(|t| t.kind == TicketKind::Code && t.status == TicketStatus::InProgress && t.project.as_deref().or(first.as_deref()).is_some_and(on_it));
+        Ok((at_work || under_way).then_some("busy_project"))
+    }
+
+    /// Before a dispatch: no code ticket starts on a project the lane is changing.
+    pub(super) fn hold_for_quick_edit(&self, squad: &str, tickets: &mut Vec<Ticket>) {
+        let Some(running) = self.quick.running.get(squad) else { return };
+        let first = self.projects_cached(squad).into_iter().next();
+        tickets.retain(|t| !(t.kind == TicketKind::Code && t.status == TicketStatus::Todo && t.project.as_ref().or(first.as_ref()) == Some(&running.project)));
+    }
+
+    /// The builder's deploy asks whether its change may land on `project` now.
+    fn quick_may_land(&mut self, squad: &str, project: &Path) -> Result<(), String> {
+        let projects = self.quick_projects(squad).map_err(|e| format!("the squad's projects couldn't be read ({e})"))?;
+        if !projects.iter().any(|p| p == project) {
+            return Err("the project is no longer the squad's".into());
+        }
+        match self.quick_project_state(squad, project) {
+            Ok(None) => Ok(()),
+            Ok(Some("held")) => Err("the person paused this project's work".into()),
+            Ok(Some(_)) => Err("an engineer is building on this project now".into()),
+            Err(e) => Err(format!("whether the project is free couldn't be read ({e})")),
+        }
     }
 
     /// The lane takes `ask` on `project`, said in conversation `id`, as request `rid`: under way, off the loop.
     #[allow(clippy::too_many_arguments)]
     fn quick_start(&mut self, gw: agent::Gateway, id: SessionId, squad: String, project: PathBuf, rid: String, ask: String, earlier: Option<String>) {
         let project_name = board::project_name(&project);
-        self.quick.running.insert(squad.clone(), Running { session: id });
+        self.quick.running.insert(squad.clone(), Running { session: id, project: project.clone() });
         crate::daemon_log!("equipe: {squad}: the quick-edit lane takes a request on {project_name} ({rid})");
         let settings = agent::Settings::default();
         let effort = settings.effort.clone();
         let (internal, home) = (self.internal.clone(), self.config.home.clone());
+        // Asked from the deploy, off the loop: the runtime answers between its other work.
+        let (asks, gate_squad, gate_project) = (internal.clone(), squad.clone(), project.clone());
+        let gate: tools::Gate = Box::new(move || {
+            let (reply, answer) = oneshot::channel();
+            let note = Note::MayLand { squad: gate_squad.clone(), project: gate_project.clone(), reply };
+            if asks.send(Internal::QuickEdit(note)).is_err() {
+                return Err("equipe is stopping".into());
+            }
+            answer.blocking_recv().unwrap_or_else(|_| Err("equipe didn't answer".into()))
+        });
         tokio::spawn(async move {
             let (p2, h2, r2) = (project.clone(), home.clone(), rid.clone());
             let cut = tokio::task::spawn_blocking(move || tools::Workspace::cut(&p2, &h2, &r2, tools::Land::Main)).await.unwrap_or_else(|e| Err(e.to_string()));
@@ -329,7 +476,9 @@ impl Runtime {
                 Ok(ws) => {
                     let steps = internal.clone();
                     let gw = gw.tagged(&project_name, &rid);
-                    let (out, tools) = agent::run(&gw, &settings, tools::Tools::new(ws), &ask, earlier.as_deref(), move |step| {
+                    let mut builder = tools::Tools::new(ws);
+                    builder.gate = Some(gate);
+                    let (out, tools) = agent::run(&gw, &settings, builder, &ask, earlier.as_deref(), move |step| {
                         let _ = steps.send(Internal::QuickEdit(Note::Step { session: id, step }));
                     })
                     .await;
@@ -376,12 +525,21 @@ impl Runtime {
             },
             Note::Done(done) => self.quick_edit_done(*done).await,
             Note::Routed(routed) => self.quick_edit_routed(*routed).await,
+            Note::MayLand { squad, project, reply } => {
+                let may = self.quick_may_land(&squad, &project);
+                if let Err(why) = &may {
+                    crate::daemon_log!("equipe: {squad}: a quick edit on {} doesn't land: {why}", board::project_name(&project));
+                }
+                let _ = reply.send(may);
+            }
         }
     }
 
     async fn quick_edit_done(&mut self, done: Finished) {
         let Finished { squad, session, id, project, ask, outcome, error, effort, earlier } = done;
         self.quick.running.remove(&squad);
+        // Code tickets on the project waited for the lane: they may start now.
+        let _ = self.internal.send(Internal::Dispatch);
         let name = board::project_name(&project);
         let outcome = match (outcome, error) {
             (Some(o), _) => o,
@@ -441,9 +599,7 @@ impl Runtime {
             }
         }
         // What they said meanwhile goes its own way now.
-        for (text, about) in self.quick.queued.remove(&session).unwrap_or_default() {
-            Box::pin(self.handle(Command::Submit { session, text, about })).await;
-        }
+        self.quick_deliver_waiting(session).await;
     }
 
     /// The builder's words in the conversation, as a reply.
@@ -474,4 +630,18 @@ impl Runtime {
 fn request_id() -> String {
     let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     format!("{:08x}", (n ^ (n >> 32)) as u32)
+}
+
+/// The lane's switch on this machine, read now.
+fn quick_switch() -> qe::Switch {
+    let home_dir = std::env::var_os("HOME").map(PathBuf::from);
+    qe::Switch::read(home_dir.as_deref(), qe::HOSTED_DEFAULT)
+}
+
+/// Whether two of `projects` go by one name, alike but for case: the router's
+/// answer, or the screen's, couldn't tell them apart.
+fn alike_names(projects: &[PathBuf]) -> bool {
+    let mut names: Vec<String> = projects.iter().map(|p| board::project_name(p).to_lowercase()).collect();
+    names.sort();
+    names.windows(2).any(|w| w[0] == w[1])
 }

@@ -212,7 +212,8 @@ pub async fn run(gw: &Gateway, settings: &Settings, mut tools: Tools, ask: &str,
         request_files: project::estimate_tokens(&layer.request),
     };
     let mut messages = vec![prompt::first_message(&layer.stable, &layer.request, ask, earlier)];
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(300)).build().unwrap_or_default();
+    // Never after a redirect: the key would go with it.
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(300)).redirect(reqwest::redirect::Policy::none()).build().unwrap_or_default();
     let mut out = Outcome {
         ending: Ending::Failed { why: "no call made".into() },
         calls: Vec::new(),

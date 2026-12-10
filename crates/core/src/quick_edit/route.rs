@@ -159,6 +159,8 @@ pub const ROUTER_MODEL: &str = "claude-haiku-5-5";
 pub const ROUTER_MAX_TOKENS: u32 = 96;
 /// A router that hasn't answered by then is taken as a no: the message goes the fuller path.
 pub const ROUTER_TIMEOUT: Duration = Duration::from_secs(5);
+/// At most this much of the router's answer is read: a few words of JSON fit many times over.
+pub const ROUTER_MAX_BYTES: usize = 32 * 1024;
 /// The `x-equipe-turn` of the router's call in the ledger.
 pub const ROUTER_TURN: &str = "quick_edit_route";
 
@@ -197,8 +199,9 @@ Reply with ONLY one JSON object and nothing else:
 /// What the router is shown: the person's words as data, and where they may apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ask {
-    /// The projects the change may be made on (free and not paused): the one
-    /// on the screen or the squad's only one, else the squad's free ones.
+    /// The projects the change may be made on: the one on the screen or the
+    /// squad's only one, else every one of the squad (whether the one named is
+    /// free is the runtime's to say, after).
     pub projects: Vec<String>,
     /// The project on the person's screen, if any.
     pub looking_at: Option<String>,
@@ -257,7 +260,16 @@ pub fn read_verdict(text: &str, ask: &Ask) -> Verdict {
         Some(Value::String(s)) => Some(s.trim()),
         Some(_) => return Verdict::Fuller("router_unreadable"),
     };
-    let listed = |name: &str| ask.projects.iter().find(|p| p.as_str() == name || p.eq_ignore_ascii_case(name)).cloned();
+    // Exactly as listed first; else the one listed that differs only in case, when only one does.
+    let listed = |name: &str| {
+        ask.projects.iter().find(|p| p.as_str() == name).cloned().or_else(|| {
+            let mut alike = ask.projects.iter().filter(|p| p.eq_ignore_ascii_case(name));
+            match (alike.next(), alike.next()) {
+                (Some(p), None) => Some(p.clone()),
+                _ => None,
+            }
+        })
+    };
     match (named, ask.projects.as_slice()) {
         (Some(name), _) => listed(name).map_or(Verdict::Fuller("router_project"), |project| Verdict::Quick { project }),
         (None, [only]) => Verdict::Quick { project: only.clone() },
@@ -299,8 +311,10 @@ pub async fn classify(gw: &Gateway, ask: &Ask, timeout: Duration) -> Classified 
     Classified { verdict, tokens, secs: started.elapsed().as_secs_f64() }
 }
 
+/// One call. Never follows a redirect (the key would go with it to wherever it
+/// points): any answer but 200 is a no. The answer is read up to [`ROUTER_MAX_BYTES`].
 async fn call(gw: &Gateway, ask: &Ask, timeout: Duration) -> Result<Value, &'static str> {
-    let client = reqwest::Client::builder().timeout(timeout).build().map_err(|_| "router_error")?;
+    let client = reqwest::Client::builder().timeout(timeout).redirect(reqwest::redirect::Policy::none()).build().map_err(|_| "router_error")?;
     let mut req = client
         .post(format!("{}/v1/messages", gw.base_url))
         .header("x-api-key", &gw.key)
@@ -309,12 +323,22 @@ async fn call(gw: &Gateway, ask: &Ask, timeout: Duration) -> Result<Value, &'sta
     for (k, v) in &gw.headers {
         req = req.header(k.as_str(), v.as_str());
     }
-    let resp = req.body(router_body(ask).to_string()).send().await.map_err(|e| if e.is_timeout() { "router_timeout" } else { "router_error" })?;
+    let failed = |e: reqwest::Error| if e.is_timeout() { "router_timeout" } else { "router_error" };
+    let mut resp = req.body(router_body(ask).to_string()).send().await.map_err(failed)?;
     if resp.status().as_u16() != 200 {
         return Err("router_error");
     }
-    let text = resp.text().await.map_err(|e| if e.is_timeout() { "router_timeout" } else { "router_error" })?;
-    serde_json::from_str(&text).map_err(|_| "router_unreadable")
+    if resp.content_length().is_some_and(|n| n > ROUTER_MAX_BYTES as u64) {
+        return Err("router_too_long");
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(failed)? {
+        if body.len() + chunk.len() > ROUTER_MAX_BYTES {
+            return Err("router_too_long");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|_| "router_unreadable")
 }
 
 #[cfg(test)]
@@ -414,7 +438,7 @@ mod tests {
         assert_eq!(read_verdict(r#"{"quick": true, "project": null, "why": "contact"}"#, &a), Verdict::Quick { project: "studio".into() });
         assert_eq!(read_verdict(r#"{"quick": true, "project": "studio", "why": "x"}"#, &a), Verdict::Quick { project: "studio".into() });
         assert_eq!(read_verdict(r#"{"quick": false, "project": null, "why": "a bug"}"#, &a), Verdict::Fuller("router_said_no"));
-        // A project it wasn't offered: made up, or one that is paused or busy and so left out.
+        // A project it wasn't offered: made up.
         assert_eq!(read_verdict(r#"{"quick": true, "project": "shop"}"#, &a), Verdict::Fuller("router_project"));
         // Fenced, as small models sometimes write it.
         assert_eq!(read_verdict("```json\n{\"quick\": true, \"project\": null}\n```", &a), Verdict::Quick { project: "studio".into() });
@@ -428,6 +452,11 @@ mod tests {
         assert_eq!(read_verdict(r#"{"quick": true, "project": null}"#, &m), Verdict::Fuller("router_project"));
         assert_eq!(read_verdict(r#"{"quick": true, "project": "cafe-2"}"#, &m), Verdict::Fuller("router_project"));
         assert_eq!(read_verdict(r#"{"quick": true, "project": "bakery, cafe"}"#, &m), Verdict::Fuller("router_project"));
+        // Two listed alike but for case: the exact one, never its sibling; one alike in case only to both, no one.
+        let alike = Ask { projects: vec!["Cafe".into(), "cafe".into()], looking_at: None, message: "x".into() };
+        assert_eq!(read_verdict(r#"{"quick": true, "project": "cafe"}"#, &alike), Verdict::Quick { project: "cafe".into() });
+        assert_eq!(read_verdict(r#"{"quick": true, "project": "Cafe"}"#, &alike), Verdict::Quick { project: "Cafe".into() });
+        assert_eq!(read_verdict(r#"{"quick": true, "project": "CAFE"}"#, &alike), Verdict::Fuller("router_project"));
     }
 
     /// The calls a fake gateway got: each one's head and body.
@@ -516,6 +545,45 @@ mod tests {
         assert_eq!(body["model"], ROUTER_MODEL);
         assert_eq!(body["max_tokens"], ROUTER_MAX_TOKENS);
         assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+    }
+
+    /// A server that answers once with `head` and `body` as written, and counts the calls it got.
+    fn raw(head: String, body: Vec<u8>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = hits.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { return };
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut chunk = [0u8; 65536];
+                let _ = s.read(&mut chunk);
+                let _ = s.write_all(head.as_bytes());
+                let _ = s.write_all(&body);
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), hits)
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_never_followed_and_an_oversized_answer_is_never_read_whole() {
+        let ask = one("studio", "Update our phone number");
+        // Elsewhere: where a redirect would take the key.
+        let (elsewhere, hits) = raw("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n".into(), b"{}".to_vec());
+        let (gateway, _) = raw(format!("HTTP/1.1 302 Found\r\nlocation: {elsewhere}/v1/messages\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"), Vec::new());
+        let gw = Gateway { base_url: gateway, key: "eqk_secret".into(), headers: Vec::new() };
+        assert_eq!(classify(&gw, &ask, ROUTER_TIMEOUT).await.verdict, Verdict::Fuller("router_error"));
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0, "the redirect wasn't followed");
+        // A yes padded past the cap: said with its length, or streamed without one.
+        let padded = format!("{{\"content\": [{{\"type\": \"text\", \"text\": \"{{\\\"quick\\\": true}}\"}}], \"pad\": \"{}\"}}", "x".repeat(40 * 1024));
+        let (sized, _) = raw(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", padded.len()), padded.clone().into_bytes());
+        let gw = Gateway { base_url: sized, key: "k".into(), headers: Vec::new() };
+        assert_eq!(classify(&gw, &ask, ROUTER_TIMEOUT).await.verdict, Verdict::Fuller("router_too_long"));
+        let (streamed, _) = raw("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\n\r\n".into(), padded.into_bytes());
+        let gw = Gateway { base_url: streamed, key: "k".into(), headers: Vec::new() };
+        assert_eq!(classify(&gw, &ask, ROUTER_TIMEOUT).await.verdict, Verdict::Fuller("router_too_long"));
     }
 
     #[tokio::test]

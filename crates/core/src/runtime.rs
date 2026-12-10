@@ -3439,7 +3439,7 @@ impl Runtime {
                 // What they asked for here: a ticket made in answer serves it.
                 self.person_said(session, &text);
                 // A small visible edit, on a team whose quick-edit lane is on: the lane's, not the PM's.
-                if !self.quick_edit_takes(session, &text, about) {
+                if !self.quick_edit_takes(session, &text) {
                     self.submit_to_pm(session, text).await;
                 }
                 self.said_about = None;
@@ -3450,12 +3450,11 @@ impl Runtime {
                 self.note_person_active(session);
                 self.note_screen(session);
                 self.person_said(session, &text);
-                match self.sessions.get(&session) {
-                    Some(s) if s.is_working() => {
-                        self.leave_memo(session, text.clone());
-                        self.answer_from_board(session, &text);
-                    }
-                    _ => self.submit(session, text).await,
+                // Said behind a message the quick-edit lane routes or a request it works on: it waits its turn.
+                if self.quick_holds(session) {
+                    self.quick_wait(session, text, true);
+                } else {
+                    self.submit_later(session, text).await;
                 }
                 self.said_about = None;
             }
@@ -5640,6 +5639,18 @@ runbooks and reports live there, and work across the projects or on running them
         // Asking after a request while its member is busy: answered from the board now.
         if busy {
             self.answer_from_board(id, &text);
+        }
+    }
+
+    /// What the person sent in `id` to be read when its member is free
+    /// (`Command::SubmitLater`): a memo while it works, else said now.
+    async fn submit_later(&mut self, id: SessionId, text: String) {
+        match self.sessions.get(&id) {
+            Some(s) if s.is_working() => {
+                self.leave_memo(id, text.clone());
+                self.answer_from_board(id, &text);
+            }
+            _ => self.submit(id, text).await,
         }
     }
 
@@ -7956,6 +7967,8 @@ runbooks and reports live there, and work across the projects or on running them
         self.hold_over_budget(squad, &mut tickets);
         // All work paused by the person: only what they asked for since starts.
         self.hold_for_pause(squad, &mut tickets);
+        // Nothing starts on a project the quick-edit lane is changing.
+        self.hold_for_quick_edit(squad, &mut tickets);
         // Work nobody asked for waits for the person's yes (`scope_gate`).
         self.hold_unrequested(squad, &mut tickets);
         // Extra work waits while credits run low, unless the person said to keep everything going (`extras`).

@@ -372,25 +372,71 @@ async fn in_a_squad_of_two_projects_the_router_picks_the_one_the_message_names_a
     drop(handle);
 }
 
+/// A pause of `project` (its app name) in force, as `stop_work` keeps it.
+fn pause(home: &Path, project: &str) {
+    let pause: equipe_core::protocol::requests::Stop =
+        serde_json::from_value(json!({"id": 0, "words": format!("hold the {project}"), "by": "you", "since": 1, "all": true, "app": project})).unwrap();
+    equipe_core::journal::Journal::for_squad(home, "acme").unwrap().stops().create(&pause).unwrap();
+}
+
 #[tokio::test]
-async fn a_paused_project_is_never_offered_to_the_router() {
+async fn a_request_about_a_paused_project_never_lands_on_another_one() {
     let _env = MACHINE.lock().await;
     let (bakery, cafe) = two_projects();
-    let (base, sent) = gateway(vec![routes(r#"{"quick": true, "project": "bakery", "why": "made up"}"#)], Vec::new());
-    let (handle, mut events, home) = squad_on(&base, &[bakery, cafe]).await;
-    let pause: equipe_core::protocol::requests::Stop =
-        serde_json::from_value(json!({"id": 0, "words": "hold the bakery", "by": "you", "since": 1, "all": true, "app": "bakery"})).unwrap();
-    let journal = equipe_core::journal::Journal::for_squad(&home, "acme").unwrap();
-    journal.stops().create(&pause).unwrap();
-    drop(journal);
-    let ask = "Change the bakery's opening hours to 7am";
+    // The router says yes without a name, then names the paused bakery.
+    let (base, sent) = gateway(vec![routes(r#"{"quick": true, "project": null, "why": "hours"}"#), routes(r#"{"quick": true, "project": "bakery", "why": "hours"}"#)], Vec::new());
+    let (handle, mut events, home) = squad_on(&base, &[bakery.clone(), cafe.clone()]).await;
+    pause(&home, "bakery");
+    for ask in ["Change the bakery's opening hours to 7am", "Please make the bakery open at 7am on weekdays"] {
+        say(&handle, ask, Some(None));
+        let seen = turn(&mut events).await;
+        assert_eq!(shown(&seen, ask), 1, "{seen:#?}");
+        assert!(said(&seen).contains("PM here"), "the PM's: {}", said(&seen));
+    }
+    let calls = sent.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2, "no builder: {calls:?}");
+    for c in &calls {
+        assert_eq!(c.shown()["projects"], json!(["bakery", "cafe"]), "every project shown: the paused one is not left out to make another the only one");
+    }
+    assert!(!on_main(&cafe).contains("7am") && !on_main(&bakery).contains("7am"));
+    drop(handle);
+}
+
+#[tokio::test]
+async fn two_projects_that_go_by_one_name_leave_the_message_to_the_pm() {
+    let _env = MACHINE.lock().await;
+    let (a, b) = (scratch("one").join("cafe"), scratch("two").join("Cafe"));
+    let (base, sent) = gateway(vec![routes(r#"{"quick": true, "project": "cafe"}"#)], Vec::new());
+    let (handle, mut events, _home) = squad_on(&base, &[a, b]).await;
+    let ask = "On the cafe site, update Saturday hours to 9am";
     say(&handle, ask, Some(None));
     let seen = turn(&mut events).await;
     assert_eq!(shown(&seen, ask), 1, "{seen:#?}");
-    assert!(said(&seen).contains("PM here"), "the router named a project it wasn't offered: the PM's");
-    let calls = sent.lock().unwrap().clone();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].shown()["projects"], json!(["cafe"]), "the paused bakery left out");
+    assert!(said(&seen).contains("PM here"));
+    assert!(sent.lock().unwrap().is_empty(), "the router never asked");
+    drop(handle);
+}
+
+#[tokio::test]
+async fn a_pause_made_while_the_builder_works_keeps_its_change_off_main() {
+    let _env = MACHINE.lock().await;
+    let mut lane = builds(HEADING, "<h1>Find your class</h1>", "Done.");
+    // The deploy is asked for a while after the edit: the person pauses the project meanwhile.
+    lane[1].delay = Duration::from_millis(1500);
+    let (base, sent) = gateway(vec![routes(r#"{"quick": true}"#)], lane);
+    let (handle, mut events, repo, home) = squad(&base).await;
+    say(&handle, ASK, None);
+    let mut seen = Vec::new();
+    until(&mut events, &mut seen, |e| matches!(e, Event::ToolUse { session: 1, tool, .. } if tool == "Edit")).await;
+    pause(&home, &equipe_core::board::project_name(&repo));
+    let rest = turn(&mut events).await;
+    seen.extend(rest);
+    assert_eq!(shown(&seen, ASK), 1, "{seen:#?}");
+    assert!(said(&seen).contains("PM here"), "handed to the PM: {}", said(&seen));
+    assert!(!on_main(&repo).contains("Find your class"), "not landed on main");
+    let records = equipe_core::quick_edit::record::read(&home);
+    assert_eq!((records[0].ending.as_str(), records[0].reason.as_deref()), ("handed_off", Some("held")));
+    assert_eq!(sent.lock().unwrap().iter().filter(|c| !c.routed()).count(), 2, "the edit and the deploy asked for; nothing after");
     drop(handle);
 }
 
@@ -456,27 +502,82 @@ async fn a_router_that_doesnt_answer_in_time_leaves_the_message_to_the_pm() {
     drop(handle);
 }
 
-#[tokio::test]
-async fn a_project_an_engineer_is_building_on_goes_to_the_pm_without_asking_the_router() {
-    let _env = MACHINE.lock().await;
-    let (base, sent) = gateway(vec![routes(r#"{"quick": true}"#)], Vec::new());
-    let (handle, mut events, repo, home) = squad(&base).await;
+/// A code ticket in progress, on `project` (`None`: none named, the squad's first).
+fn building(home: &Path, project: Option<&Path>) {
     let ticket: equipe_core::protocol::Ticket = serde_json::from_value(json!({
         "id": 0, "title": "New booking flow", "body": "-", "status": "in_progress", "kind": "code", "owner": "frontend", "assignee": "frontend",
-        "project": repo, "depends_on": [], "branch": "equipe/frontend-t1", "created_by": "pm", "asks": [], "extra": false,
+        "project": project, "depends_on": [], "branch": "equipe/frontend-t1", "created_by": "pm", "asks": [], "extra": false,
     }))
     .unwrap();
-    let journal = equipe_core::journal::Journal::for_squad(&home, "acme").unwrap();
+    let journal = equipe_core::journal::Journal::for_squad(home, "acme").unwrap();
     let id = journal.create_ticket(&ticket).unwrap();
     let mut made = journal.ticket(id).unwrap().unwrap();
     made.status = equipe_core::protocol::TicketStatus::InProgress;
     journal.save_ticket(&made).unwrap();
-    drop(journal);
-    say(&handle, ASK, None);
-    let seen = turn(&mut events).await;
-    assert_eq!(shown(&seen, ASK), 1, "{seen:#?}");
-    assert!(said(&seen).contains("PM here"));
-    assert!(sent.lock().unwrap().is_empty(), "the router never asked");
+}
+
+#[tokio::test]
+async fn a_project_an_engineer_is_building_on_goes_to_the_pm_without_asking_the_router() {
+    let _env = MACHINE.lock().await;
+    for named in [true, false] {
+        let (base, sent) = gateway(vec![routes(r#"{"quick": true}"#)], builds(HEADING, "<h1>Find your class</h1>", "Done."));
+        let (handle, mut events, repo, home) = squad(&base).await;
+        // Named, or naming no project: then on the squad's first, as its run would be.
+        building(&home, named.then_some(repo.as_path()));
+        say(&handle, ASK, None);
+        let seen = turn(&mut events).await;
+        assert_eq!(shown(&seen, ASK), 1, "{seen:#?}");
+        assert!(said(&seen).contains("PM here"));
+        assert!(sent.lock().unwrap().is_empty(), "neither the router nor the builder asked (project named: {named})");
+        assert!(!on_main(&repo).contains("Find your class"));
+        drop(handle);
+    }
+}
+
+#[tokio::test]
+async fn said_later_or_now_while_the_router_reads_everything_follows_in_order_taken_in_once() {
+    let _env = MACHINE.lock().await;
+    let error = Reply { status: 500, body: json!({"type": "error", "error": {"type": "api_error", "message": "boom"}}), delay: Duration::from_millis(500) };
+    let (base, sent) = gateway(vec![error], Vec::new());
+    let (handle, mut events, _repo, home) = squad(&base).await;
+    let first = "Change the heading colour to navy";
+    let second = "Also, when you get to it, the class schedule section should list the Sunday sessions as well";
+    let third = "We would like the footer to show our new studio address at 12 Garden Lane, Springfield";
+    assert!(second.chars().count() > 60 && third.chars().count() > 60);
+    say(&handle, first, None);
+    handle.send(Command::SubmitLater { session: 1, text: second.into(), about: None });
+    say(&handle, third, None);
+    let mut seen = Vec::new();
+    let delivered = |seen: &[Event]| [first, second, third].iter().all(|t| seen.iter().any(|e| person_said(e).is_some_and(|s| s.contains(t))));
+    let wait = async {
+        while !delivered(&seen) {
+            match events.recv().await {
+                Some(e) => seen.push(e),
+                None => break,
+            }
+        }
+    };
+    if tokio::time::timeout(Duration::from_secs(60), wait).await.is_err() {
+        panic!("not all said; events so far: {seen:#?}");
+    }
+    // In the order said, wherever each first shows: said, steered in, or waiting as a memo.
+    let order: Vec<&str> = seen.iter().filter_map(|e| match e {
+        Event::UserMessage { session: 1, text, .. } | Event::Steered { session: 1, text, .. } | Event::MessageQueued { session: 1, text, .. } | Event::SteerQueued { session: 1, text, .. } => Some(text.as_str()),
+        _ => None,
+    }).collect();
+    let at = |t: &str| order.iter().position(|s| s.contains(t)).unwrap_or_else(|| panic!("{t}: {order:#?}"));
+    assert!(at(first) < at(second) && at(second) < at(third), "{order:#?}");
+    let said_out: Vec<String> = seen.iter().filter_map(person_said).collect();
+    for t in [first, second, third] {
+        assert_eq!(said_out.iter().filter(|s| s.contains(t)).count(), 1, "{t} said once: {said_out:#?}");
+    }
+    assert_eq!(sent.lock().unwrap().len(), 1, "one router call");
+    // Each taken in once: one request each, never two of the same words.
+    let rows = equipe_core::journal::Journal::for_squad(&home, "acme").unwrap().requests().open();
+    for t in [second, third] {
+        assert!(rows.iter().filter(|r| r.words.contains(t)).count() <= 1, "{t}: {:#?}", rows.iter().map(|r| &r.words).collect::<Vec<_>>());
+    }
+    assert!(rows.iter().any(|r| r.words.contains(third)), "the long request was kept: {:#?}", rows.iter().map(|r| &r.words).collect::<Vec<_>>());
     drop(handle);
 }
 

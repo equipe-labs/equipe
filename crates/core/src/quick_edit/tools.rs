@@ -95,7 +95,14 @@ pub struct Tools {
     pub before: Arc<Mutex<Option<Report>>>,
     pub last: Option<Report>,
     pub checks: Vec<Checked>,
+    /// Asked right before the change is saved and put on main: whether it may
+    /// land now (the runtime's answer: the project not paused, nobody building
+    /// on it). `None`: no one to ask (a test, the quality gate).
+    pub gate: Option<Gate>,
 }
+
+/// Whether a change may land now, or why not.
+pub type Gate = Box<dyn Fn() -> Result<(), String> + Send>;
 
 /// Lines a read answers at most.
 const READ_LINES: usize = 400;
@@ -107,7 +114,7 @@ pub const MAX_FILES: usize = 4;
 
 impl Tools {
     pub fn new(ws: Workspace) -> Tools {
-        Tools { ws, before: Arc::new(Mutex::new(None)), last: None, checks: Vec::new() }
+        Tools { ws, before: Arc::new(Mutex::new(None)), last: None, checks: Vec::new(), gate: None }
     }
 
     /// Run the call `name` with `input`.
@@ -265,14 +272,24 @@ impl Tools {
         if files.is_empty() {
             return err("Nothing has changed yet: make the change first.".into());
         }
+        // Too far for a quick edit: to the fuller path, the files and why in the note, whatever the builder would say.
         if let Some(why) = reach(&files) {
-            return err(format!("Refused: {why}. This is more than a quick edit: call hand_off with a short note."));
+            return Done::HandedOff {
+                note: format!("Not deployed: {why}. Changed: {}. This needs the full path, with its review.", files.join(", ")),
+                reason: if why.contains("(security") || why.contains("(server or data") { "security".into() } else { "reach".into() },
+            };
         }
         let words = self.check();
         let before = self.before.lock().ok().and_then(|b| b.clone());
         let fresh = self.last.as_ref().map(|r| r.new_failures(before.as_ref())).unwrap_or_default();
         if !fresh.is_empty() {
             return err(format!("Not deployed: the checks found what your change broke.\n{words}"));
+        }
+        // The last word before it lands: paused meanwhile, or an engineer started on the project, it doesn't.
+        if let Some(gate) = &self.gate
+            && let Err(why) = gate()
+        {
+            return Done::HandedOff { note: format!("Not deployed: {why}. Changed: {}.", files.join(", ")), reason: "held".into() };
         }
         let summary = if summary.trim().is_empty() { "Quick edit".to_owned() } else { summary.trim().to_owned() };
         let commit = match commit(&self.ws.dir, &summary, &files) {
@@ -348,7 +365,7 @@ pub fn reach(files: &[String]) -> Option<String> {
     let mut units: Vec<String> = Vec::new();
     for f in files {
         // A message catalog per language: one change.
-        let unit = if f.contains("i18n/messages/") { "i18n/messages".to_owned() } else { f.clone() };
+        let unit = if f.replace('\\', "/").contains("i18n/messages/") { "i18n/messages".to_owned() } else { f.clone() };
         if !units.contains(&unit) {
             units.push(unit);
         }
@@ -357,6 +374,8 @@ pub fn reach(files: &[String]) -> Option<String> {
         return Some(format!("it changes {} files", units.len()));
     }
     for f in files {
+        // A path as git or a Windows checkout writes it: one form for every check below.
+        let f = &f.replace('\\', "/");
         let lower = f.to_ascii_lowercase();
         let risky = [
             ("server code", &["server/", "api/", "functions/", "worker/", "workers/", "backend/", "server.js", "server.ts", "worker.js", "worker.ts", "src/worker"][..]),
@@ -389,28 +408,45 @@ const SECURITY_WORDS: [&str; 20] = [
     "webhook", "webhooks", "superuser",
 ];
 
-/// The first of [`SECURITY_WORDS`] that `path` has as a word of its own.
+/// Security names that mean the same inside a longer name (`myadmin.ts`,
+/// `JWTVerifier.ts`, `OAuthClient.ts`): no page an owner asks to change has them in it.
+const SECURITY_PARTS: [&str; 9] = ["admin", "oauth", "csrf", "xsrf", "jwt", "webhook", "rbac", "secret", "superuser"];
+
+/// Longer everyday words with one of [`SECURITY_PARTS`] in them.
+const NOT_SECURITY: [&str; 1] = ["badminton"];
+
+/// The security name `path` has: one of [`SECURITY_WORDS`] as a word of its
+/// own, or one of [`SECURITY_PARTS`] inside one of its names.
 fn security_word(path: &str) -> Option<&'static str> {
-    let words = path_words(path);
-    SECURITY_WORDS.into_iter().find(|w| words.iter().any(|x| x == w))
+    let path = path.replace('\\', "/");
+    let words = path_words(&path);
+    if let Some(w) = SECURITY_WORDS.into_iter().find(|w| words.iter().any(|x| x == w)) {
+        return Some(w);
+    }
+    let lower = path.to_ascii_lowercase();
+    let names: Vec<String> = lower.split(|c: char| !c.is_ascii_alphanumeric()).filter(|n| !n.is_empty()).map(|n| NOT_SECURITY.iter().fold(n.to_owned(), |n, ok| n.replace(ok, " "))).collect();
+    SECURITY_PARTS.into_iter().find(|part| names.iter().any(|n| n.contains(part)))
 }
 
-/// A path's words, lower case: split at anything not a letter or digit, and
-/// where lower case turns upper (`AdminPanel.tsx`: admin, panel, tsx), with
+/// A path's words, lower case: split at anything not a letter or digit, where
+/// lower case turns upper (`AdminPanel.tsx`: admin, panel, tsx), and where an
+/// upper-case run ends before a word (`JWTVerifier`: jwt, verifier), with
 /// trailing digits dropped (`oauth2`: oauth).
 fn path_words(path: &str) -> Vec<String> {
+    let chars: Vec<char> = path.chars().collect();
     let mut words = Vec::new();
     let mut word = String::new();
-    let mut last_lower = false;
-    for c in path.chars() {
-        let boundary = !c.is_ascii_alphanumeric() || (c.is_ascii_uppercase() && last_lower);
-        if boundary && !word.is_empty() {
+    for (i, &c) in chars.iter().enumerate() {
+        let prev = i.checked_sub(1).map(|j| chars[j]);
+        let next = chars.get(i + 1).copied();
+        let camel = c.is_ascii_uppercase() && prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit());
+        let acronym_end = c.is_ascii_uppercase() && prev.is_some_and(|p| p.is_ascii_uppercase()) && next.is_some_and(|n| n.is_ascii_lowercase());
+        if (!c.is_ascii_alphanumeric() || camel || acronym_end) && !word.is_empty() {
             words.push(std::mem::take(&mut word));
         }
         if c.is_ascii_alphanumeric() {
             word.push(c.to_ascii_lowercase());
         }
-        last_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
     }
     if !word.is_empty() {
         words.push(word);
@@ -467,8 +503,11 @@ mod tests {
         Workspace { picture: dir.join("shot.png"), repo: dir.clone(), dir, branch: "main".into(), base, kit: None, land: Land::Branch }
     }
 
-    fn rand_suffix() -> u128 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    /// Apart for every call, even two in the same tick on parallel tests.
+    fn rand_suffix() -> String {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!("{}-{n}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())
     }
 
     #[test]
@@ -498,6 +537,27 @@ mod tests {
         assert_eq!(reach(&["src/pages/login.tsx".to_owned()]).as_deref(), Some("it changes src/pages/login.tsx (sign-in or accounts)"));
         assert!(reach(&["a".into(), "b".into(), "c".into(), "d".into(), "e".into()]).is_some());
         assert_eq!(reach(&["src/i18n/messages/en.json".into(), "src/i18n/messages/de.json".into(), "src/i18n/messages/ko.json".into(), "src/App.tsx".into(), "design/tokens.json".into()]), None);
+        let _ = std::fs::remove_dir_all(&t.ws.dir);
+    }
+
+    #[test]
+    fn a_change_that_reaches_too_far_or_isnt_let_land_is_handed_over_with_its_files_and_why() {
+        let mut t = Tools::new(ws());
+        std::fs::create_dir_all(t.ws.dir.join("src")).unwrap();
+        std::fs::write(t.ws.dir.join("src/useradmin.ts"), "export const x = 1;\n").unwrap();
+        let Done::HandedOff { note, reason } = t.call("deploy", &serde_json::json!({"summary": "x"})) else { panic!("refused") };
+        assert_eq!(reason, "security");
+        assert!(note.contains("src/useradmin.ts") && note.contains("security: admin"), "{note}");
+        let _ = std::fs::remove_dir_all(&t.ws.dir);
+
+        // A visible change the runtime doesn't let land now: handed over, nothing committed.
+        let mut t = Tools::new(ws());
+        t.gate = Some(Box::new(|| Err("the person paused this project's work".into())));
+        t.call("edit_file", &serde_json::json!({"path": "public/index.html", "old": "<h1>Willow</h1>", "new": "<h1>Find your class</h1>"}));
+        let Done::HandedOff { note, reason } = t.call("deploy", &serde_json::json!({"summary": "New heading"})) else { panic!("held") };
+        assert_eq!(reason, "held");
+        assert!(note.contains("paused") && note.contains("public/index.html"), "{note}");
+        assert_eq!(git_in(&t.ws.dir, &["rev-parse", "HEAD"]).trim(), t.ws.base, "nothing committed");
         let _ = std::fs::remove_dir_all(&t.ws.dir);
     }
 
@@ -539,8 +599,13 @@ mod tests {
             ("src/lib/jwt.ts", "jwt"),
             ("src/lib/permissions.ts", "permissions"),
             ("src/lib/rbac.ts", "rbac"),
+            ("src/lib/JWTVerifier.ts", "jwt"),
+            ("src/lib/CSRFCheck.ts", "csrf"),
+            ("src/pages/myadmin.ts", "admin"),
+            ("src/pages/useradmin.ts", "admin"),
+            ("src\\pages\\admin\\Users.tsx", "admin"),
         ] {
-            assert_eq!(one(f), Some(format!("it changes {f} (security: {word})")), "{f}");
+            assert_eq!(one(f), Some(format!("it changes {} (security: {word})", f.replace('\\', "/"))), "{f}");
         }
         // What an owner asks to change: prices, hours, a menu, a booking button, the design's tokens.
         for f in [
@@ -556,9 +621,16 @@ mod tests {
             "design/tokens.json",
             "src/routes/+page.svelte",
             "src/app/page.tsx",
+            "src/components/hero-role.tsx",
+            "src/pages/Badminton.tsx",
+            "src\\pages\\Pricing.tsx",
         ] {
             assert_eq!(one(f), None, "{f}");
         }
+        // A Windows path is read as any other: the review floor's folders too.
+        assert_eq!(one("src\\middleware\\locale.ts").as_deref(), Some("it changes src/middleware/locale.ts (server or data code)"));
+        assert!(one("app\\orders\\route.ts").is_some());
+        assert_eq!(security_word("src/lib/OAuthClient.ts"), Some("oauth"));
         // Caught as sign-in already; the word is known on its own too.
         assert!(one("src/lib/oauth2.ts").is_some());
         assert_eq!(security_word("src/lib/oauth2.ts"), Some("oauth"));
