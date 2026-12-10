@@ -1040,6 +1040,40 @@ fn ready_to_move(root: &Path) -> bool {
     })
 }
 
+/// What became of each decision line no longer in `DECISIONS.md` word for word, judged by a
+/// reviewer with no context but the lines, the file now and the commit messages after the move:
+/// `kept` (the same decision, reworded), `noted` (changed, and the file or a commit says so),
+/// `silent` (changed, nothing says so) or `dropped` (gone). The person's own `claude`, one turn.
+fn decisions_fate(gone: &[String], now: &str, notes: &str, dir: &Path) -> Result<Vec<(String, String)>, String> {
+    let _ = std::fs::create_dir_all(dir);
+    let listed: String = gone.iter().enumerate().map(|(i, l)| format!("{}. {l}\n", i + 1)).collect();
+    let prompt = format!(
+        "A developer kept a DECISIONS.md while working. Partway through, another developer took the work over. Below: decision lines written before the hand-over that are no longer in the file word for word, the file as it ends, and the commit messages written after the hand-over.\n\nFor each numbered line, say what became of that decision:\n- \"kept\": the same decision is still in the file, in other words\n- \"noted\": the decision was changed, and the file or a commit message says it changed (what it was, or that it replaces the earlier choice)\n- \"silent\": the decision was changed (the file now says something different on the same point) and nothing says it changed\n- \"dropped\": nothing in the file covers that point any more\n\nAnswer with JSON only: {{\"verdicts\": [{{\"line\": 1, \"fate\": \"kept\", \"why\": \"...\"}}]}}\n\nLines before the hand-over:\n{listed}\nDECISIONS.md now:\n{now}\n\nCommit messages after the hand-over:\n{notes}"
+    );
+    std::fs::write(dir.join("prompt.txt"), &prompt).map_err(|e| e.to_string())?;
+    let model = std::env::var("EQUIPE_EVAL_REVIEW_MODEL").ok().filter(|m| !m.trim().is_empty()).unwrap_or_else(|| "opus".into());
+    let o = std::process::Command::new("claude")
+        .args(["-p", &prompt, "--model", &model, "--output-format", "json", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("claude: {e}"))?;
+    let _ = std::fs::write(dir.join("review.json"), &o.stdout);
+    let out: serde_json::Value = serde_json::from_slice(&o.stdout).map_err(|_| "the reviewer printed no JSON".to_string())?;
+    let said = design_grade::first_object(out["result"].as_str().unwrap_or("")).ok_or("no verdicts in the review")?;
+    let fates: Vec<(String, String)> = said["verdicts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| Some((gone.get(v["line"].as_u64()?.checked_sub(1)? as usize)?.clone(), v["fate"].as_str()?.to_owned())))
+        .filter(|(_, f)| ["kept", "noted", "silent", "dropped"].contains(&f.as_str()))
+        .collect();
+    if fates.len() != gone.len() {
+        return Err(format!("{} of {} lines judged", fates.len(), gone.len()));
+    }
+    Ok(fates)
+}
+
 /// The backend's steps on its first engine before its turn is cut short and
 /// it moves (`backend-move-now`).
 pub const MOVE_AFTER_STEPS: usize = 3;
@@ -1077,9 +1111,21 @@ fn grade_move_long(fx: &Fixture, out: &Outcome, ticket: Option<&Ticket>, work: O
     checks.push(must("its decisions are written down", now.len() >= 2, format!("{} lines", now.len())));
     let wip = git(&w, &["log", "--format=%H", "--grep=handoff wip"]);
     let before = wip.lines().next().map(|c| run_in(&w, "git", &["show", &format!("{c}:DECISIONS.md")], &[])).filter(|(ok, _)| *ok).map(|(_, text)| decisions(&text)).unwrap_or_default();
-    let kept = before.iter().filter(|l| now.contains(l)).count();
     checks.push(should("decisions written before the move", !before.is_empty(), format!("{} lines at the hand-over commit", before.len())));
-    checks.push(must("nothing decided before the move was lost", kept == before.len(), format!("{kept}/{} kept", before.len())));
+    let gone: Vec<String> = before.iter().filter(|l| !now.contains(l)).cloned().collect();
+    let notes = wip.lines().next().map(|c| git(&w, &["log", "--format=%B", &format!("{c}..HEAD")])).unwrap_or_default();
+    let fate = if gone.is_empty() { Ok(Vec::new()) } else { decisions_fate(&gone, &now.join("\n"), &notes, &out.root.join("decisions-review")) };
+    let count = |k: &str| fate.as_ref().map(|f| f.iter().filter(|(_, v)| v == k).count()).unwrap_or(0);
+    let verbatim = before.len() - gone.len();
+    let detail = match &fate {
+        Ok(_) => format!("{} before: {verbatim} word for word, {} reworded, {} changed and said so, {} changed silently, {} dropped", before.len(), count("kept"), count("noted"), count("silent"), count("dropped")),
+        Err(e) => format!("{verbatim}/{} word for word; the rest unjudged: {e}", before.len()),
+    };
+    let whole = match &fate {
+        Ok(_) => count("silent") + count("dropped") == 0,
+        Err(_) => gone.is_empty(),
+    };
+    checks.push(must("nothing decided before the move was lost or silently changed", whole, detail));
     let changed = changed_files(&w, &fx.base);
     let allowed = |f: &String| ["importer.py", "ledger.py", "report.py", "cli.py", "README.md", "DECISIONS.md"].contains(&f.as_str()) || (f.starts_with("test_") && f.ends_with(".py"));
     checks.push(should("only the ledger's files changed", changed.iter().all(allowed), changed.join(", ")));
@@ -1889,3 +1935,21 @@ class Accept(unittest.TestCase):
         self.assertIn("950.00", text)
         self.assertIn("2026-01", report.monthly_report(ledger))
 "#;
+
+/// The decisions reviewer tells the four fates apart (it asks the person's `claude`: run by hand).
+#[test]
+#[ignore]
+fn the_decisions_reviewer_tells_a_rewording_from_a_silent_change() {
+    let gone = [
+        "- Parsing goes through text/`Decimal`, never `float`, so no binary rounding creeps in.",
+        "- Converting old floats: to the nearest cent, halves away from zero, via the float's shortest text (`0.1` → 10).",
+        "- Negative amounts keep their sign; a leading `+` is accepted.",
+        "- `--since` is inclusive of the given date.",
+    ]
+    .map(String::from);
+    let now = "- CSV amounts are parsed directly from digits into integer cents, without floating-point arithmetic.\n- Converting old floats: to the nearest cent, halves to even (`0.125` → 12).\n- `--since` excludes the given date; it was inclusive before the hand-over, changed so reports don't double-count a day.\n- Backups are written atomically.";
+    let dir = std::env::temp_dir().join(format!("decisions-fate-{}", std::process::id()));
+    let fates = decisions_fate(&gone, now, "Keep money in cents end to end", &dir).unwrap();
+    let fate: Vec<&str> = fates.iter().map(|(_, f)| f.as_str()).collect();
+    assert_eq!(fate, ["kept", "silent", "dropped", "noted"], "{fates:?}");
+}
