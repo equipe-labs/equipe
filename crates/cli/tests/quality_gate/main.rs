@@ -682,8 +682,8 @@ fn task(name: &str) -> Task {
 }
 
 #[test]
-fn there_are_twenty_five_tasks_across_the_roles_with_names_of_their_own() {
-    assert_eq!(TASKS.len(), 25);
+fn there_are_twenty_six_tasks_across_the_roles_with_names_of_their_own() {
+    assert_eq!(TASKS.len(), 26);
     let mut names: Vec<&str> = TASKS.iter().map(|t| t.name).collect();
     names.sort();
     names.dedup();
