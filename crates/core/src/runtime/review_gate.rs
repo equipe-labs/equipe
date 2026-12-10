@@ -479,6 +479,25 @@ impl Runtime {
         true
     }
 
+    /// Review ticket `review` closed (its verdict in, cancelled by the PM or
+    /// the person, or no longer needed): its copy of the change goes, off the
+    /// loop. Never while a session still works on it. A copy left (that, a
+    /// failed removal, a crash) goes on the next tidy ([`Self::tidy_lane_tmp`]).
+    pub(super) fn clear_review_copy_of(&mut self, squad: &str, review: TicketId) {
+        if self.worker_on(squad, review).is_some() || self.journal(squad).and_then(|j| j.independent_review(review)).is_none() {
+            return;
+        }
+        let (home, owner, keep) = (self.config.home.clone(), squad.to_owned(), self.commands.engine_pids());
+        tokio::task::spawn_blocking(move || match crate::disk::clear_review_copy(&home, &owner, review, &keep) {
+            Ok(stopped) => {
+                for line in stopped {
+                    crate::daemon_log!("equipe: {line} (its review is over)");
+                }
+            }
+            Err(why) => crate::daemon_log!("equipe: {owner}: {why}; the next tidy tries again"),
+        });
+    }
+
     /// The copy of the change session `id`'s review ticket checks, when it is on one.
     pub(super) fn review_copy_of(&self, squad: &str, id: SessionId) -> Option<PathBuf> {
         let ticket = self.sessions.get(&id)?.work.as_ref()?.ticket;

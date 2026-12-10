@@ -727,9 +727,13 @@ worst first, each with where and how to fix it; no style preferences. Its engine
 /// Where a review's own copy of the change it checks is made: beside the
 /// squad's journal, one per review ticket. The reviewer builds, tests and
 /// runs the product there; a change to the copy never reaches the product.
+/// It goes once its review is over (`crate::disk::clear_review_copy`).
 pub fn copy_dir(squad_dir: &std::path::Path, review: crate::protocol::TicketId) -> std::path::PathBuf {
-    squad_dir.join("review-copies").join(format!("T-{review}"))
+    squad_dir.join(COPIES).join(format!("T-{review}"))
 }
+
+/// The folder in a squad's folder that holds its reviews' copies ([`copy_dir`]).
+pub const COPIES: &str = "review-copies";
 
 /// What a reviewer is never let do, whatever the mode: publish or roll back
 /// the product, push, or touch the squad's secrets. Read-only means it

@@ -810,6 +810,7 @@
   "disk.kind.recordings": "phone recordings",
   "disk.kind.ticket_temp": "finished ticket's temporary folder",
   "disk.kind.lane_temp": "a lane's temporary folder",
+  "disk.kind.review_copy": "a review's copy of a change",
   "news.stalled": "T-{id}'s run stopped without a hand-in; its branch and worktree are kept as they are. Resume, requeue or reassign it on its card · {title}.",
   "news.stalled_resumed": "T-{id}'s run stopped without a hand-in, and equipe brought it back once by itself: {to} goes on in a fresh session, on the same branch and worktree · {title}.",
   "news.stalled_on_person": "T-{id}'s run stopped: {name} waited on you ({what}) and nobody came back to it. Do it, then resume it on its card · {title}.",

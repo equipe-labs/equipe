@@ -805,6 +805,7 @@
   "disk.kind.recordings": "スマホの画面録画",
   "disk.kind.ticket_temp": "終わったチケットの一時フォルダ",
   "disk.kind.lane_temp": "作業レーンの一時フォルダ",
+  "disk.kind.review_copy": "レビュー用の変更のコピー",
   "news.stalled": "T-{id} の実行が提出なしで止まりました。ブランチと作業フォルダはそのままです。カードから再開・再投入・担当変更を選んでください · {title}。",
   "news.stalled_resumed": "T-{id} の実行が提出なしで止まったため、equipe が一度だけ自動で再開しました。{to} が新しいセッションで続けます。ブランチと作業フォルダはそのままです · {title}。",
   "news.stalled_on_person": "T-{id} の実行が止まりました。{name} があなたの対応（{what}）を待っていましたが、戻ってきませんでした。対応してからカードで再開してください · {title}。",
