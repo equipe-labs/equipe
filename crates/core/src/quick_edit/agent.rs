@@ -54,18 +54,31 @@ impl Gateway {
     /// short plain values only): the lane's builder, its kind of turn, the
     /// conversation, the cache lifetime of its prefix, the project and the engine.
     pub fn tagged(mut self, project: &str, conv: &str) -> Gateway {
-        let app: String = project.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>().trim_matches('-').chars().take(30).collect();
         self.headers = vec![
             ("x-equipe-member".into(), "builder".into()),
             ("x-equipe-role".into(), "engineer".into()),
             ("x-equipe-turn".into(), "quick_edit".into()),
-            ("x-equipe-conv".into(), conv.chars().filter(char::is_ascii_hexdigit).take(8).collect()),
+            ("x-equipe-conv".into(), conv_tag(conv)),
             ("x-equipe-ttl".into(), prompt::PREFIX_TTL.into()),
             ("x-equipe-engine".into(), env!("CARGO_PKG_VERSION").into()),
         ];
-        if !app.is_empty() {
-            self.headers.push(("x-equipe-app".into(), app.trim_end_matches('-').to_owned()));
-        }
+        self.headers.extend(app_tag(project));
+        self
+    }
+
+    /// The router's call (`super::route::classify`), kept in the ledger beside
+    /// the lane's own (the same builder and role) as its own kind of turn, for
+    /// work the person asked for; the project when one is known.
+    pub fn for_router(mut self, project: Option<&str>, conv: &str) -> Gateway {
+        self.headers = vec![
+            ("x-equipe-member".into(), "builder".into()),
+            ("x-equipe-role".into(), "engineer".into()),
+            ("x-equipe-turn".into(), super::route::ROUTER_TURN.into()),
+            ("x-equipe-work".into(), crate::work_kind::WorkKind::Asked.code().into()),
+            ("x-equipe-conv".into(), conv_tag(conv)),
+            ("x-equipe-engine".into(), env!("CARGO_PKG_VERSION").into()),
+        ];
+        self.headers.extend(project.and_then(app_tag));
         self
     }
 
@@ -76,6 +89,18 @@ impl Gateway {
         let base_url = std::env::var("ANTHROPIC_BASE_URL").ok().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| "https://api.anthropic.com".into());
         Some(Gateway { base_url: base_url.trim_end_matches('/').to_owned(), key: key.trim().to_owned(), headers: Vec::new() })
     }
+}
+
+/// A conversation's tag: its first eight hex digits.
+fn conv_tag(conv: &str) -> String {
+    conv.chars().filter(char::is_ascii_hexdigit).take(8).collect()
+}
+
+/// The project as the ledger keeps it: lower case, letters, digits and dashes, at most 30.
+fn app_tag(project: &str) -> Option<(String, String)> {
+    let app: String = project.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>().trim_matches('-').chars().take(30).collect();
+    let app = app.trim_end_matches('-');
+    (!app.is_empty()).then(|| ("x-equipe-app".into(), app.to_owned()))
 }
 
 /// How the loop runs.
@@ -187,7 +212,8 @@ pub async fn run(gw: &Gateway, settings: &Settings, mut tools: Tools, ask: &str,
         request_files: project::estimate_tokens(&layer.request),
     };
     let mut messages = vec![prompt::first_message(&layer.stable, &layer.request, ask, earlier)];
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(300)).build().unwrap_or_default();
+    // Never after a redirect: the key would go with it. Without such a client, no call at all.
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(300)).redirect(reqwest::redirect::Policy::none()).build();
     let mut out = Outcome {
         ending: Ending::Failed { why: "no call made".into() },
         calls: Vec::new(),
@@ -200,6 +226,14 @@ pub async fn run(gw: &Gateway, settings: &Settings, mut tools: Tools, ask: &str,
         picture: None,
         tools: Vec::new(),
         guarded: Vec::new(),
+    };
+    let client = match client {
+        Ok(c) => c,
+        Err(e) => {
+            out.ending = Ending::Failed { why: format!("the model's client couldn't be made: {e}") };
+            out.wall_secs = started.elapsed().as_secs_f64();
+            return (out, tools);
+        }
     };
     let mut seen: HashMap<String, u32> = HashMap::new();
     let mut deployed: Option<(String, String, Vec<String>)> = None;

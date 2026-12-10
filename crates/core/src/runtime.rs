@@ -3439,18 +3439,10 @@ impl Runtime {
                 // What they asked for here: a ticket made in answer serves it.
                 self.person_said(session, &text);
                 // A small visible edit, on a team whose quick-edit lane is on: the lane's, not the PM's.
-                if self.quick_edit_takes(session, &text, about) {
-                    self.said_about = None;
-                } else {
-                    let busy = self.sessions.get(&session).is_some_and(Session::is_working);
-                    self.submit(session, text.clone()).await;
-                    self.person_first(session, &text).await;
-                    // Asking after a request while its member is busy: answered from the board now.
-                    if busy {
-                        self.answer_from_board(session, &text);
-                    }
-                    self.said_about = None;
+                if !self.quick_edit_takes(session, &text) {
+                    self.submit_to_pm(session, text).await;
                 }
+                self.said_about = None;
             }
             Command::SubmitLater { session, text, about } => {
                 self.said_about = self.conversation_about(session).or(about);
@@ -3458,12 +3450,11 @@ impl Runtime {
                 self.note_person_active(session);
                 self.note_screen(session);
                 self.person_said(session, &text);
-                match self.sessions.get(&session) {
-                    Some(s) if s.is_working() => {
-                        self.leave_memo(session, text.clone());
-                        self.answer_from_board(session, &text);
-                    }
-                    _ => self.submit(session, text).await,
+                // Said behind a message the quick-edit lane routes or a request it works on: it waits its turn.
+                if self.quick_holds(session) {
+                    self.quick_wait(session, text, true);
+                } else {
+                    self.submit_later(session, text).await;
                 }
                 self.said_about = None;
             }
@@ -5254,6 +5245,8 @@ runbooks and reports live there, and work across the projects or on running them
         if self.sessions.contains_key(&id) {
             return self.error(Some(id), say!(self, "error.already_open", id = id), None);
         }
+        // A conversation opened under the number of one closed: nothing the quick-edit lane held for that one is its.
+        self.quick_forget(id);
         let squad = spec.squad.clone();
         let fail = |rt: &mut Self, message: String, next: Option<&str>| {
             rt.publish_in(squad.as_deref(), Event::Error { session: Some(id), message, next: next.map(str::to_owned) });
@@ -5633,6 +5626,33 @@ runbooks and reports live there, and work across the projects or on running them
                 self.error(Some(id), message, Some(next));
                 false
             }
+        }
+    }
+
+    /// What the person said in `id` (`Command::Submit`), on the path it goes
+    /// when the quick-edit lane doesn't take it: said, or steered in, or left
+    /// as a memo; their first word to the team; asked after a request while
+    /// its member works, answered from the board. `said_about` as the command
+    /// left it: the project it is about.
+    async fn submit_to_pm(&mut self, id: SessionId, text: String) {
+        let busy = self.sessions.get(&id).is_some_and(Session::is_working);
+        self.submit(id, text.clone()).await;
+        self.person_first(id, &text).await;
+        // Asking after a request while its member is busy: answered from the board now.
+        if busy {
+            self.answer_from_board(id, &text);
+        }
+    }
+
+    /// What the person sent in `id` to be read when its member is free
+    /// (`Command::SubmitLater`): a memo while it works, else said now.
+    async fn submit_later(&mut self, id: SessionId, text: String) {
+        match self.sessions.get(&id) {
+            Some(s) if s.is_working() => {
+                self.leave_memo(id, text.clone());
+                self.answer_from_board(id, &text);
+            }
+            _ => self.submit(id, text).await,
         }
     }
 
@@ -7818,6 +7838,8 @@ runbooks and reports live there, and work across the projects or on running them
     }
 
     async fn close(&mut self, id: SessionId) {
+        // What the quick-edit lane held for this conversation goes with it.
+        self.quick_forget(id);
         // A member leaving takes its lanes and its runs with it; each run's
         // ticket goes back on the board.
         let lanes: Vec<SessionId> = self
@@ -7949,6 +7971,8 @@ runbooks and reports live there, and work across the projects or on running them
         self.hold_over_budget(squad, &mut tickets);
         // All work paused by the person: only what they asked for since starts.
         self.hold_for_pause(squad, &mut tickets);
+        // Nothing starts on a project the quick-edit lane is changing.
+        self.hold_for_quick_edit(squad, &mut tickets);
         // Work nobody asked for waits for the person's yes (`scope_gate`).
         self.hold_unrequested(squad, &mut tickets);
         // Extra work waits while credits run low, unless the person said to keep everything going (`extras`).

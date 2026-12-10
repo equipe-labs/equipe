@@ -382,11 +382,15 @@ impl Store<'_> {
         Ok(self.0.execute("UPDATE stops SET lifted_at = ?2 WHERE id = ?1 AND lifted_at IS NULL", params![stop as i64, at as i64])? > 0)
     }
 
-    /// Those in force, the oldest first.
+    /// Those in force, the oldest first; none when they can't be read.
     pub fn in_force(&self) -> Vec<Stop> {
-        let Ok(mut stmt) = self.0.prepare("SELECT id, words, terms, paths, request, tickets, by, since, cancelled, refused, all_work, keep, app, kinds, except_terms FROM stops WHERE lifted_at IS NULL ORDER BY id") else {
-            return Vec::new();
-        };
+        self.in_force_checked().unwrap_or_default()
+    }
+
+    /// Those in force, the oldest first, or why they couldn't be read: for a
+    /// decision that must not take a failed read for "no stop".
+    pub fn in_force_checked(&self) -> rusqlite::Result<Vec<Stop>> {
+        let mut stmt = self.0.prepare("SELECT id, words, terms, paths, request, tickets, by, since, cancelled, refused, all_work, keep, app, kinds, except_terms FROM stops WHERE lifted_at IS NULL ORDER BY id")?;
         stmt.query_map([], |r| {
             Ok(Stop {
                 id: r.get::<_, i64>(0)? as StopId,
@@ -407,7 +411,6 @@ impl Store<'_> {
             })
         })
         .and_then(|rows| rows.collect())
-        .unwrap_or_default()
     }
 
     /// The commits of `stop`'s chain that weren't on main when it began
