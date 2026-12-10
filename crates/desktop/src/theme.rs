@@ -455,7 +455,9 @@ impl Palette {
 /// `a` moved `t` (0–1) of the way to `b`, alpha too.
 pub fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     let t = t.clamp(0., 1.);
-    let lerp = |x: f32, y: f32| x + (y - x) * t;
+    // Weighted sum, not `x + (y - x) * t`: that form can miss `y` by one step at t = 1,
+    // so a finished transition would sit one shade off its target colour.
+    let lerp = |x: f32, y: f32| x * (1. - t) + y * t;
     Rgba { r: lerp(a.r, b.r), g: lerp(a.g, b.g), b: lerp(a.b, b.b), a: lerp(a.a, b.a) }
 }
 
