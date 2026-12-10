@@ -420,10 +420,13 @@ fn pass_hat_k(records: &[Record], variant: &str) -> Vec<f64> {
 /// What all of `runs` cost over how many passed, the failed runs' cost included.
 fn cost_per_pass(runs: &[&Record]) -> String {
     let passed = runs.iter().filter(|r| r.pass).count();
+    let cost: f64 = runs.iter().map(|r| r.cost_usd).sum();
     match (runs.is_empty(), passed) {
         (true, _) => "–".into(),
         (false, 0) => "– (no pass)".into(),
-        (false, n) => format!("${:.2}", runs.iter().map(|r| r.cost_usd).sum::<f64>() / n as f64 + 0.0),
+        // Only Claude Code's transcripts carry a cost: a Codex member's runs have tokens and no price.
+        (false, _) if cost <= 0.0 => "– (no cost recorded)".into(),
+        (false, n) => format!("${:.2}", cost / n as f64),
     }
 }
 
@@ -854,6 +857,8 @@ fn the_report_says_which_tasks_passed_every_run_and_what_a_pass_cost() {
     assert!(md.contains("| `t` | backend | 100% (2/2) | yes |"), "A passed t every run: {md}");
     assert!(md.contains("| 50% (1/2) | no |"), "B failed t once: {md}");
     assert!(md.contains("$0.10 | – (no pass) |"), "A never passed u: {md}");
+    let codex: Vec<Record> = (0..2).map(|_| Record { cost_usd: 0.0, ..rec("c", "A", true, None) }).collect();
+    assert!(report(&codex, 10.0, "").contains("Cost per pass: A – (no cost recorded) (2 runs, 2 passed)."), "a run with no price is not free");
     assert!(md.contains("Passed every run: A 1 of 2 tasks, B 1 of 2 tasks."), "{md}");
     // A: t 2 of 2, u 0 of 1 → k=1 (1 + 0) / 2. B: t 1 of 2, u 1 of 1 → k=1 (0.5 + 1) / 2.
     assert!(md.contains("tau-bench counts it): A k=1 50%; B k=1 75%."), "{md}");
