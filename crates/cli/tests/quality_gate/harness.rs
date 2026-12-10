@@ -583,6 +583,7 @@ impl Run {
         let mut transcripts = collect_transcripts(&self.tag, &out.join("transcripts"), self.setup.keep);
         // Who each engine session was, as the journal recorded it: surer than a path.
         let roles = engine_roles(&self.home);
+        let codex = codex_runs(&self.root, &roles, &out.join("codex"));
         for t in &mut transcripts {
             let parent = if t.sidechain { t.path.parent().and_then(Path::parent).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()) } else { None };
             if let Some(role) = roles.get(&t.session).or_else(|| parent.as_ref().and_then(|p| roles.get(p))) {
@@ -593,8 +594,56 @@ impl Run {
         let events: String = self.state.events.iter().map(|(at, e)| format!("{{\"at\":{at:.1},\"event\":{}}}\n", serde_json::to_string(e).unwrap_or_default())).collect();
         std::fs::write(out.join("events.jsonl"), events).unwrap();
         let _ = std::fs::copy(self.root.join("daemon.log"), out.join("daemon.log"));
-        Outcome { state: self.state, histories, transcripts, wall, root: self.root, home_dir: self.home }
+        Outcome { state: self.state, histories, transcripts, codex, wall, root: self.root, home_dir: self.home }
     }
+}
+
+/// One Codex conversation of a run, from Codex's own rollout file.
+pub struct CodexRun {
+    pub role: Option<String>,
+    pub tokens: quality::Tokens,
+}
+
+/// The Codex conversations that ran under `root` (`$CODEX_HOME/sessions`, else
+/// `~/.codex/sessions`), each with the last usage it recorded, copied to `keep_in`.
+fn codex_runs(root: &Path, roles: &HashMap<String, String>, keep_in: &Path) -> Vec<CodexRun> {
+    let home = std::env::var_os("CODEX_HOME").filter(|d| !d.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".codex")));
+    let Some(sessions) = home.map(|h| h.join("sessions")) else { return Vec::new() };
+    let fresh = |p: &Path| p.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e < Duration::from_secs(6 * 3600)));
+    let mut files = Vec::new();
+    let mut dirs = vec![sessions];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|x| x == "jsonl") && fresh(&path) {
+                files.push(path);
+            }
+        }
+    }
+    let root = root.to_string_lossy().into_owned();
+    let mut found = Vec::new();
+    for path in files {
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let mut lines = text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok());
+        let Some(meta) = lines.next().filter(|m| m["type"] == "session_meta") else { continue };
+        if !meta["payload"]["cwd"].as_str().is_some_and(|c| c.starts_with(&root)) {
+            continue;
+        }
+        let id = meta["payload"]["id"].as_str().unwrap_or_default().to_owned();
+        let usage = text
+            .lines()
+            .rev()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .find_map(|v| v["payload"]["info"]["total_token_usage"].as_object().cloned());
+        let n = |u: &serde_json::Map<String, serde_json::Value>, k: &str| u.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+        let tokens = usage.map(|u| quality::Tokens { input: n(&u, "input_tokens").saturating_sub(n(&u, "cached_input_tokens")), cache_write: 0, cache_read: n(&u, "cached_input_tokens"), output: n(&u, "output_tokens") }).unwrap_or_default();
+        let _ = std::fs::create_dir_all(keep_in);
+        let _ = std::fs::copy(&path, keep_in.join(path.file_name().unwrap()));
+        found.push(CodexRun { role: roles.get(&id).cloned(), tokens });
+    }
+    found
 }
 
 /// Each engine session the squad's journal knows, by the role that ran it:
@@ -629,6 +678,9 @@ pub struct Outcome {
     pub histories: BTreeMap<TicketId, Vec<TicketEntry>>,
     /// Members' Claude Code transcripts, subagents' included.
     pub transcripts: Vec<Transcript>,
+    /// Codex's own record of each conversation the run held on it: a ticket's
+    /// run streams nothing to this client, so its usage is read here.
+    pub codex: Vec<CodexRun>,
     pub wall: Duration,
     pub root: PathBuf,
     pub home_dir: PathBuf,
