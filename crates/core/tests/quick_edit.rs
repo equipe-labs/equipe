@@ -1,15 +1,19 @@
 //! The quick-edit lane in the runtime, on a hosted team (`EQUIPE_AI=credits`)
 //! whose machine says nothing of the lane (it is on by default since
 //! 2026-12-06: `quick_edit::HOSTED_DEFAULT`), against a stand-in gateway
-//! that answers the Messages API from a script: the person's small visible
-//! edit is taken by the lane, shown in the PM's conversation with the
-//! builder's steps and reply, lands on main and is recorded; a request the
-//! builder hands over goes to the PM, the person's message shown once.
+//! that answers the Messages API from a script: the router's calls
+//! (`x-equipe-turn: quick_edit_route`) from one, the builder's from another.
+//! A message the router passes is taken by the lane, shown in the PM's
+//! conversation with the builder's steps and reply, lands on main and is
+//! recorded; a message the router turns away, or can't answer in time, goes
+//! to the PM; a request the builder hands over goes to the PM too. The
+//! person's message is shown once, whichever way it goes.
 //! Every test in this binary runs as that machine, so the variables are set
-//! for the whole process.
+//! for the whole process, and the tests run one at a time.
 
 #![cfg(unix)]
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
@@ -25,6 +29,10 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// The machine's settings are the process's (the gateway's address, the router's setting), read as each call
+/// is made: one test at a time.
+static MACHINE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn scratch(name: &str) -> PathBuf {
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("equipe-quick-edit-{name}-{}-{n}", std::process::id()));
@@ -33,47 +41,112 @@ fn scratch(name: &str) -> PathBuf {
     dir.canonicalize().unwrap()
 }
 
-/// A gateway that answers the calls with `answers`, in order, and keeps what it was sent.
-fn gateway(answers: Vec<Value>) -> (String, Arc<Mutex<Vec<Value>>>) {
+/// One answer of the stand-in gateway.
+#[derive(Clone)]
+struct Reply {
+    status: u16,
+    body: Value,
+    delay: Duration,
+}
+
+fn ok(body: Value) -> Reply {
+    Reply { status: 200, body, delay: Duration::ZERO }
+}
+
+/// The router's answer, `verdict` its text.
+fn routes(verdict: &str) -> Reply {
+    ok(json!({"id": "r", "type": "message", "role": "assistant", "model": "claude-haiku-5-5", "stop_reason": "end_turn",
+        "content": [{"type": "text", "text": verdict}], "usage": {"input_tokens": 60, "cache_read_input_tokens": 700, "output_tokens": 14}}))
+}
+
+fn answer(stop: &str, content: Value) -> Reply {
+    ok(json!({"id": "m", "type": "message", "role": "assistant", "model": "claude-sonnet-5-5", "stop_reason": stop, "content": content,
+        "usage": {"input_tokens": 12, "cache_creation_input_tokens": 3000, "cache_read_input_tokens": 5000, "output_tokens": 80}}))
+}
+
+/// The builder's edit of `old` to `new` in the page, deployed, then said.
+fn builds(old: &str, new: &str, said: &str) -> Vec<Reply> {
+    vec![
+        answer("tool_use", json!([{"type": "tool_use", "id": "a", "name": "edit_file", "input": {"path": "public/index.html", "old": old, "new": new}}])),
+        answer("tool_use", json!([{"type": "tool_use", "id": "b", "name": "deploy", "input": {"summary": "New heading"}}])),
+        answer("end_turn", json!([{"type": "text", "text": said}])),
+    ]
+}
+
+const ROUTER_TURN: &str = "x-equipe-turn: quick_edit_route";
+const LANE_TURN: &str = "x-equipe-turn: quick_edit";
+
+/// A call as the gateway got it: its head (lower case) and body.
+#[derive(Clone, Debug)]
+struct Call {
+    head: String,
+    body: Value,
+}
+
+impl Call {
+    fn has(&self, line: &str) -> bool {
+        self.head.lines().any(|l| l.trim() == line)
+    }
+
+    fn routed(&self) -> bool {
+        self.has(ROUTER_TURN)
+    }
+
+    /// What the router was shown: the user turn's JSON.
+    fn shown(&self) -> Value {
+        serde_json::from_str(self.body["messages"][0]["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+}
+
+/// A gateway that answers the router's calls with `router` and the builder's
+/// with `lane`, each in order (a call past the end gets a 500), and keeps
+/// every call in the order it came.
+fn gateway(router: Vec<Reply>, lane: Vec<Reply>) -> (String, Arc<Mutex<Vec<Call>>>) {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let kept = seen.clone();
+    let queues = Arc::new(Mutex::new((VecDeque::from(router), VecDeque::from(lane))));
     std::thread::spawn(move || {
-        for answer in answers {
-            let Ok((mut s, _)) = listener.accept() else { return };
-            let mut buf = Vec::new();
-            let mut chunk = [0u8; 65536];
-            loop {
-                let n = s.read(&mut chunk).unwrap_or(0);
-                if n == 0 {
-                    break;
-                }
-                buf.extend_from_slice(&chunk[..n]);
-                if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
-                    let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
-                    while buf.len() < i + 4 + len {
-                        let n = s.read(&mut chunk).unwrap_or(0);
-                        if n == 0 {
-                            break;
-                        }
-                        buf.extend_from_slice(&chunk[..n]);
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { return };
+            let (kept, queues) = (kept.clone(), queues.clone());
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 65536];
+                let call = loop {
+                    let n = s.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        return;
                     }
-                    kept.lock().unwrap().push(json!({"head": head, "body": serde_json::from_slice::<Value>(&buf[i + 4..]).unwrap_or(Value::Null)}));
-                    break;
-                }
-            }
-            let body = answer.to_string();
-            let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
+                        let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+                        while buf.len() < i + 4 + len {
+                            let n = s.read(&mut chunk).unwrap_or(0);
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&chunk[..n]);
+                        }
+                        break Call { head, body: serde_json::from_slice::<Value>(&buf[i + 4..]).unwrap_or(Value::Null) };
+                    }
+                };
+                let routed = call.routed();
+                kept.lock().unwrap().push(call);
+                let reply = {
+                    let mut q = queues.lock().unwrap();
+                    if routed { q.0.pop_front() } else { q.1.pop_front() }
+                };
+                let reply = reply.unwrap_or(Reply { status: 500, body: json!({"type": "error", "error": {"type": "api_error", "message": "no answer scripted"}}), delay: Duration::ZERO });
+                std::thread::sleep(reply.delay);
+                let body = reply.body.to_string();
+                let _ = write!(s, "HTTP/1.1 {} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", reply.status, body.len());
+            });
         }
     });
     (format!("http://127.0.0.1:{port}"), seen)
-}
-
-fn answer(stop: &str, content: Value) -> Value {
-    json!({"id": "m", "type": "message", "role": "assistant", "model": "claude-sonnet-5-5", "stop_reason": stop, "content": content,
-        "usage": {"input_tokens": 12, "cache_creation_input_tokens": 3000, "cache_read_input_tokens": 5000, "output_tokens": 80}})
 }
 
 /// A stand-in `claude`, signed in, that answers every turn with a line.
@@ -127,9 +200,30 @@ async fn until(rx: &mut UnboundedReceiver<Event>, seen: &mut Vec<Event>, done: i
     }
 }
 
-/// A hosted squad `acme` on the studio site, the lane's switch left at its default, the gateway at `base`: the PM is session 1.
-async fn squad(base: &str) -> (Handle, UnboundedReceiver<Event>, PathBuf, PathBuf) {
-    // SAFETY: every test in this binary sets the same values before its runtime starts.
+/// The events until the conversation's turn ends: the lane's reply, or the PM's.
+async fn turn(rx: &mut UnboundedReceiver<Event>) -> Vec<Event> {
+    let mut seen = Vec::new();
+    until(rx, &mut seen, |e| matches!(e, Event::TurnEnded { session: 1, .. })).await;
+    seen
+}
+
+fn shown(seen: &[Event], text: &str) -> usize {
+    seen.iter().filter(|e| matches!(e, Event::UserMessage { session: 1, text: t, .. } if t == text)).count()
+}
+
+fn said(seen: &[Event]) -> String {
+    seen.iter().filter_map(|e| if let Event::TextDelta { session: 1, text } = e { Some(text.as_str()) } else { None }).collect()
+}
+
+fn on_main(repo: &Path) -> String {
+    let main = Process::new("git").arg("-C").arg(repo).args(["show", "main:public/index.html"]).output().unwrap();
+    String::from_utf8_lossy(&main.stdout).into_owned()
+}
+
+/// The machine's settings, as a hosted team's: the gateway at `base`.
+fn hosted(base: &str) {
+    // SAFETY: every test in this binary sets the same values before its runtime starts (the gateway's address
+    // is read when a call is made, each test's own until it is set again: one test at a time, `MACHINE`).
     unsafe {
         std::env::set_var("EQUIPE_AI", "credits");
         // Nothing said: the hosted default takes the request (a machine's own `~/.equipe-quick-edit` would win).
@@ -140,46 +234,68 @@ async fn squad(base: &str) -> (Handle, UnboundedReceiver<Event>, PathBuf, PathBu
         std::env::set_var("EQUIPE_KEYCHAIN", "unlocked");
         std::env::set_var("EQUIPE_REQUEST_SETTLE", "0");
     }
-    let repo = scratch("studio");
-    equipe_core::quick_edit::scenarios::setup(&repo).unwrap();
+}
+
+/// A hosted squad `acme` on `projects` (the studio site in each), the lane's switch left at its default, the
+/// gateway at `base`: the PM is session 1.
+async fn squad_on(base: &str, projects: &[PathBuf]) -> (Handle, UnboundedReceiver<Event>, PathBuf) {
+    hosted(base);
+    for p in projects {
+        equipe_core::quick_edit::scenarios::setup(p).unwrap();
+    }
     let home = scratch("home");
-    squads::create(&home, "acme", &repo).unwrap();
+    squads::create(&home, "acme", &projects[0]).unwrap();
+    for p in &projects[1..] {
+        squads::add_project(&home, "acme", p).unwrap();
+    }
     let (handle, mut events) = runtime::start(config(&claude(), &home));
-    let spec = SessionSpec { engine: None, model: None, access: Access::ReadOnly, cwd: repo.clone(), role: Some("pm".into()), squad: Some("acme".into()) };
+    let spec = SessionSpec { engine: None, model: None, access: Access::ReadOnly, cwd: projects[0].clone(), role: Some("pm".into()), squad: Some("acme".into()) };
     handle.send(Command::Start { session: 1, spec });
     let mut seen = Vec::new();
     until(&mut events, &mut seen, |e| matches!(e, Event::SessionStarted { session: 1, .. })).await;
+    (handle, events, home)
+}
+
+async fn squad(base: &str) -> (Handle, UnboundedReceiver<Event>, PathBuf, PathBuf) {
+    let repo = scratch("studio");
+    let (handle, events, home) = squad_on(base, std::slice::from_ref(&repo)).await;
     (handle, events, repo, home)
 }
 
+/// Two projects, `bakery` and `cafe`, each the studio site.
+fn two_projects() -> (PathBuf, PathBuf) {
+    let dir = scratch("multi");
+    (dir.join("bakery"), dir.join("cafe"))
+}
+
+fn say(handle: &Handle, text: &str, about: Option<Option<String>>) {
+    handle.send(Command::Submit { session: 1, text: text.into(), about });
+}
+
 const ASK: &str = "Could the big heading say \"Find your class\" instead of the studio name?";
+const HEADING: &str = "<h1>Willow Yoga Studio</h1>";
 
 #[tokio::test]
 async fn a_small_visible_edit_is_made_by_the_lane_shown_in_the_pms_conversation_landed_and_recorded_then_a_hand_off_goes_to_the_pm() {
-    let (base, sent) = gateway(vec![
-        answer("tool_use", json!([{"type": "tool_use", "id": "a", "name": "edit_file", "input": {"path": "public/index.html", "old": "<h1>Willow Yoga Studio</h1>", "new": "<h1>Find your class</h1>"}}])),
-        answer("tool_use", json!([{"type": "tool_use", "id": "b", "name": "deploy", "input": {"summary": "New heading"}}])),
-        answer("end_turn", json!([{"type": "text", "text": "Done: the big heading now says Find your class."}])),
-        // The second request: handed over.
-        answer("tool_use", json!([{"type": "tool_use", "id": "c", "name": "hand_off", "input": {"note": "The footer is built by the server.", "reason": "server"}}])),
-    ]);
+    let _env = MACHINE.lock().await;
+    let mut lane = builds(HEADING, "<h1>Find your class</h1>", "Done: the big heading now says Find your class.");
+    // The second request: handed over.
+    lane.push(answer("tool_use", json!([{"type": "tool_use", "id": "c", "name": "hand_off", "input": {"note": "The footer is built by the server.", "reason": "server"}}])));
+    let (base, sent) = gateway(vec![routes(r#"{"quick": true, "project": null, "why": "copy"}"#), routes(r#"{"quick": true, "project": null, "why": "copy"}"#)], lane);
     let (handle, mut events, repo, home) = squad(&base).await;
-    handle.send(Command::Submit { session: 1, text: ASK.into(), about: None });
-    let mut seen = Vec::new();
-    until(&mut events, &mut seen, |e| matches!(e, Event::TurnEnded { session: 1, .. })).await;
-    let said: String = seen.iter().filter_map(|e| if let Event::TextDelta { session: 1, text } = e { Some(text.as_str()) } else { None }).collect();
-    assert!(said.starts_with("Done: the big heading now says Find your class."), "{said}");
-    assert_eq!(seen.iter().filter(|e| matches!(e, Event::UserMessage { session: 1, .. })).count(), 1, "the person's message, once");
+    say(&handle, ASK, None);
+    let seen = turn(&mut events).await;
+    assert!(said(&seen).starts_with("Done: the big heading now says Find your class."), "{}", said(&seen));
+    assert_eq!(shown(&seen, ASK), 1, "the person's message, once");
     assert!(seen.iter().any(|e| matches!(e, Event::ToolUse { session: 1, tool, .. } if tool == "Edit")), "the builder's steps show: {seen:#?}");
-    let main = Process::new("git").arg("-C").arg(&repo).args(["show", "main:public/index.html"]).output().unwrap();
-    assert!(String::from_utf8_lossy(&main.stdout).contains("<h1>Find your class</h1>"), "landed on main");
-    // Each call was the lane's, tagged for the ledger, on the lane's model.
+    assert!(on_main(&repo).contains("<h1>Find your class</h1>"), "landed on main");
+    // The router's call first, then the lane's, each tagged for the ledger.
     let calls = sent.lock().unwrap().clone();
-    assert_eq!(calls.len(), 3);
-    for c in &calls {
-        let head = c["head"].as_str().unwrap();
-        assert!(head.contains("x-equipe-turn: quick_edit") && head.contains("x-api-key: eqk_test"), "{head}");
-        assert_eq!(c["body"]["model"], "claude-sonnet-5-5");
+    assert_eq!(calls.len(), 4);
+    assert!(calls[0].routed() && calls[0].body["model"] == "claude-haiku-5-5", "{:?}", calls[0]);
+    for c in &calls[1..] {
+        assert!(c.has(LANE_TURN) && c.has("x-api-key: eqk_test"), "{}", c.head);
+        assert_eq!(c.body["model"], "claude-sonnet-5-5");
     }
     let records = equipe_core::quick_edit::record::read(&home);
     assert_eq!(records.len(), 1);
@@ -188,13 +304,218 @@ async fn a_small_visible_edit_is_made_by_the_lane_shown_in_the_pms_conversation_
 
     // A request the builder hands over: to the PM, the person's words shown once, the PM's turn answers.
     let footer = "Please add a small footer at the bottom of the page that says \"Questions? Email us\".";
-    handle.send(Command::Submit { session: 1, text: footer.into(), about: None });
-    let mut seen = Vec::new();
-    until(&mut events, &mut seen, |e| matches!(e, Event::TurnEnded { session: 1, .. })).await;
-    assert_eq!(seen.iter().filter(|e| matches!(e, Event::UserMessage { session: 1, text, .. } if text == footer)).count(), 1, "{seen:#?}");
-    let said: String = seen.iter().filter_map(|e| if let Event::TextDelta { session: 1, text } = e { Some(text.as_str()) } else { None }).collect();
-    assert!(said.contains("PM here"), "the PM answered: {said}");
+    say(&handle, footer, None);
+    let seen = turn(&mut events).await;
+    assert_eq!(shown(&seen, footer), 1, "{seen:#?}");
+    assert!(said(&seen).contains("PM here"), "the PM answered: {}", said(&seen));
     let records = equipe_core::quick_edit::record::read(&home);
     assert_eq!(records.last().map(|r| r.ending.as_str()), Some("handed_off"));
+    drop(handle);
+}
+
+#[tokio::test]
+async fn an_everyday_request_the_word_router_missed_is_routed_by_the_model_to_the_lane() {
+    let _env = MACHINE.lock().await;
+    let ask = "영업시간을 평일 10시~8시로 바꾸고 전화번호 02-1234-5678로 수정해줘";
+    let (base, sent) = gateway(vec![routes(r#"{"quick": true, "project": null, "why": "hours and phone"}"#)], builds(HEADING, "<h1>Willow Yoga · 02-1234-5678</h1>", "영업시간과 전화번호를 바꿨어요."));
+    assert_ne!(equipe_core::quick_edit::route::route(ask, 0), equipe_core::quick_edit::route::Route::Quick, "the words alone turned it away");
+    let (handle, mut events, repo, _home) = squad(&base).await;
+    say(&handle, ask, None);
+    let seen = turn(&mut events).await;
+    assert_eq!(shown(&seen, ask), 1, "{seen:#?}");
+    assert!(said(&seen).contains("영업시간과 전화번호를 바꿨어요."), "{}", said(&seen));
+    assert!(on_main(&repo).contains("02-1234-5678"));
+    // Shown before the builder's first step: the message, then the work.
+    let first_user = seen.iter().position(|e| matches!(e, Event::UserMessage { .. })).unwrap();
+    let first_step = seen.iter().position(|e| matches!(e, Event::ToolUse { .. })).unwrap();
+    assert!(first_user < first_step);
+    let calls = sent.lock().unwrap().clone();
+    assert_eq!(calls.iter().map(Call::routed).collect::<Vec<_>>(), [true, false, false, false], "the router, then the lane");
+    let project = equipe_core::board::project_name(&repo);
+    assert_eq!(calls[0].shown(), json!({"projects": [project], "looking_at": null, "message": ask}));
+    assert!(calls[0].has("x-equipe-work: asked") && calls[0].has("x-equipe-role: engineer"), "{}", calls[0].head);
+    assert!(!calls[0].head.contains("1234"), "never the person's words in a header");
+    assert!(calls[1..].iter().all(|c| c.has(LANE_TURN)));
+    drop(handle);
+}
+
+#[tokio::test]
+async fn in_a_squad_of_two_projects_the_router_picks_the_one_the_message_names_and_an_unclear_one_goes_to_the_pm() {
+    let _env = MACHINE.lock().await;
+    let (bakery, cafe) = two_projects();
+    let (base, sent) = gateway(
+        vec![routes(r#"{"quick": true, "project": "cafe", "why": "hours"}"#), routes(r#"{"quick": false, "project": null, "why": "which site"}"#)],
+        builds(HEADING, "<h1>Open Saturdays from 9am</h1>", "The cafe site now says you open at 9am on Saturdays."),
+    );
+    let (handle, mut events, _home) = squad_on(&base, &[bakery.clone(), cafe.clone()]).await;
+    // Said to the whole squad (no project on the screen).
+    let ask = "On the cafe site, update Saturday hours to 9am";
+    say(&handle, ask, Some(None));
+    let seen = turn(&mut events).await;
+    assert_eq!(shown(&seen, ask), 1, "{seen:#?}");
+    assert!(said(&seen).contains("9am"), "{}", said(&seen));
+    assert!(on_main(&cafe).contains("Open Saturdays from 9am"), "made on the cafe");
+    assert!(!on_main(&bakery).contains("Open Saturdays"), "not on the bakery");
+    let calls = sent.lock().unwrap().clone();
+    assert_eq!(calls[0].shown(), json!({"projects": ["bakery", "cafe"], "looking_at": null, "message": ask}));
+    assert!(calls[1].has("x-equipe-app: cafe"), "{}", calls[1].head);
+
+    // Which site, it doesn't say: the PM's, shown once.
+    let unclear = "Update the Saturday hours to 9am";
+    say(&handle, unclear, Some(None));
+    let seen = turn(&mut events).await;
+    assert_eq!(shown(&seen, unclear), 1, "{seen:#?}");
+    assert!(said(&seen).contains("PM here"), "{}", said(&seen));
+    let calls = sent.lock().unwrap().clone();
+    assert_eq!(calls.iter().filter(|c| c.routed()).count(), 2);
+    assert_eq!(calls.iter().filter(|c| !c.routed()).count(), 3, "no builder for the unclear one");
+    drop(handle);
+}
+
+#[tokio::test]
+async fn a_paused_project_is_never_offered_to_the_router() {
+    let _env = MACHINE.lock().await;
+    let (bakery, cafe) = two_projects();
+    let (base, sent) = gateway(vec![routes(r#"{"quick": true, "project": "bakery", "why": "made up"}"#)], Vec::new());
+    let (handle, mut events, home) = squad_on(&base, &[bakery, cafe]).await;
+    let pause: equipe_core::protocol::requests::Stop =
+        serde_json::from_value(json!({"id": 0, "words": "hold the bakery", "by": "you", "since": 1, "all": true, "app": "bakery"})).unwrap();
+    let journal = equipe_core::journal::Journal::for_squad(&home, "acme").unwrap();
+    journal.stops().create(&pause).unwrap();
+    drop(journal);
+    let ask = "Change the bakery's opening hours to 7am";
+    say(&handle, ask, Some(None));
+    let seen = turn(&mut events).await;
+    assert_eq!(shown(&seen, ask), 1, "{seen:#?}");
+    assert!(said(&seen).contains("PM here"), "the router named a project it wasn't offered: the PM's");
+    let calls = sent.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].shown()["projects"], json!(["cafe"]), "the paused bakery left out");
+    drop(handle);
+}
+
+#[tokio::test]
+async fn a_router_error_hands_the_message_to_the_pm_and_what_was_said_meanwhile_follows_in_order_each_shown_once() {
+    let _env = MACHINE.lock().await;
+    let error = Reply { status: 500, body: json!({"type": "error", "error": {"type": "api_error", "message": "boom"}}), delay: Duration::from_millis(1200) };
+    let (base, sent) = gateway(vec![error], Vec::new());
+    let (handle, mut events, _repo, _home) = squad(&base).await;
+    let (first, second, third) = ("Change the heading colour to navy", "Actually make it dark green", "And the button too, please");
+    say(&handle, first, None);
+    // Said while the router reads the first.
+    say(&handle, second, None);
+    say(&handle, third, None);
+    let mut seen = Vec::new();
+    let all_said = |seen: &[Event]| [first, second, third].iter().all(|t| seen.iter().any(|e| person_said(e).is_some_and(|s| s.contains(t))));
+    let wait = async {
+        while !all_said(&seen) {
+            match events.recv().await {
+                Some(e) => seen.push(e),
+                None => break,
+            }
+        }
+    };
+    if tokio::time::timeout(Duration::from_secs(60), wait).await.is_err() {
+        panic!("not all said; events so far: {seen:#?}");
+    }
+    let said_in_order: Vec<String> = seen.iter().filter_map(person_said).collect();
+    for t in [first, second, third] {
+        assert_eq!(said_in_order.iter().filter(|s| s.contains(t)).count(), 1, "{t} once: {said_in_order:#?}");
+    }
+    let at = |t: &str| said_in_order.iter().position(|s| s.contains(t)).unwrap();
+    assert!(at(first) <= at(second) && at(second) <= at(third), "in order: {said_in_order:#?}");
+    let joined = said_in_order.join("\n");
+    assert!(joined.find(first) < joined.find(second) && joined.find(second) < joined.find(third), "in order: {joined}");
+    let calls = sent.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1, "one router call; the rest went to the PM at work: {calls:?}");
+    drop(handle);
+}
+
+/// The person's words as a conversation shows them: said, or read mid-turn.
+fn person_said(e: &Event) -> Option<String> {
+    match e {
+        Event::UserMessage { session: 1, text, .. } | Event::Steered { session: 1, text, .. } => Some(text.clone()),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn a_router_that_doesnt_answer_in_time_leaves_the_message_to_the_pm() {
+    let _env = MACHINE.lock().await;
+    let late = Reply { delay: Duration::from_secs(8), ..routes(r#"{"quick": true}"#) };
+    let (base, sent) = gateway(vec![late], Vec::new());
+    let (handle, mut events, _repo, _home) = squad(&base).await;
+    let started = std::time::Instant::now();
+    say(&handle, ASK, None);
+    let seen = turn(&mut events).await;
+    assert_eq!(shown(&seen, ASK), 1, "{seen:#?}");
+    assert!(said(&seen).contains("PM here"));
+    let waited = started.elapsed();
+    assert!(waited >= Duration::from_secs(5) && waited < Duration::from_secs(8), "given up at five seconds: {waited:?}");
+    assert_eq!(sent.lock().unwrap().iter().filter(|c| !c.routed()).count(), 0, "no builder");
+    drop(handle);
+}
+
+#[tokio::test]
+async fn a_project_an_engineer_is_building_on_goes_to_the_pm_without_asking_the_router() {
+    let _env = MACHINE.lock().await;
+    let (base, sent) = gateway(vec![routes(r#"{"quick": true}"#)], Vec::new());
+    let (handle, mut events, repo, home) = squad(&base).await;
+    let ticket: equipe_core::protocol::Ticket = serde_json::from_value(json!({
+        "id": 0, "title": "New booking flow", "body": "-", "status": "in_progress", "kind": "code", "owner": "frontend", "assignee": "frontend",
+        "project": repo, "depends_on": [], "branch": "equipe/frontend-t1", "created_by": "pm", "asks": [], "extra": false,
+    }))
+    .unwrap();
+    let journal = equipe_core::journal::Journal::for_squad(&home, "acme").unwrap();
+    let id = journal.create_ticket(&ticket).unwrap();
+    let mut made = journal.ticket(id).unwrap().unwrap();
+    made.status = equipe_core::protocol::TicketStatus::InProgress;
+    journal.save_ticket(&made).unwrap();
+    drop(journal);
+    say(&handle, ASK, None);
+    let seen = turn(&mut events).await;
+    assert_eq!(shown(&seen, ASK), 1, "{seen:#?}");
+    assert!(said(&seen).contains("PM here"));
+    assert!(sent.lock().unwrap().is_empty(), "the router never asked");
+    drop(handle);
+}
+
+/// Sets the router's variable while it lives; unsets it when dropped, a failed test too.
+struct WordRouter;
+
+impl WordRouter {
+    fn on() -> WordRouter {
+        // SAFETY: the other tests of this binary wait on `MACHINE` while this one runs.
+        unsafe { std::env::set_var("EQUIPE_QUICK_EDIT_ROUTER", "keywords") };
+        WordRouter
+    }
+}
+
+impl Drop for WordRouter {
+    fn drop(&mut self) {
+        // SAFETY: as in `WordRouter::on`.
+        unsafe { std::env::remove_var("EQUIPE_QUICK_EDIT_ROUTER") };
+    }
+}
+
+#[tokio::test]
+async fn a_machine_that_asks_for_the_word_router_routes_by_words_and_never_calls_the_model_router() {
+    let _env = MACHINE.lock().await;
+    let _words = WordRouter::on();
+    let (base, sent) = gateway(Vec::new(), builds(HEADING, "<h1>Find your class</h1>", "Done."));
+    let (handle, mut events, repo, _home) = squad(&base).await;
+    say(&handle, ASK, None);
+    let seen = turn(&mut events).await;
+    assert_eq!(shown(&seen, ASK), 1);
+    assert!(on_main(&repo).contains("<h1>Find your class</h1>"));
+    // Words it has no list for: the PM's.
+    let phone = "Update our phone number to 555-0100";
+    say(&handle, phone, None);
+    let seen = turn(&mut events).await;
+    assert_eq!(shown(&seen, phone), 1);
+    assert!(said(&seen).contains("PM here"));
+    let calls = sent.lock().unwrap().clone();
+    assert_eq!(calls.len(), 3);
+    assert!(calls.iter().all(|c| c.has(LANE_TURN)), "no router call");
     drop(handle);
 }

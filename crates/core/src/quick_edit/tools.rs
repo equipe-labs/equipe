@@ -370,8 +370,52 @@ pub fn reach(files: &[String]) -> Option<String> {
                 return Some(format!("it changes {f} ({what})"));
             }
         }
+        // The floor every review holds to: server or data code is never a quick edit.
+        if crate::review_gate::server_or_data_file(f) {
+            return Some(format!("it changes {f} (server or data code)"));
+        }
+        if let Some(word) = security_word(f) {
+            return Some(format!("it changes {f} (security: {word})"));
+        }
     }
     None
+}
+
+/// Words of a path that name who may do what, or what keeps a site safe. Whole
+/// words of the path only ([`path_words`]): `design/tokens.json` is the
+/// design's tokens, `Pricing.tsx` a page of prices, neither a secret.
+const SECURITY_WORDS: [&str; 20] = [
+    "admin", "admins", "secret", "secrets", "token", "permission", "permissions", "rbac", "acl", "acls", "cookie", "cookies", "cors", "csrf", "csp", "jwt", "oauth",
+    "webhook", "webhooks", "superuser",
+];
+
+/// The first of [`SECURITY_WORDS`] that `path` has as a word of its own.
+fn security_word(path: &str) -> Option<&'static str> {
+    let words = path_words(path);
+    SECURITY_WORDS.into_iter().find(|w| words.iter().any(|x| x == w))
+}
+
+/// A path's words, lower case: split at anything not a letter or digit, and
+/// where lower case turns upper (`AdminPanel.tsx`: admin, panel, tsx), with
+/// trailing digits dropped (`oauth2`: oauth).
+fn path_words(path: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut last_lower = false;
+    for c in path.chars() {
+        let boundary = !c.is_ascii_alphanumeric() || (c.is_ascii_uppercase() && last_lower);
+        if boundary && !word.is_empty() {
+            words.push(std::mem::take(&mut word));
+        }
+        if c.is_ascii_alphanumeric() {
+            word.push(c.to_ascii_lowercase());
+        }
+        last_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words.into_iter().map(|w| w.trim_end_matches(|c: char| c.is_ascii_digit()).to_owned()).filter(|w| !w.is_empty()).collect()
 }
 
 /// The checks on the commit the request started from, in a checkout of their
@@ -455,5 +499,69 @@ mod tests {
         assert!(reach(&["a".into(), "b".into(), "c".into(), "d".into(), "e".into()]).is_some());
         assert_eq!(reach(&["src/i18n/messages/en.json".into(), "src/i18n/messages/de.json".into(), "src/i18n/messages/ko.json".into(), "src/App.tsx".into(), "design/tokens.json".into()]), None);
         let _ = std::fs::remove_dir_all(&t.ws.dir);
+    }
+
+    #[test]
+    fn server_data_and_security_files_are_never_a_quick_edit_and_visible_pages_are() {
+        let one = |f: &str| reach(&[f.to_owned()]);
+        // Every kind of file the review floor (`review_gate::server_or_data_file`) holds back.
+        for f in [
+            "middleware.ts",
+            "src/middleware/locale.ts",
+            "src/routes/api/foo/+server.ts",
+            "src/routes/contact/+page.server.ts",
+            "src/hooks.server.ts",
+            "app/orders/route.ts",
+            "app/orders/route.js",
+            "src/actions.ts",
+            "firestore.rules",
+            "storage.rules",
+            "edge/geo.ts",
+            "lambda/notify.js",
+            "netlify/functions/hello.js",
+            "src/lib/server/mail.ts",
+            "pages/api/hello.ts",
+            "schema/site.graphql",
+            "wrangler.jsonc",
+        ] {
+            let why = one(f).unwrap_or_else(|| panic!("{f} went through"));
+            assert!(why.contains("server") || why.contains("data") || why.contains("settings"), "{f}: {why}");
+        }
+        for (f, word) in [
+            ("src/pages/admin/users.tsx", "admin"),
+            ("src/components/AdminPanel.tsx", "admin"),
+            ("src/webhook.ts", "webhook"),
+            ("src/config/secrets.ts", "secrets"),
+            ("src/lib/refreshToken.ts", "token"),
+            ("src/lib/cookies.ts", "cookies"),
+            ("src/cors.ts", "cors"),
+            ("src/lib/csrf.ts", "csrf"),
+            ("src/lib/jwt.ts", "jwt"),
+            ("src/lib/permissions.ts", "permissions"),
+            ("src/lib/rbac.ts", "rbac"),
+        ] {
+            assert_eq!(one(f), Some(format!("it changes {f} (security: {word})")), "{f}");
+        }
+        // What an owner asks to change: prices, hours, a menu, a booking button, the design's tokens.
+        for f in [
+            "src/pages/Pricing.tsx",
+            "src/pages/Hours.tsx",
+            "src/components/MenuCard.tsx",
+            "src/components/BookButton.tsx",
+            "src/components/Hero.tsx",
+            "src/components/HeroRole.tsx",
+            "src/components/Carousel.tsx",
+            "public/prices.html",
+            "public/robots.txt",
+            "design/tokens.json",
+            "src/routes/+page.svelte",
+            "src/app/page.tsx",
+        ] {
+            assert_eq!(one(f), None, "{f}");
+        }
+        // Caught as sign-in already; the word is known on its own too.
+        assert!(one("src/lib/oauth2.ts").is_some());
+        assert_eq!(security_word("src/lib/oauth2.ts"), Some("oauth"));
+        assert_eq!(path_words("src/components/AdminPanel2.tsx"), ["src", "components", "admin", "panel", "tsx"]);
     }
 }

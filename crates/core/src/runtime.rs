@@ -3439,18 +3439,10 @@ impl Runtime {
                 // What they asked for here: a ticket made in answer serves it.
                 self.person_said(session, &text);
                 // A small visible edit, on a team whose quick-edit lane is on: the lane's, not the PM's.
-                if self.quick_edit_takes(session, &text, about) {
-                    self.said_about = None;
-                } else {
-                    let busy = self.sessions.get(&session).is_some_and(Session::is_working);
-                    self.submit(session, text.clone()).await;
-                    self.person_first(session, &text).await;
-                    // Asking after a request while its member is busy: answered from the board now.
-                    if busy {
-                        self.answer_from_board(session, &text);
-                    }
-                    self.said_about = None;
+                if !self.quick_edit_takes(session, &text, about) {
+                    self.submit_to_pm(session, text).await;
                 }
+                self.said_about = None;
             }
             Command::SubmitLater { session, text, about } => {
                 self.said_about = self.conversation_about(session).or(about);
@@ -5633,6 +5625,21 @@ runbooks and reports live there, and work across the projects or on running them
                 self.error(Some(id), message, Some(next));
                 false
             }
+        }
+    }
+
+    /// What the person said in `id` (`Command::Submit`), on the path it goes
+    /// when the quick-edit lane doesn't take it: said, or steered in, or left
+    /// as a memo; their first word to the team; asked after a request while
+    /// its member works, answered from the board. `said_about` as the command
+    /// left it: the project it is about.
+    async fn submit_to_pm(&mut self, id: SessionId, text: String) {
+        let busy = self.sessions.get(&id).is_some_and(Session::is_working);
+        self.submit(id, text.clone()).await;
+        self.person_first(id, &text).await;
+        // Asking after a request while its member is busy: answered from the board now.
+        if busy {
+            self.answer_from_board(id, &text);
         }
     }
 

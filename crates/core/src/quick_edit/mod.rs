@@ -24,8 +24,11 @@
 //! The lane is behind a switch ([`Switch`]): on for every hosted team since
 //! 2026-12-06 unless its machine says off ([`HOSTED_DEFAULT`]), and it can take
 //! a random share of the eligible requests so the two paths can be compared
-//! ([`Switch::pick`]). Which requests are eligible is decided by
-//! code ([`route`]), conservatively; the builder may hand a request to the
+//! ([`Switch::pick`]). Which requests are eligible is decided in two
+//! stages ([`route`]): code turns away what is plainly no edit, then a small
+//! model reads the rest, and anything but its clear yes (an error, a late
+//! answer, a project it wasn't offered) keeps the fuller path; a project the
+//! person paused, or one an engineer is building on, is never the lane's. The builder may hand a request to the
 //! fuller path at any point, and code refuses to deploy a change that reaches
 //! further than a quick edit should ([`tools::reach`]): the model may raise the
 //! risk, never lower it.
