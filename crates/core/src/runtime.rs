@@ -2886,6 +2886,9 @@ impl Runtime {
                 let first = self.closed_seen.insert((squad.clone(), ticket.id));
                 if first {
                     self.clear_lane_tmp_of(squad, ticket.id);
+                    // A review's copy of the change goes with its review, however it closed.
+                    let (squad, id) = (squad.clone(), ticket.id);
+                    self.clear_review_copy_of(&squad, id);
                 }
                 // A model the person picked for this ticket alone ends with it, wherever it closed.
                 if first || ticket.model.as_ref().is_some_and(|m| m.pick.is_some()) {
@@ -13399,8 +13402,9 @@ activity, so equipe moved you here."
         }
     }
 
-    /// Lanes' temporary folders of tickets that are not open go, off the loop:
-    /// the safety net for a close that was missed (a crash, an older daemon).
+    /// Lanes' temporary folders of tickets that are not open go, off the loop,
+    /// and reviews' copies of closed review tickets with them: the safety net
+    /// for a close that was missed (a crash, an older daemon).
     /// At start, daily by the prune, and hourly.
     fn tidy_lane_tmp(&mut self) {
         self.lane_tmp_tidied = std::time::Instant::now();
@@ -13412,6 +13416,20 @@ activity, so equipe moved you here."
             .filter_map(|(squad, j)| Some((squad.clone(), j.board().ok()?.iter().filter(|t| !t.status.is_closed()).map(|t| t.id).collect())))
             .collect();
         let keep: Vec<u32> = self.commands.engine_pids();
+        // Reviews' copies of the changes they checked: those of tickets closed or gone go.
+        let review_copies: Vec<crate::disk::SquadTickets> = self
+            .journals
+            .iter()
+            .map(|(squad, j)| {
+                let tickets = j.tickets().unwrap_or_default();
+                let working = self.sessions.values().filter(|s| s.squad.as_deref() == Some(squad.as_str())).filter_map(|s| s.work.as_ref().map(|w| w.ticket));
+                crate::disk::SquadTickets {
+                    squad: squad.clone(),
+                    open: tickets.iter().filter(|t| !t.status.is_closed()).map(|t| t.id).chain(working).collect(),
+                    last: tickets.iter().map(|t| t.id).max().unwrap_or(0),
+                }
+            })
+            .collect();
         let squads: Vec<String> = self.journals.keys().cloned().collect();
         let looked: Vec<crate::disk::LaneSquad> = squads
             .iter()
@@ -13457,6 +13475,9 @@ activity, so equipe moved you here."
                 }
             }
             for line in crate::disk::tidy_lane_tmp(&home, &open, &keep) {
+                crate::daemon_log!("equipe: {line}");
+            }
+            for line in crate::disk::tidy_review_copies(&home, &review_copies, &keep) {
                 crate::daemon_log!("equipe: {line}");
             }
             // A copy of a project in a ticket's or a desk's temporary folder (a

@@ -120,6 +120,8 @@ pub enum DiskKind {
     TicketTemp,
     /// A lane's own temporary folder (`~/.equipe/tmp/<squad>/…`, its `TMPDIR`).
     LaneTemp,
+    /// A review's own copy of the change it checked (`~/.equipe/squads/<squad>/review-copies/T-<n>`).
+    ReviewCopy,
 }
 
 /// Why an item may, or may not, be given back.

@@ -8270,6 +8270,82 @@ async fn a_run_whose_ticket_is_cancelled_by_any_path_is_stopped_and_its_session_
 }
 
 #[tokio::test]
+async fn a_reviews_copy_goes_when_its_review_is_over_and_an_open_reviews_stays() {
+    let site = repo();
+    let home = squad_home(&[&site]);
+    let copies = home.join("squads").join("acme").join("review-copies");
+    let copy = |name: &str| {
+        let dir = copies.join(name);
+        std::fs::create_dir_all(dir.join("node_modules")).unwrap();
+        std::fs::write(dir.join("node_modules").join("big.bin"), b"x").unwrap();
+        dir
+    };
+    {
+        let journal = Journal::for_squad(&home, "acme").unwrap();
+        let ticket = |title: &str, status, owner: &str| Ticket { extra: false, summary: None,
+            id: 0,
+            title: title.into(),
+            body: "-".into(),
+            status,
+            owner: Some(owner.into()),
+            assignee: None,
+            project: Some(site.clone()),
+            depends_on: Vec::new(),
+            branch: None,
+            worktree: None,
+            execution: None,
+            merged: None,
+            off_main: None,
+            design_qa: None, landing: false,
+            plan: None,
+            model: None,
+            flow: None,
+            kind: equipe_core::protocol::TicketKind::Task,
+            created_by: "equipe".into(),
+            note: None,
+            asks: vec![],
+            label: None, remaining: Vec::new(),
+            images: Vec::new(),
+            updated_at: None,
+            started_at: None,
+            app: None,
+            priority: Default::default(),
+            rank: 0,
+        };
+        let change = journal.create_ticket(&ticket("Settings screen", TicketStatus::Review, "frontend")).unwrap();
+        for (title, status, owner) in [("QA run: Settings screen", TicketStatus::Todo, "qa"), ("Security check: Settings screen", TicketStatus::Todo, "security"), ("QA run: Settings screen", TicketStatus::Done, "qa")] {
+            let review = journal.create_ticket(&ticket(title, status, owner)).unwrap();
+            journal.start_independent_review(review, change, owner, 1).unwrap();
+        }
+    }
+    // T-2 and T-3 are open reviews; T-4's review was over before this daemon (a copy from before equipe removed them).
+    let (cancelled, open, leftover, odd) = (copy("T-2"), copy("T-3"), copy("T-4"), copy("T-96x"));
+    let (claude, _recorded) = recording_claude(&answering("ok"));
+    let (handle, mut events) = runtime::start(config(&claude, &home, true));
+    for _ in 0..200 {
+        if std::fs::symlink_metadata(&leftover).is_err() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(std::fs::symlink_metadata(&leftover).is_err(), "a closed review's copy left on disk goes at start");
+
+    // A review cancelled: its copy goes; the other review's stays, and so does a folder equipe didn't make.
+    handle.send(Command::Cancel { squad: "acme".into(), ticket: 2, by: None });
+    until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 2 && ticket.status == TicketStatus::Cancelled)).await;
+    for _ in 0..200 {
+        if std::fs::symlink_metadata(&cancelled).is_err() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(std::fs::symlink_metadata(&cancelled).is_err(), "the cancelled review's copy is removed");
+    assert!(open.join("node_modules").join("big.bin").exists(), "an open review's copy stays");
+    assert!(odd.join("node_modules").join("big.bin").exists(), "not named T-<n>: never touched");
+    handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_cancel_by_equipe_is_never_said_as_the_persons() {
     let repo = repo();
     let home = squad_home(&[&repo]);

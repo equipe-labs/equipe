@@ -658,6 +658,7 @@ impl Scan<'_> {
             }
         }
         self.recordings();
+        self.review_copies();
         self.ticket_temps();
         self.lane_temps();
     }
@@ -791,6 +792,36 @@ impl Scan<'_> {
         }
     }
 
+    /// Each review's copy of the change it checked, in its squad's folder
+    /// (`review_gate::copy_dir`): given back once its review ticket is closed.
+    /// Only folders named `T-<n>` exactly; one of a ticket newer than any known
+    /// is a review just started, its ticket not read yet: in use.
+    fn review_copies(&mut self) {
+        let home = self.known.home.clone();
+        let squads: Vec<String> = std::fs::read_dir(home.join("squads")).into_iter().flatten().flatten().map(|d| d.file_name().to_string_lossy().into_owned()).collect();
+        for squad in squads {
+            let last = self.known.tickets.iter().filter(|t| t.squad == squad).map(|t| t.id).max().unwrap_or(0);
+            for (dir, id) in review_copies_in(&home, &squad) {
+                if !self.budget.left() {
+                    return;
+                }
+                let (bytes, whole) = measure(&dir, &mut self.budget);
+                let why = match self.known.tickets.iter().find(|t| t.squad == squad && t.id == id) {
+                    Some(t) if !t.status.is_closed() => DiskWhy::OpenTicket,
+                    Some(t) if t.status == TicketStatus::Cancelled => DiskWhy::Cancelled,
+                    Some(_) => DiskWhy::Merged,
+                    None if id > last => DiskWhy::InUse,
+                    None => DiskWhy::NoTicket,
+                };
+                let safe = !matches!(why, DiskWhy::OpenTicket | DiskWhy::InUse);
+                let label = format!("{squad} · {}/T-{id}", crate::review_gate::COPIES);
+                let at = self.push(DiskGroup::Equipe, DiskKind::ReviewCopy, label, &dir, bytes, whole, safe, why);
+                self.items[at].squad = Some(squad.clone());
+                self.items[at].ticket = Some(id);
+            }
+        }
+    }
+
     /// The Mac's usual big caches, to report: the person clears them, with
     /// the command shown.
     fn caches(&mut self) {
@@ -911,6 +942,15 @@ pub fn clean(known: &Known, ids: &[String]) -> DiskCleaned {
             }
             DiskKind::Log if removable(&item.path, &roots) => trim_log(&item.path).is_ok(),
             DiskKind::Recordings if removable(&item.path, &roots) => std::fs::remove_dir_all(&item.path).is_ok(),
+            DiskKind::ReviewCopy => match clear_review_copy_dir(&known.home, &item.path, &[]) {
+                Ok(stopped) => {
+                    for line in stopped {
+                        crate::daemon_log!("equipe: {line}");
+                    }
+                    std::fs::symlink_metadata(&item.path).is_err()
+                }
+                Err(_) => false,
+            },
             DiskKind::TicketTemp if temp_removable(&item.path, &known.temp) => {
                 for line in stop_gradle_daemons(&item.path) {
                     crate::daemon_log!("equipe: {line}");
@@ -1415,6 +1455,95 @@ pub fn clear_lane_tmp(home: &Path, dir: &Path, keep: &[u32]) -> Vec<String> {
 /// Exact: ticket numbers are per squad, and the folder is under the squad's.
 pub fn clear_ticket_tmp(home: &Path, squad: &str, id: TicketId, keep: &[u32]) -> Vec<String> {
     clear_lane_tmp(home, &crate::journal::lane_tmp_dir(home, squad, Some(id), ""), keep)
+}
+
+// ── review copies ──
+
+/// The review ticket a review copy is named for ([`crate::review_gate::copy_dir`]):
+/// `T-<n>` exactly. Anything else in the folder (a person's or an operator's
+/// `T-96x`, a note) was not made by equipe and is never removed.
+fn review_copy_ticket(name: &str) -> Option<TicketId> {
+    let digits = name.strip_prefix("T-")?;
+    (!digits.starts_with('0') && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| digits.parse().ok()).flatten()
+}
+
+/// Squad `squad`'s review copies: each real folder (not a link) named for a ticket, sorted.
+fn review_copies_in(home: &Path, squad: &str) -> Vec<(PathBuf, TicketId)> {
+    let root = crate::journal::squad_dir(home, squad).join(crate::review_gate::COPIES);
+    let mut dirs: Vec<(PathBuf, TicketId)> = std::fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| Some((e.path(), review_copy_ticket(&e.file_name().to_string_lossy())?)))
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+/// Remove review copy `dir`: what its reviewer left running there (a dev
+/// server, a test watcher) stopped first, never `keep`'s (the live sessions'
+/// engines). Only under the squads' folders, never through a link. The
+/// processes stopped, for the log; an error when the folder stays.
+fn clear_review_copy_dir(home: &Path, dir: &Path, keep: &[u32]) -> Result<Vec<String>, String> {
+    if std::fs::symlink_metadata(dir).is_err() || !removable(dir, &[home.join("squads")]) {
+        return Ok(Vec::new());
+    }
+    let stopped = crate::leftovers::stop_in(std::slice::from_ref(&dir.to_owned()), keep);
+    // A process stopped a moment ago may still write a last file into it: a
+    // second try then, rather than a copy left for the next tidy.
+    if remove_any(dir) || remove_any(dir) || std::fs::symlink_metadata(dir).is_err() {
+        Ok(stopped)
+    } else {
+        Err(format!("couldn't remove the review copy {}", dir.display()))
+    }
+}
+
+/// Review ticket `id` of squad `squad` is over: its copy of the change goes
+/// (hundreds of megabytes with its dependencies: on a hosted team's small
+/// volume, twenty kept copies once took 5.7 GB of 18.6). The processes
+/// stopped in it, for the log; an error when it couldn't go.
+pub fn clear_review_copy(home: &Path, squad: &str, id: TicketId, keep: &[u32]) -> Result<Vec<String>, String> {
+    off_the_loop("disk::clear_review_copy");
+    clear_review_copy_dir(home, &crate::review_gate::copy_dir(&crate::journal::squad_dir(home, squad), id), keep)
+}
+
+/// A squad's tickets, as the sweep of its review copies reads them.
+#[derive(Debug, Clone, Default)]
+pub struct SquadTickets {
+    pub squad: String,
+    /// Its tickets still open, and those a session works on.
+    pub open: Vec<TicketId>,
+    /// Its newest ticket when they were read: a copy of a later one is a
+    /// review that started since, and stays.
+    pub last: TicketId,
+}
+
+/// The safety net for review copies a close missed (one from before equipe
+/// removed them, a removal that failed, a crash): each squad's copy whose
+/// ticket is closed or gone is removed. An open ticket's stays, and so does
+/// anything not named `T-<n>`. A squad not listed is left alone. What was
+/// done, for the log.
+pub fn tidy_review_copies(home: &Path, squads: &[SquadTickets], keep: &[u32]) -> Vec<String> {
+    off_the_loop("disk::tidy_review_copies");
+    let mut done = Vec::new();
+    for squad in squads {
+        for (dir, id) in review_copies_in(home, &squad.squad) {
+            if id > squad.last || squad.open.contains(&id) {
+                continue;
+            }
+            match clear_review_copy_dir(home, &dir, keep) {
+                Ok(stopped) => {
+                    done.extend(stopped);
+                    if std::fs::symlink_metadata(&dir).is_err() {
+                        done.push(format!("removed {} (its review is over)", dir.display()));
+                    }
+                }
+                Err(why) => done.push(why),
+            }
+        }
+    }
+    done
 }
 
 /// Tidy lanes' temporary folders. `open` is, for each squad known, the tickets
@@ -2213,6 +2342,100 @@ mod tests {
         assert!(root.join("T-7").is_dir(), "an open bug names its clip");
         assert!(root.join("T-8").is_dir(), "no ticket known of that number: left alone");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// `<home>/squads/<squad>/review-copies/<name>`, made with a file in it.
+    fn review_copy(home: &Path, squad: &str, name: &str) -> PathBuf {
+        let dir = crate::journal::squad_dir(home, squad).join(crate::review_gate::COPIES).join(name);
+        fill(&dir.join("node_modules"), 2 * MB as usize);
+        dir
+    }
+
+    #[test]
+    fn only_a_folder_named_t_and_digits_is_a_review_copy() {
+        assert_eq!(review_copy_ticket("T-12"), Some(12));
+        for name in ["T-96x", "T-012", "T-", "t-12", "T12", "T-12.bak", "T--3", "notes"] {
+            assert_eq!(review_copy_ticket(name), None, "{name}");
+        }
+        assert_eq!(crate::review_gate::copy_dir(Path::new("/h/squads/acme"), 7).file_name().and_then(|n| n.to_str()).and_then(review_copy_ticket), Some(7), "what copy_dir makes reads back");
+    }
+
+    #[test]
+    fn a_closed_reviews_copy_is_removed_and_a_link_is_never_followed() {
+        let root = scratch("review-copy");
+        let home = root.join("equipe");
+        let copy = review_copy(&home, "acme", "T-7");
+        let kept = clear_review_copy(&home, "acme", 7, &[]);
+        assert_eq!(kept, Ok(Vec::new()));
+        assert!(std::fs::symlink_metadata(&copy).is_err(), "the copy is gone");
+        assert_eq!(clear_review_copy(&home, "acme", 7, &[]), Ok(Vec::new()), "none there: nothing to do");
+        // A link in its place (made by hand) goes nowhere: what it points at stays.
+        let elsewhere = root.join("persons");
+        fill(&elsewhere, 4096);
+        std::os::unix::fs::symlink(&elsewhere, copy.parent().unwrap().join("T-8")).unwrap();
+        assert_eq!(clear_review_copy(&home, "acme", 8, &[]), Ok(Vec::new()));
+        assert!(elsewhere.join("blob").exists(), "never through a link");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_sweep_removes_closed_and_gone_reviews_copies_and_keeps_open_ones_and_other_names() {
+        let root = scratch("review-sweep");
+        let home = root.join("equipe");
+        let done = review_copy(&home, "acme", "T-3");
+        let cancelled = review_copy(&home, "acme", "T-4");
+        let gone = review_copy(&home, "acme", "T-5");
+        let open = review_copy(&home, "acme", "T-6");
+        let newer = review_copy(&home, "acme", "T-9");
+        let odd = review_copy(&home, "acme", "T-96x");
+        let note = crate::journal::squad_dir(&home, "acme").join(crate::review_gate::COPIES).join("T-10");
+        std::fs::write(&note, b"a file, not a copy").unwrap();
+        let others = review_copy(&home, "other", "T-3");
+        // T-3 done and T-4 cancelled (not open), T-5 never made or long pruned, T-6 open; T-9 came after the read.
+        let squads = [SquadTickets { squad: "acme".into(), open: vec![6], last: 8 }];
+        let lines = tidy_review_copies(&home, &squads, &[]);
+        for dir in [&done, &cancelled, &gone] {
+            assert!(std::fs::symlink_metadata(dir).is_err(), "{} stays: {lines:?}", dir.display());
+            assert!(lines.iter().any(|l| l.contains(&*dir.to_string_lossy()) && l.contains("removed")), "{lines:?}");
+        }
+        assert!(open.join("node_modules/blob").exists(), "its review is still open");
+        assert!(newer.join("node_modules/blob").exists(), "a review started after its tickets were read");
+        assert!(odd.join("node_modules/blob").exists(), "not named T-<n>: not equipe's");
+        assert!(note.is_file(), "a file is never a copy");
+        assert!(others.join("node_modules/blob").exists(), "a squad not listed is left alone");
+        assert!(tidy_review_copies(&home, &squads, &[]).is_empty(), "nothing more to do");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_disk_cleaner_gives_back_closed_reviews_copies_on_its_own() {
+        let tree = Tree::new();
+        let closed = review_copy(&tree.home, "acme", "T-2");
+        let cancelled = review_copy(&tree.home, "acme", "T-3");
+        let open = review_copy(&tree.home, "acme", "T-4");
+        let started = review_copy(&tree.home, "acme", "T-9");
+        let odd = review_copy(&tree.home, "acme", "T-96x");
+        let known = Known {
+            home: tree.home.clone(),
+            tickets: vec![
+                tree.ticket(2, TicketStatus::Done, None, None),
+                tree.ticket(3, TicketStatus::Cancelled, None, None),
+                tree.ticket(4, TicketStatus::Review, None, None),
+            ],
+            ..Known::default()
+        };
+        let (items, _) = scan(&known, SCAN_BUDGET);
+        let canon = |p: &Path| p.parent().unwrap().canonicalize().unwrap().join(p.file_name().unwrap());
+        let item = |p: &Path| items.iter().find(|i| i.kind == DiskKind::ReviewCopy && (i.path == p || i.path == canon(p))).unwrap_or_else(|| panic!("no copy at {}: {items:#?}", p.display()));
+        assert!(certain(item(&closed)) && certain(item(&cancelled)), "{items:#?}");
+        assert!(item(&closed).bytes >= MB && item(&closed).ticket == Some(2));
+        assert_eq!((item(&open).safe, item(&open).why), (false, DiskWhy::OpenTicket));
+        assert_eq!((item(&started).safe, item(&started).why), (false, DiskWhy::InUse), "a ticket newer than any known: just started");
+        assert!(!items.iter().any(|i| i.path.ends_with("T-96x")), "not named T-<n>: never listed");
+        let cleaned = clean_certain(&known);
+        assert_eq!(cleaned.removed.len(), 2, "{cleaned:?}");
+        assert!(std::fs::symlink_metadata(&closed).is_err() && std::fs::symlink_metadata(&cancelled).is_err());
+        assert!(open.exists() && started.exists() && odd.exists());
     }
 
     const G: u64 = GB;

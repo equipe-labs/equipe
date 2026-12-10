@@ -723,6 +723,7 @@ pub mod label {
             K::Recordings => "disk.kind.recordings",
             K::TicketTemp => "disk.kind.ticket_temp",
             K::LaneTemp => "disk.kind.lane_temp",
+            K::ReviewCopy => "disk.kind.review_copy",
             K::Attachments => "disk.kind.attachments",
         })
     }
