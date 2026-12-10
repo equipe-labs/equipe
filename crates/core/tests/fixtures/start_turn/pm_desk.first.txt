@@ -107,6 +107,22 @@
     - Bash(equipe browser:*)
     - Bash(/opt/equipe browser:*)
     - mcp__equipe-platform__google_setup
+    - CronCreate
+    - CronDelete
+    - CronList
+    - DesignSync
+    - EnterWorktree
+    - ExitWorktree
+    - NotebookEdit
+    - PushNotification
+    - RemoteTrigger
+    - ReportFindings
+    - ScheduleWakeup
+    - Workflow
+    - McpTaskCheck
+    - Artifact
+    - ArtifactComments
+    - ArtifactData
 --add-dir <site>
 --mcp-config
     mcpServers:

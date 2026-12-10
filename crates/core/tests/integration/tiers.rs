@@ -141,7 +141,9 @@ async fn nth_prompt(bin: &Path, n: usize) -> String {
     for _ in 0..300 {
         // Lossy: engines appending big prompts at once can cut a multi-byte character in two.
         let log = String::from_utf8_lossy(&std::fs::read(prompts(bin)).unwrap_or_default()).into_owned();
-        let all: Vec<&str> = log.split("<<end>>").filter(|p| p.contains("You're on T-")).collect();
+        // Only prompts written to their end: one still being written has its prompt but not yet the flags after it.
+        let written = log.rsplit_once("<<end>>").map_or("", |(written, _)| written);
+        let all: Vec<&str> = written.split("<<end>>").filter(|p| p.contains("You're on T-")).collect();
         if let Some(found) = all.get(n - 1) {
             return (*found).to_owned();
         }

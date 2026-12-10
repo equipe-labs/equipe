@@ -82,6 +82,22 @@
     - Bash(git push -f:*)
     - Bash(equipe browser:*)
     - mcp__equipe-platform__google_setup
+    - CronCreate
+    - CronDelete
+    - CronList
+    - DesignSync
+    - EnterWorktree
+    - ExitWorktree
+    - NotebookEdit
+    - PushNotification
+    - RemoteTrigger
+    - ReportFindings
+    - ScheduleWakeup
+    - Workflow
+    - McpTaskCheck
+    - Artifact
+    - ArtifactComments
+    - ArtifactData
 --add-dir <site>
 --allowedTools
     - Skill(equipe:planning)
