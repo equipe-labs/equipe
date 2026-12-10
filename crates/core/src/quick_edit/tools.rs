@@ -285,17 +285,18 @@ impl Tools {
         if !fresh.is_empty() {
             return err(format!("Not deployed: the checks found what your change broke.\n{words}"));
         }
-        // The last word before it lands: paused meanwhile, or an engineer started on the project, it doesn't.
-        if let Some(gate) = &self.gate
-            && let Err(why) = gate()
-        {
-            return Done::HandedOff { note: format!("Not deployed: {why}. Changed: {}.", files.join(", ")), reason: "held".into() };
-        }
         let summary = if summary.trim().is_empty() { "Quick edit".to_owned() } else { summary.trim().to_owned() };
         let commit = match commit(&self.ws.dir, &summary, &files) {
             Ok(c) => c,
             Err(e) => return err(format!("Couldn't save the change: {e}")),
         };
+        // Saved on the request's own branch, not on main yet. The last word before it lands: paused
+        // meanwhile (while it was checked or saved too), or an engineer started on the project, it doesn't.
+        if let Some(gate) = &self.gate
+            && let Err(why) = gate()
+        {
+            return Done::HandedOff { note: format!("Not deployed: {why}. Changed: {}.", files.join(", ")), reason: "held".into() };
+        }
         if self.ws.land == Land::Main {
             let landed = crate::worktree::merge_into_main(&self.ws.repo, &self.ws.branch, &format!("equipe: {summary}"));
             if let Err(e) = landed {
@@ -549,16 +550,36 @@ mod tests {
         assert_eq!(reason, "security");
         assert!(note.contains("src/useradmin.ts") && note.contains("security: admin"), "{note}");
         let _ = std::fs::remove_dir_all(&t.ws.dir);
+    }
 
-        // A visible change the runtime doesn't let land now: handed over, nothing committed.
-        let mut t = Tools::new(ws());
-        t.gate = Some(Box::new(|| Err("the person paused this project's work".into())));
-        t.call("edit_file", &serde_json::json!({"path": "public/index.html", "old": "<h1>Willow</h1>", "new": "<h1>Find your class</h1>"}));
+    #[test]
+    fn the_last_word_before_main_comes_after_the_change_is_saved_on_its_own_branch() {
+        // The studio site, and a request's own checkout of it, to land on main.
+        let repo = std::env::temp_dir().join(format!("qe-tools-gate-{}-{}", std::process::id(), rand_suffix()));
+        crate::quick_edit::scenarios::setup(&repo).unwrap();
+        let home = repo.with_extension("home");
+        let ws = Workspace { kit: None, ..Workspace::cut(&repo, &home, "g1", Land::Main).unwrap() };
+        let main_before = git_in(&repo, &["rev-parse", "main"]);
+        let (dir, base) = (ws.dir.clone(), ws.base.clone());
+        let mut t = Tools::new(ws);
+        // Paused while the change was saved: the gate is asked once it is, on its branch only, and says no.
+        let asked_after_commit = Arc::new(Mutex::new(None));
+        let seen = asked_after_commit.clone();
+        t.gate = Some(Box::new(move || {
+            *seen.lock().unwrap() = Some(git_in(&dir, &["rev-parse", "HEAD"]).trim() != base);
+            Err("the person paused this project's work".into())
+        }));
+        t.call("edit_file", &serde_json::json!({"path": "public/index.html", "old": "<h1>Willow Yoga Studio</h1>", "new": "<h1>Find your class</h1>"}));
         let Done::HandedOff { note, reason } = t.call("deploy", &serde_json::json!({"summary": "New heading"})) else { panic!("held") };
         assert_eq!(reason, "held");
         assert!(note.contains("paused") && note.contains("public/index.html"), "{note}");
-        assert_eq!(git_in(&t.ws.dir, &["rev-parse", "HEAD"]).trim(), t.ws.base, "nothing committed");
-        let _ = std::fs::remove_dir_all(&t.ws.dir);
+        assert_eq!(*asked_after_commit.lock().unwrap(), Some(true), "asked after the commit on the request's branch");
+        assert_eq!(git_in(&repo, &["rev-parse", "main"]), main_before, "main unchanged");
+        let shown = std::process::Command::new("git").arg("-C").arg(&repo).args(["show", "main:public/index.html"]).output().unwrap();
+        assert!(!String::from_utf8_lossy(&shown.stdout).contains("Find your class"));
+        t.ws.remove();
+        let _ = std::fs::remove_dir_all(&repo);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

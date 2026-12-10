@@ -212,8 +212,8 @@ pub async fn run(gw: &Gateway, settings: &Settings, mut tools: Tools, ask: &str,
         request_files: project::estimate_tokens(&layer.request),
     };
     let mut messages = vec![prompt::first_message(&layer.stable, &layer.request, ask, earlier)];
-    // Never after a redirect: the key would go with it.
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(300)).redirect(reqwest::redirect::Policy::none()).build().unwrap_or_default();
+    // Never after a redirect: the key would go with it. Without such a client, no call at all.
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(300)).redirect(reqwest::redirect::Policy::none()).build();
     let mut out = Outcome {
         ending: Ending::Failed { why: "no call made".into() },
         calls: Vec::new(),
@@ -226,6 +226,14 @@ pub async fn run(gw: &Gateway, settings: &Settings, mut tools: Tools, ask: &str,
         picture: None,
         tools: Vec::new(),
         guarded: Vec::new(),
+    };
+    let client = match client {
+        Ok(c) => c,
+        Err(e) => {
+            out.ending = Ending::Failed { why: format!("the model's client couldn't be made: {e}") };
+            out.wall_secs = started.elapsed().as_secs_f64();
+            return (out, tools);
+        }
     };
     let mut seen: HashMap<String, u32> = HashMap::new();
     let mut deployed: Option<(String, String, Vec<String>)> = None;

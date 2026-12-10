@@ -5245,6 +5245,8 @@ runbooks and reports live there, and work across the projects or on running them
         if self.sessions.contains_key(&id) {
             return self.error(Some(id), say!(self, "error.already_open", id = id), None);
         }
+        // A conversation opened under the number of one closed: nothing the quick-edit lane held for that one is its.
+        self.quick_forget(id);
         let squad = spec.squad.clone();
         let fail = |rt: &mut Self, message: String, next: Option<&str>| {
             rt.publish_in(squad.as_deref(), Event::Error { session: Some(id), message, next: next.map(str::to_owned) });
@@ -7836,6 +7838,8 @@ runbooks and reports live there, and work across the projects or on running them
     }
 
     async fn close(&mut self, id: SessionId) {
+        // What the quick-edit lane held for this conversation goes with it.
+        self.quick_forget(id);
         // A member leaving takes its lanes and its runs with it; each run's
         // ticket goes back on the board.
         let lanes: Vec<SessionId> = self

@@ -138,6 +138,18 @@ impl Runtime {
         self.quick.running.get(squad).is_some_and(|r| r.session == id) || self.quick.routing.get(squad).is_some_and(|r| r.session == id)
     }
 
+    /// Conversation `id` closed, or opened anew: nothing the lane held for it
+    /// carries over (a message being routed, what waited, a question asked).
+    pub(super) fn quick_forget(&mut self, id: SessionId) {
+        self.quick.routing.retain(|_, r| r.session != id);
+        let dropped = self.quick.queued.remove(&id).map_or(0, |q| q.len());
+        self.quick.asked.remove(&id);
+        self.quick.shown.retain(|(s, _)| *s != id);
+        if dropped > 0 {
+            crate::daemon_log!("equipe: conversation {id} closed with {dropped} messages waiting for the quick-edit lane; dropped");
+        }
+    }
+
     /// Keep what the person said in `id` until the lane is done there; taken in already.
     pub(super) fn quick_wait(&mut self, id: SessionId, text: String, later: bool) {
         let about = self.looking_at(id);
@@ -294,9 +306,12 @@ impl Runtime {
     async fn quick_edit_routed(&mut self, routed: Routed) {
         let Routed { squad, session, generation, text, words, about, phone, id, candidates, followed, routed } = routed;
         let current = self.quick.routing.get(&squad).is_some_and(|r| r.session == session && r.generation == generation);
-        if current {
-            self.quick.routing.remove(&squad);
+        // Asked for a conversation closed since (perhaps opened again under its number): not this one's to show or do.
+        if !current {
+            crate::daemon_log!("equipe: {squad}: the quick-edit router ({id}) answered for a conversation closed since; its message is dropped");
+            return;
         }
+        self.quick.routing.remove(&squad);
         // The conversation closed meanwhile, or is no longer this squad's PM desk: nowhere to show it or what waited.
         let alive = self.sessions.get(&session).is_some_and(|s| s.squad.as_deref() == Some(squad.as_str()) && s.is_pm() && s.work.is_none());
         if !alive {
@@ -306,7 +321,6 @@ impl Runtime {
             return;
         }
         let taken = match &routed.verdict {
-            _ if !current => Err("stale"),
             route::Verdict::Quick { project } => match candidates.iter().find(|p| board::project_name(p) == *project) {
                 Some(p) => self.quick_still_free(session, &squad, p),
                 None => Err("router_project"),
@@ -586,7 +600,8 @@ impl Runtime {
                 self.quick_say(session, text);
                 self.quick.asked.insert(session, Asked { at: now_secs(), ask: ask.clone(), question, project });
             }
-            agent::Ending::HandedOff { note, .. } => {
+            agent::Ending::HandedOff { note, reason } => {
+                let note = hand_off_note(&note, &reason);
                 let note = match &earlier {
                     Some(e) => format!("{note}\n{e}"),
                     None => note,
@@ -632,6 +647,16 @@ fn request_id() -> String {
     format!("{:08x}", (n ^ (n >> 32)) as u32)
 }
 
+/// The builder's note to the PM, as the PM is to read it: a change refused for
+/// touching security-sensitive files says so first, and that it needs a security review.
+fn hand_off_note(note: &str, reason: &str) -> String {
+    if reason == "security" {
+        format!("Security-sensitive files were touched, so this was not deployed: it needs the full path with an independent security review before it lands. {note}")
+    } else {
+        note.to_owned()
+    }
+}
+
 /// The lane's switch on this machine, read now.
 fn quick_switch() -> qe::Switch {
     let home_dir = std::env::var_os("HOME").map(PathBuf::from);
@@ -641,7 +666,27 @@ fn quick_switch() -> qe::Switch {
 /// Whether two of `projects` go by one name, alike but for case: the router's
 /// answer, or the screen's, couldn't tell them apart.
 fn alike_names(projects: &[PathBuf]) -> bool {
-    let mut names: Vec<String> = projects.iter().map(|p| board::project_name(p).to_lowercase()).collect();
+    let mut names: Vec<String> = projects.iter().map(|p| board::project_name(p).trim().to_lowercase()).collect();
     names.sort();
     names.windows(2).any(|w| w[0] == w[1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_alike_but_for_case_or_spaces_are_one_name() {
+        let p = |n: &str| PathBuf::from(format!("/nowhere/qe-alike/{n}"));
+        assert!(alike_names(&[p("cafe"), p("cafe ")]));
+        assert!(alike_names(&[p("Cafe"), p("cafe")]));
+        assert!(!alike_names(&[p("cafe"), p("bakery")]));
+    }
+
+    #[test]
+    fn a_security_hand_off_tells_the_pm_it_needs_a_security_review() {
+        let note = hand_off_note("Not deployed: it changes src/useradmin.ts (security: admin).", "security");
+        assert!(note.starts_with("Security-sensitive files were touched") && note.contains("independent security review") && note.contains("src/useradmin.ts"), "{note}");
+        assert_eq!(hand_off_note("The footer is built by the server.", "server"), "The footer is built by the server.");
+    }
 }

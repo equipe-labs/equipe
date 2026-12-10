@@ -239,6 +239,11 @@ fn hosted(base: &str) {
 /// A hosted squad `acme` on `projects` (the studio site in each), the lane's switch left at its default, the
 /// gateway at `base`: the PM is session 1.
 async fn squad_on(base: &str, projects: &[PathBuf]) -> (Handle, UnboundedReceiver<Event>, PathBuf) {
+    squad_with(base, projects, None).await
+}
+
+/// [`squad_on`], the PM's turns answered by `fake` in memory (and kept, with what each was asked) when given.
+async fn squad_with(base: &str, projects: &[PathBuf], fake: Option<&equipe_core::launcher::FakeLauncher>) -> (Handle, UnboundedReceiver<Event>, PathBuf) {
     hosted(base);
     for p in projects {
         equipe_core::quick_edit::scenarios::setup(p).unwrap();
@@ -248,12 +253,19 @@ async fn squad_on(base: &str, projects: &[PathBuf]) -> (Handle, UnboundedReceive
     for p in &projects[1..] {
         squads::add_project(&home, "acme", p).unwrap();
     }
-    let (handle, mut events) = runtime::start(config(&claude(), &home));
-    let spec = SessionSpec { engine: None, model: None, access: Access::ReadOnly, cwd: projects[0].clone(), role: Some("pm".into()), squad: Some("acme".into()) };
-    handle.send(Command::Start { session: 1, spec });
+    let (handle, mut events) = match fake {
+        Some(fake) => runtime::start_with(config(&claude(), &home), runtime::Seams { launcher: Arc::new(fake.clone()), ..runtime::Seams::default() }),
+        None => runtime::start(config(&claude(), &home)),
+    };
+    handle.send(Command::Start { session: 1, spec: pm(&projects[0]) });
     let mut seen = Vec::new();
     until(&mut events, &mut seen, |e| matches!(e, Event::SessionStarted { session: 1, .. })).await;
     (handle, events, home)
+}
+
+/// The PM's conversation, at `project`.
+fn pm(project: &Path) -> SessionSpec {
+    SessionSpec { engine: None, model: None, access: Access::ReadOnly, cwd: project.to_owned(), role: Some("pm".into()), squad: Some("acme".into()) }
 }
 
 async fn squad(base: &str) -> (Handle, UnboundedReceiver<Event>, PathBuf, PathBuf) {
@@ -578,6 +590,67 @@ async fn said_later_or_now_while_the_router_reads_everything_follows_in_order_ta
         assert!(rows.iter().filter(|r| r.words.contains(t)).count() <= 1, "{t}: {:#?}", rows.iter().map(|r| &r.words).collect::<Vec<_>>());
     }
     assert!(rows.iter().any(|r| r.words.contains(third)), "the long request was kept: {:#?}", rows.iter().map(|r| &r.words).collect::<Vec<_>>());
+    drop(handle);
+}
+
+#[tokio::test]
+async fn a_router_answer_for_a_conversation_closed_since_is_dropped_even_when_one_opens_under_its_number() {
+    let _env = MACHINE.lock().await;
+    let late_yes = Reply { delay: Duration::from_millis(1500), ..routes(r#"{"quick": true}"#) };
+    let (base, sent) = gateway(vec![late_yes], builds(HEADING, "<h1>Find your class</h1>", "Done."));
+    let (handle, mut events, repo, _home) = squad(&base).await;
+    say(&handle, ASK, None);
+    // Closed while the router reads it, and opened again under the same number.
+    handle.send(Command::Close { session: 1 });
+    let mut seen = Vec::new();
+    until(&mut events, &mut seen, |e| matches!(e, Event::SessionClosed { session: 1 })).await;
+    handle.send(Command::Start { session: 1, spec: pm(&repo) });
+    until(&mut events, &mut seen, |e| matches!(e, Event::SessionStarted { session: 1, .. })).await;
+    // Past the router's answer, with room to spare.
+    let _ = tokio::time::timeout(Duration::from_millis(3000), async {
+        while let Some(e) = events.recv().await {
+            seen.push(e);
+        }
+    })
+    .await;
+    let calls = sent.lock().unwrap().clone();
+    assert_eq!(calls.iter().filter(|c| c.routed()).count(), 1, "the router was asked");
+    assert_eq!(calls.iter().filter(|c| !c.routed()).count(), 0, "no builder for the closed conversation's message");
+    assert!(!on_main(&repo).contains("Find your class"), "main unchanged");
+    assert_eq!(shown(&seen, ASK), 0, "not shown in the new conversation: {seen:#?}");
+    assert!(!seen.iter().any(|e| matches!(e, Event::Error { .. })), "{seen:#?}");
+    drop(handle);
+}
+
+#[tokio::test]
+async fn a_change_refused_for_touching_security_files_reaches_the_pm_as_needing_a_security_review() {
+    let _env = MACHINE.lock().await;
+    let fake = equipe_core::launcher::FakeLauncher::new();
+    for _ in 0..4 {
+        let turn = equipe_providers::claude_code::Turn {
+            result: equipe_providers::turn::TurnResult { text: "PM here".into(), status: "completed".into(), usage: None },
+            session_id: Some("sess-pm".into()),
+        };
+        fake.answer(Vec::new(), Ok(turn));
+    }
+    let lane = vec![
+        answer("tool_use", json!([{"type": "tool_use", "id": "a", "name": "write_file", "input": {"path": "src/useradmin.ts", "content": "export const label = 'Admins';\n"}}])),
+        answer("tool_use", json!([{"type": "tool_use", "id": "b", "name": "deploy", "input": {"summary": "Admin label"}}])),
+    ];
+    let (base, sent) = gateway(vec![routes(r#"{"quick": true}"#)], lane);
+    let repo = scratch("studio");
+    let (handle, mut events, home) = squad_with(&base, std::slice::from_ref(&repo), Some(&fake)).await;
+    let ask = "Change the label on the admins list to say Team leads";
+    say(&handle, ask, None);
+    let seen = turn(&mut events).await;
+    assert_eq!(shown(&seen, ask), 1, "{seen:#?}");
+    assert!(!on_main(&repo).contains("Admins"), "not landed");
+    let records = equipe_core::quick_edit::record::read(&home);
+    assert_eq!((records[0].ending.as_str(), records[0].reason.as_deref()), ("handed_off", Some("security")));
+    assert_eq!(sent.lock().unwrap().len(), 3, "the router, the write and the deploy");
+    let prompts: Vec<String> = fake.turns().into_iter().map(|t| t.prompt).collect();
+    let told = prompts.iter().find(|p| p.contains(ask)).unwrap_or_else(|| panic!("the PM got the request: {prompts:#?}"));
+    assert!(told.contains("independent security review") && told.contains("src/useradmin.ts"), "{told}");
     drop(handle);
 }
 

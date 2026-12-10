@@ -257,13 +257,14 @@ pub fn read_verdict(text: &str, ask: &Ask) -> Verdict {
     let named = match v.get("project") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if s.trim().is_empty() => None,
-        Some(Value::String(s)) => Some(s.trim()),
+        Some(Value::String(s)) => Some(s.as_str()),
         Some(_) => return Verdict::Fuller("router_unreadable"),
     };
-    // Exactly as listed first; else the one listed that differs only in case, when only one does.
+    // Exactly as listed first, spaces and all; else the one listed that differs only in case or
+    // surrounding spaces, when only one does.
     let listed = |name: &str| {
         ask.projects.iter().find(|p| p.as_str() == name).cloned().or_else(|| {
-            let mut alike = ask.projects.iter().filter(|p| p.eq_ignore_ascii_case(name));
+            let mut alike = ask.projects.iter().filter(|p| p.trim().eq_ignore_ascii_case(name.trim()));
             match (alike.next(), alike.next()) {
                 (Some(p), None) => Some(p.clone()),
                 _ => None,
@@ -457,6 +458,13 @@ mod tests {
         assert_eq!(read_verdict(r#"{"quick": true, "project": "cafe"}"#, &alike), Verdict::Quick { project: "cafe".into() });
         assert_eq!(read_verdict(r#"{"quick": true, "project": "Cafe"}"#, &alike), Verdict::Quick { project: "Cafe".into() });
         assert_eq!(read_verdict(r#"{"quick": true, "project": "CAFE"}"#, &alike), Verdict::Fuller("router_project"));
+        // Alike but for a space: the one named exactly, never the other trimmed to it; trimmed, no one.
+        let spaced = Ask { projects: vec!["cafe".into(), "cafe ".into()], looking_at: None, message: "x".into() };
+        assert_eq!(read_verdict(r#"{"quick": true, "project": "cafe "}"#, &spaced), Verdict::Quick { project: "cafe ".into() });
+        assert_eq!(read_verdict(r#"{"quick": true, "project": "cafe"}"#, &spaced), Verdict::Quick { project: "cafe".into() });
+        assert_eq!(read_verdict(r#"{"quick": true, "project": " cafe"}"#, &spaced), Verdict::Fuller("router_project"));
+        // One project, a space more or less in the answer: it.
+        assert_eq!(read_verdict(r#"{"quick": true, "project": " Cafe "}"#, &m), Verdict::Quick { project: "cafe".into() });
     }
 
     /// The calls a fake gateway got: each one's head and body.
