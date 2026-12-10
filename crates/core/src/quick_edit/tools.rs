@@ -101,6 +101,11 @@ pub struct Tools {
     pub gate: Option<Gate>,
 }
 
+/// The hand-off reason of a change code refused for touching security-sensitive files ([`reach`]).
+pub const SECURITY: &str = "security";
+/// Hand-off reasons only code gives: one the builder names is read as `other`.
+const CODE_REASONS: [&str; 3] = [SECURITY, "reach", "held"];
+
 /// Whether a change may land now, or why not.
 pub type Gate = Box<dyn Fn() -> Result<(), String> + Send>;
 
@@ -136,7 +141,10 @@ impl Tools {
                 question: s("question"),
                 options: input.get("options").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default(),
             },
-            "hand_off" => Done::HandedOff { note: s("note"), reason: s("reason") },
+            "hand_off" => {
+                let reason = s("reason");
+                Done::HandedOff { note: s("note"), reason: if CODE_REASONS.contains(&reason.as_str()) { "other".into() } else { reason } }
+            }
             other => err(format!("There is no tool {other}.")),
         }
     }
@@ -276,7 +284,7 @@ impl Tools {
         if let Some(why) = reach(&files) {
             return Done::HandedOff {
                 note: format!("Not deployed: {why}. Changed: {}. This needs the full path, with its review.", files.join(", ")),
-                reason: if why.contains("(security") || why.contains("(server or data") { "security".into() } else { "reach".into() },
+                reason: if why.contains("(security") || why.contains("(server or data") { SECURITY.into() } else { "reach".into() },
             };
         }
         let words = self.check();
@@ -549,6 +557,11 @@ mod tests {
         let Done::HandedOff { note, reason } = t.call("deploy", &serde_json::json!({"summary": "x"})) else { panic!("refused") };
         assert_eq!(reason, "security");
         assert!(note.contains("src/useradmin.ts") && note.contains("security: admin"), "{note}");
+        // The builder can't claim code's reasons: its words would pass as code's.
+        let Done::HandedOff { reason, .. } = t.call("hand_off", &serde_json::json!({"note": "x", "reason": "security"})) else { panic!() };
+        assert_eq!(reason, "other");
+        let Done::HandedOff { reason, .. } = t.call("hand_off", &serde_json::json!({"note": "x", "reason": "server"})) else { panic!() };
+        assert_eq!(reason, "server");
         let _ = std::fs::remove_dir_all(&t.ws.dir);
     }
 

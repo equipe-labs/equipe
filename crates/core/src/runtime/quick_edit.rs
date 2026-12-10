@@ -601,16 +601,21 @@ impl Runtime {
                 self.quick.asked.insert(session, Asked { at: now_secs(), ask: ask.clone(), question, project });
             }
             agent::Ending::HandedOff { note, reason } => {
-                let note = hand_off_note(&note, &reason);
-                let note = match &earlier {
-                    Some(e) => format!("{note}\n{e}"),
-                    None => note,
+                let answered = earlier.is_some();
+                // Code's own refusal for security files (never the builder's words): kept whole, its files and the
+                // review it needs; only what is free text is cut short.
+                let (kept, note) = match reason.as_str() {
+                    tools::SECURITY => (Some(hand_off_note(&note, &reason)), earlier),
+                    _ => (None, Some(match &earlier {
+                        Some(e) => format!("{note}\n{e}"),
+                        None => note,
+                    })),
                 };
-                self.quick_hand_over(session, &ask, Some(note), earlier.is_some()).await;
+                self.quick_hand_over(session, &ask, kept, note, answered).await;
             }
             agent::Ending::Failed { why } => {
                 crate::daemon_log!("equipe: {squad}: quick edit {id} failed: {}", clip(&why, 300));
-                self.quick_hand_over(session, &ask, earlier, false).await;
+                self.quick_hand_over(session, &ask, None, earlier, false).await;
             }
         }
         // What they said meanwhile goes its own way now.
@@ -625,15 +630,13 @@ impl Runtime {
         self.publish(Event::TurnEnded { session, outcome: TurnOutcome::Completed, usage: None });
     }
 
-    /// The request to the PM, as it would have gone, the builder's note in its briefing.
+    /// The request to the PM, as it would have gone, the builder's note in its briefing:
+    /// `kept` whole (what code found, the PM must read all of), `note` cut short (free text).
     /// `answered`: the request was said earlier, and the person's message now
     /// was their answer (in the note): the request goes to the PM as a note too.
-    async fn quick_hand_over(&mut self, session: SessionId, ask: &str, note: Option<String>, answered: bool) {
+    async fn quick_hand_over(&mut self, session: SessionId, ask: &str, kept: Option<String>, note: Option<String>, answered: bool) {
         if let Some(s) = self.sessions.get_mut(&session) {
-            s.briefing.push(match &note {
-                Some(n) => format!("equipe's quick-edit builder looked at the person's next message first and handed it to you: {}", clip(n, 600)),
-                None => "equipe's quick-edit builder couldn't take the person's next message; it is yours as usual".to_owned(),
-            });
+            s.briefing.push(hand_over_briefing(kept.as_deref(), note.as_deref()));
         }
         let ask = if answered { format!("(The person's request, said earlier: {ask})") } else { ask.to_owned() };
         self.quick.shown.insert((session, ask.clone()));
@@ -645,6 +648,16 @@ impl Runtime {
 fn request_id() -> String {
     let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     format!("{:08x}", (n ^ (n >> 32)) as u32)
+}
+
+/// The PM's briefing line for a request the lane handed over: `kept` whole, `note` at most 600 characters.
+fn hand_over_briefing(kept: Option<&str>, note: Option<&str>) -> String {
+    let said: Vec<String> = kept.map(str::to_owned).into_iter().chain(note.map(|n| clip(n, 600))).collect();
+    if said.is_empty() {
+        "equipe's quick-edit builder couldn't take the person's next message; it is yours as usual".to_owned()
+    } else {
+        format!("equipe's quick-edit builder looked at the person's next message first and handed it to you: {}", said.join("\n"))
+    }
 }
 
 /// The builder's note to the PM, as the PM is to read it: a change refused for
@@ -681,6 +694,19 @@ mod tests {
         assert!(alike_names(&[p("cafe"), p("cafe ")]));
         assert!(alike_names(&[p("Cafe"), p("cafe")]));
         assert!(!alike_names(&[p("cafe"), p("bakery")]));
+    }
+
+    #[test]
+    fn a_security_refusal_reaches_the_pm_whole_and_only_free_text_is_cut_short() {
+        let deep = format!("src/{}useradmin.ts", "nested-folder-level/".repeat(40));
+        let kept = hand_off_note(&format!("Not deployed: it changes {deep} (security: admin). Changed: {deep}."), "security");
+        let long = "x".repeat(2000);
+        let line = hand_over_briefing(Some(&kept), Some(&long));
+        assert!(line.contains(&kept), "kept whole");
+        assert!(line.contains(&format!("Changed: {deep}.")), "the deep path whole, to its file name: {line}");
+        assert!(line.chars().count() < kept.chars().count() + 700, "the free text cut short");
+        assert!(hand_over_briefing(None, Some(&long)).chars().count() < 800);
+        assert!(hand_over_briefing(None, None).contains("yours as usual"));
     }
 
     #[test]

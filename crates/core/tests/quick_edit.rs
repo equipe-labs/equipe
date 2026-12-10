@@ -625,33 +625,39 @@ async fn a_router_answer_for_a_conversation_closed_since_is_dropped_even_when_on
 #[tokio::test]
 async fn a_change_refused_for_touching_security_files_reaches_the_pm_as_needing_a_security_review() {
     let _env = MACHINE.lock().await;
-    let fake = equipe_core::launcher::FakeLauncher::new();
-    for _ in 0..4 {
-        let turn = equipe_providers::claude_code::Turn {
-            result: equipe_providers::turn::TurnResult { text: "PM here".into(), status: "completed".into(), usage: None },
-            session_id: Some("sess-pm".into()),
-        };
-        fake.answer(Vec::new(), Ok(turn));
+    // A file near the top, and one so deep its note runs past what a free-text note keeps.
+    let deep = format!("src/{}useradmin.ts", "nested-folder-level/".repeat(32));
+    assert!(deep.len() > 600);
+    for path in ["src/useradmin.ts".to_owned(), deep] {
+        let fake = equipe_core::launcher::FakeLauncher::new();
+        for _ in 0..4 {
+            let turn = equipe_providers::claude_code::Turn {
+                result: equipe_providers::turn::TurnResult { text: "PM here".into(), status: "completed".into(), usage: None },
+                session_id: Some("sess-pm".into()),
+            };
+            fake.answer(Vec::new(), Ok(turn));
+        }
+        let lane = vec![
+            answer("tool_use", json!([{"type": "tool_use", "id": "a", "name": "write_file", "input": {"path": path, "content": "export const label = 'Admins';\n"}}])),
+            answer("tool_use", json!([{"type": "tool_use", "id": "b", "name": "deploy", "input": {"summary": "Admin label"}}])),
+        ];
+        let (base, sent) = gateway(vec![routes(r#"{"quick": true}"#)], lane);
+        let repo = scratch("studio");
+        let (handle, mut events, home) = squad_with(&base, std::slice::from_ref(&repo), Some(&fake)).await;
+        let ask = "Change the label on the admins list to say Team leads";
+        say(&handle, ask, None);
+        let seen = turn(&mut events).await;
+        assert_eq!(shown(&seen, ask), 1, "{seen:#?}");
+        assert!(!on_main(&repo).contains("Admins"), "not landed");
+        let records = equipe_core::quick_edit::record::read(&home);
+        assert_eq!((records[0].ending.as_str(), records[0].reason.as_deref()), ("handed_off", Some("security")));
+        assert_eq!(sent.lock().unwrap().len(), 3, "the router, the write and the deploy");
+        let prompts: Vec<String> = fake.turns().into_iter().map(|t| t.prompt).collect();
+        let told = prompts.iter().find(|p| p.contains(ask)).unwrap_or_else(|| panic!("the PM got the request: {prompts:#?}"));
+        assert!(told.contains("independent security review"), "{told}");
+        assert!(told.contains(&format!("Changed: {path}.")), "the file's whole path, to its name ({} chars): {told}", path.len());
+        drop(handle);
     }
-    let lane = vec![
-        answer("tool_use", json!([{"type": "tool_use", "id": "a", "name": "write_file", "input": {"path": "src/useradmin.ts", "content": "export const label = 'Admins';\n"}}])),
-        answer("tool_use", json!([{"type": "tool_use", "id": "b", "name": "deploy", "input": {"summary": "Admin label"}}])),
-    ];
-    let (base, sent) = gateway(vec![routes(r#"{"quick": true}"#)], lane);
-    let repo = scratch("studio");
-    let (handle, mut events, home) = squad_with(&base, std::slice::from_ref(&repo), Some(&fake)).await;
-    let ask = "Change the label on the admins list to say Team leads";
-    say(&handle, ask, None);
-    let seen = turn(&mut events).await;
-    assert_eq!(shown(&seen, ask), 1, "{seen:#?}");
-    assert!(!on_main(&repo).contains("Admins"), "not landed");
-    let records = equipe_core::quick_edit::record::read(&home);
-    assert_eq!((records[0].ending.as_str(), records[0].reason.as_deref()), ("handed_off", Some("security")));
-    assert_eq!(sent.lock().unwrap().len(), 3, "the router, the write and the deploy");
-    let prompts: Vec<String> = fake.turns().into_iter().map(|t| t.prompt).collect();
-    let told = prompts.iter().find(|p| p.contains(ask)).unwrap_or_else(|| panic!("the PM got the request: {prompts:#?}"));
-    assert!(told.contains("independent security review") && told.contains("src/useradmin.ts"), "{told}");
-    drop(handle);
 }
 
 /// Sets the router's variable while it lives; unsets it when dropped, a failed test too.
