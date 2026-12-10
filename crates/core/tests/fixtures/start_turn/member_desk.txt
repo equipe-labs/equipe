@@ -107,6 +107,22 @@
     - AskUserQuestion
     - Bash(equipe browser:*)
     - Bash(/opt/equipe browser:*)
+    - CronCreate
+    - CronDelete
+    - CronList
+    - DesignSync
+    - EnterWorktree
+    - ExitWorktree
+    - NotebookEdit
+    - PushNotification
+    - RemoteTrigger
+    - ReportFindings
+    - ScheduleWakeup
+    - Workflow
+    - McpTaskCheck
+    - Artifact
+    - ArtifactComments
+    - ArtifactData
 --add-dir <site>
 --add-dir <app>
 --mcp-config

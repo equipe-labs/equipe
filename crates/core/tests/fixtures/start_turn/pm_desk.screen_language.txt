@@ -62,6 +62,7 @@
           - "proxy.golang.org"
           - "sum.golang.org"
           - "rubygems.org"
+^[[1m^[[91merror^[[0m: test failed, to rerun pass `-p equipe-core --test integration`
           - "repo.maven.apache.org"
           - "github.com"
           - "codeload.github.com"
@@ -82,6 +83,22 @@
     - Bash(git push -f:*)
     - Bash(equipe browser:*)
     - mcp__equipe-platform__google_setup
+    - CronCreate
+    - CronDelete
+    - CronList
+    - DesignSync
+    - EnterWorktree
+    - ExitWorktree
+    - NotebookEdit
+    - PushNotification
+    - RemoteTrigger
+    - ReportFindings
+    - ScheduleWakeup
+    - Workflow
+    - McpTaskCheck
+    - Artifact
+    - ArtifactComments
+    - ArtifactData
 --add-dir <site>
 --allowedTools
     - Skill(equipe:planning)

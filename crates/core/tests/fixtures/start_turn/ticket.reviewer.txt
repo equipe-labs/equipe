@@ -67,6 +67,22 @@
     - mcp__equipe__secret_use
     - mcp__equipe__secret_write
     - mcp__equipe__ask_secret
+    - CronCreate
+    - CronDelete
+    - CronList
+    - DesignSync
+    - EnterWorktree
+    - ExitWorktree
+    - NotebookEdit
+    - PushNotification
+    - RemoteTrigger
+    - ReportFindings
+    - ScheduleWakeup
+    - Workflow
+    - McpTaskCheck
+    - Artifact
+    - ArtifactComments
+    - ArtifactData
 --add-dir <home>/squads/acme/home
 --mcp-config
     mcpServers:
