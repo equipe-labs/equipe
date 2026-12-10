@@ -390,6 +390,36 @@ pub fn verdict(records: &[Record], threshold: f64) -> Vec<Flag> {
     flags
 }
 
+/// Whether every run of `variant` on `task` passed (pass^k over its k runs): `None` when it never ran.
+fn passed_every_run(records: &[Record], variant: &str, task: &str) -> Option<bool> {
+    let runs: Vec<&Record> = records.iter().filter(|r| r.variant == variant && r.task == task).collect();
+    (!runs.is_empty()).then(|| runs.iter().all(|r| r.pass))
+}
+
+/// tau-bench's pass^k for `variant`, k from 1 to the fewest runs any task had: per task, of its n runs with c
+/// passed, C(c, k) / C(n, k), the chance that k runs drawn from them all passed; then the mean over tasks.
+fn pass_hat_k(records: &[Record], variant: &str) -> Vec<f64> {
+    let mut by_task: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+    for r in records.iter().filter(|r| r.variant == variant) {
+        let e = by_task.entry(r.task.as_str()).or_default();
+        e.0 += 1;
+        e.1 += u64::from(r.pass);
+    }
+    let comb = |n: u64, k: u64| (0..k).fold(1.0, |acc, i| acc * (n - i) as f64 / (i + 1) as f64);
+    let most = by_task.values().map(|(n, _)| *n).min().unwrap_or(0);
+    (1..=most).map(|k| by_task.values().map(|&(n, c)| if c < k { 0.0 } else { comb(c, k) / comb(n, k) }).sum::<f64>() / by_task.len() as f64).collect()
+}
+
+/// What all of `runs` cost over how many passed, the failed runs' cost included.
+fn cost_per_pass(runs: &[&Record]) -> String {
+    let passed = runs.iter().filter(|r| r.pass).count();
+    match (runs.is_empty(), passed) {
+        (true, _) => "–".into(),
+        (false, 0) => "– (no pass)".into(),
+        (false, n) => format!("${:.2}", runs.iter().map(|r| r.cost_usd).sum::<f64>() / n as f64 + 0.0),
+    }
+}
+
 fn pct(x: Option<f64>) -> String {
     x.map(|x| format!("{:.0}%", x * 100.0)).unwrap_or_else(|| "–".into())
 }
@@ -422,13 +452,30 @@ pub fn report(records: &[Record], threshold: f64, about: &str) -> String {
     } else {
         md.push_str("Only one variant ran: no verdict.\n\n");
     }
+    let mut tasks: Vec<&str> = records.iter().map(|r| r.task.as_str()).collect();
+    tasks.sort();
+    tasks.dedup();
+    let every: Vec<String> = variants.iter().map(|v| {
+        let ran: Vec<&str> = tasks.iter().copied().filter(|t| records.iter().any(|r| r.variant == *v && r.task == *t)).collect();
+        let all = ran.iter().filter(|t| passed_every_run(records, v, t) == Some(true)).count();
+        format!("{v} {all} of {} tasks", ran.len())
+    }).collect();
+    md.push_str(&format!("Passed every run: {}.\n", every.join(", ")));
+    let hats: Vec<String> = variants.iter().map(|v| format!("{v} {}", pass_hat_k(records, v).iter().enumerate().map(|(i, p)| format!("k={} {}", i + 1, pct(Some(*p)))).collect::<Vec<_>>().join(", "))).collect();
+    md.push_str(&format!("pass^k (the chance that k runs of a task all pass, as tau-bench counts it): {}.\n", hats.join("; ")));
+    let per: Vec<String> = variants.iter().map(|v| {
+        let runs: Vec<&Record> = records.iter().filter(|r| r.variant == *v).collect();
+        let passed = runs.iter().filter(|r| r.pass).count();
+        format!("{v} {} ({} runs, {passed} passed)", cost_per_pass(&runs), runs.len())
+    }).collect();
+    md.push_str(&format!("Cost per pass: {}.\n\n", per.join(", ")));
     md.push_str("## Tasks\n\n| task | role |");
     for v in &variants {
-        md.push_str(&format!(" {v} pass | {v} tokens (member / run) | {v} cost | {v} minutes |"));
+        md.push_str(&format!(" {v} pass | {v} every run | {v} tokens (member / run) | {v} cost | {v} cost per pass | {v} minutes |"));
     }
     md.push_str("\n|---|---|");
     for _ in &variants {
-        md.push_str("---|---|---|---|");
+        md.push_str("---|---|---|---|---|---|");
     }
     md.push('\n');
     let mut names: Vec<(String, String)> = records.iter().map(|r| (r.task.clone(), r.role.clone())).collect();
@@ -445,13 +492,19 @@ pub fn report(records: &[Record], threshold: f64, about: &str) -> String {
             let minutes = mean(runs.iter().map(|r| r.wall_secs / 60.0));
             let k = |x: Option<f64>| x.map(|x| format!("{:.0}k", x / 1000.0)).unwrap_or_else(|| "–".into());
             md.push_str(&format!(
-                " {} ({}/{}) | {} / {} | {} | {} |",
+                " {} ({}/{}) | {} | {} / {} | {} | {} | {} |",
                 pct(rate),
                 runs.iter().filter(|r| r.pass).count(),
                 runs.len(),
+                match passed_every_run(records, v, task) {
+                    Some(true) => "yes",
+                    Some(false) => "no",
+                    None => "–",
+                },
                 k(member),
                 k(all),
                 cost.map(|c| format!("${c:.2}")).unwrap_or_else(|| "–".into()),
+                cost_per_pass(&runs),
                 minutes.map(|m| format!("{m:.1}")).unwrap_or_else(|| "–".into())
             ));
         }
@@ -785,6 +838,22 @@ fn rec(task: &str, variant: &str, pass: bool, kept: Option<bool>) -> Record {
         errors: vec![],
         review: None,
     }
+}
+
+#[test]
+fn the_report_says_which_tasks_passed_every_run_and_what_a_pass_cost() {
+    let records = [rec("t", "A", true, None), rec("t", "A", true, None), rec("t", "B", true, None), rec("t", "B", false, None), rec("u", "A", false, None), rec("u", "B", true, None)];
+    let md = report(&records, 10.0, "");
+    assert!(md.contains("| `t` | backend | 100% (2/2) | yes |"), "A passed t every run: {md}");
+    assert!(md.contains("| 50% (1/2) | no |"), "B failed t once: {md}");
+    assert!(md.contains("$0.10 | – (no pass) |"), "A never passed u: {md}");
+    assert!(md.contains("Passed every run: A 1 of 2 tasks, B 1 of 2 tasks."), "{md}");
+    // A: t 2 of 2, u 0 of 1 → k=1 (1 + 0) / 2. B: t 1 of 2, u 1 of 1 → k=1 (0.5 + 1) / 2.
+    assert!(md.contains("tau-bench counts it): A k=1 50%; B k=1 75%."), "{md}");
+    let three: Vec<Record> = [true, true, false].iter().map(|p| rec("t", "A", *p, None)).collect();
+    let h = pass_hat_k(&three, "A");
+    assert!((h[0] - 2.0 / 3.0).abs() < 1e-9 && (h[1] - 1.0 / 3.0).abs() < 1e-9 && h[2] == 0.0, "{h:?}");
+    assert!(md.contains("Cost per pass: A $0.15 (3 runs, 2 passed), B $0.15 (3 runs, 2 passed)."), "{md}");
 }
 
 #[test]

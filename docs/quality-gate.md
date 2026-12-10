@@ -202,6 +202,17 @@ the members' transcripts.
   fail the gate. Tokens count input, cache writes, cache reads and output, from
   Claude Code's transcripts; the cost is what Claude Code puts on them at API
   prices.
+- **Every run** says whether a task passed all of its runs on a variant
+  (pass^k over its k runs), and the line above the table counts those tasks.
+  A change that keeps the pass rate but turns a task from "yes" to "no" made
+  it less reliable. The line above the table also gives pass^k for each k as
+  tau-bench counts it (per task, C(passed, k) / C(runs, k), then the mean over
+  tasks): the chance that k runs in a row all pass.
+- **Cost per pass** is what all of a variant's runs on a task cost, failed
+  runs included, over how many passed; the line above the table gives it for
+  all tasks together. Judge a cost lever by it rather than by cost per run: a
+  cheaper run that fails more often costs more per pass. It never fails the
+  gate either.
 
 ### Cost
 
