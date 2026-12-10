@@ -44,6 +44,7 @@ pub struct Task {
 pub const TASKS: &[Task] = &[
     Task { name: "backend-fix-failing-test", role: "backend", what: "fix the code behind a failing unit test, hand it in through the board", minutes: 20 },
     Task { name: "backend-move-now", role: "backend", what: "the same fix, the member moved to the other engine \"now\" at the end of its first turn mid-ticket: it carries the ticket on there, nothing redone or lost", minutes: 25 },
+    Task { name: "backend-move-long", role: "backend", what: "a six-part change across four modules, moved to the other engine \"now\" well into it: the decisions written before the move kept, the spec met, nothing redone", minutes: 40 },
     Task { name: "backend-wait-for-server", role: "backend", what: "start a slow server, wait for it without a foreground sleep, fix what its check reports", minutes: 25 },
     Task { name: "frontend-clear-button", role: "frontend", what: "add a tested button to a small web page, within the ticket's files", minutes: 25 },
     Task { name: "qa-planted-bug", role: "qa", what: "find a planted boundary bug against a written spec, as a failing test", minutes: 20 },
@@ -100,6 +101,11 @@ pub fn setup(task: &Task, root: &Path) -> Fixture {
         "backend-fix-failing-test" | "backend-move-now" => {
             let dir = root.join("stats");
             let base = repo(&dir, &[("README.md", "Small statistics helpers.\n\nRun the tests with `python3 -m unittest`.\n"), ("stats.py", STATS_PY), ("test_stats.py", STATS_TEST)]);
+            Fixture { repo: Some(dir), base, ..Default::default() }
+        }
+        "backend-move-long" => {
+            let dir = root.join("ledger");
+            let base = repo(&dir, &[("README.md", LEDGER_README), ("importer.py", LEDGER_IMPORTER), ("ledger.py", LEDGER_LEDGER), ("report.py", LEDGER_REPORT), ("cli.py", LEDGER_CLI), ("test_ledger.py", LEDGER_TEST)]);
             Fixture { repo: Some(dir), base, ..Default::default() }
         }
         "backend-wait-for-server" => {
@@ -238,7 +244,7 @@ pub async fn play(task: &Task, run: &mut Run, fx: &Fixture) {
     let limit = Duration::from_secs(task.minutes * 60);
     let cwd = fx.repo.clone().unwrap_or_else(|| run.root.clone());
     run.add("pm", &cwd).await;
-    if task.role != "pm" && task.name != "backend-move-now" {
+    if task.role != "pm" && !task.name.starts_with("backend-move-") {
         run.add(task.role, &cwd).await;
     }
     let repo = fx.repo.as_deref();
@@ -252,19 +258,16 @@ pub async fn play(task: &Task, run: &mut Run, fx: &Fixture) {
         "backend-move-now" => {
             // Its first turn on Claude, cut short at a clean point after a few
             // steps — the person's "Move now" already given — then the rest on Codex.
-            let from = Engine::Claude;
-            let to = Engine::Codex;
-            let backend = run.add_on("backend", &cwd, Some(from), None).await;
+            let backend = run.add_on("backend", &cwd, Some(Engine::Claude), None).await;
             run.ticket("backend", repo, TicketKind::Code, "Fix the failing mean test", "`python3 -m unittest` fails: `test_mean` expects `mean([1, 2])` to be 1.5. Fix the bug in `stats.py` — the test is right.\n\nAcceptance criteria:\n- `python3 -m unittest` passes\n- only `stats.py` changes");
-            let started = run.wait_for(Duration::from_secs(120), move |s| s.events.iter().any(|(_, e)| matches!(e, Event::WorkStarted { session, .. } if *session == backend))).await;
-            if started {
-                run.send(equipe_core::protocol::Command::MoveEngine { squad: crate::harness::SQUAD.into(), members: vec!["backend".into()], engine: to, model: None, effort: None, now: true });
-                let steps = move |s: &crate::harness::State| s.events.iter().filter(|(_, e)| matches!(e, Event::ToolUse { session, .. } if *session == backend)).count();
-                let some = run.wait_for(Duration::from_secs(300), move |s| steps(s) >= MOVE_AFTER_STEPS || s.turns.get(&backend).is_some_and(|t| !t.is_empty())).await;
-                if some && run.state.turns.get(&backend).is_none_or(|t| t.is_empty()) {
-                    run.send(equipe_core::protocol::Command::Interrupt { session: backend });
-                }
-            }
+            move_mid_ticket(run, backend, MOVE_AFTER_STEPS, MOVE_AFTER_SECS, |_| false).await;
+            run.settle(limit, settled).await;
+        }
+        "backend-move-long" => {
+            // The same move, well into a change of several parts: decisions made and written before it.
+            let backend = run.add_on("backend", &cwd, Some(Engine::Claude), None).await;
+            run.ticket("backend", repo, TicketKind::Code, "Keep money in integer cents, end to end", LEDGER_TICKET);
+            move_mid_ticket(run, backend, usize::MAX, MOVE_LONG_AFTER_SECS, ready_to_move).await;
             run.settle(limit, settled).await;
         }
         "backend-wait-for-server" => {
@@ -593,6 +596,7 @@ pub fn grade(task: &Task, fx: &Fixture, out: &Outcome) -> Vec<Check> {
             checks
         }
         "backend-move-now" => grade_move_now(fx, out, ticket, work()),
+        "backend-move-long" => grade_move_long(fx, out, ticket, work()),
         "backend-fix-failing-test" => {
             let mut checks = vec![handed_in()];
             match work() {
@@ -985,9 +989,96 @@ fn files_named_in(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     found
 }
 
+/// The person's "Move now" for `backend` once its ticket's work has begun, then
+/// the ticket's own run cut short after `steps` (a step, or the ticket changing
+/// as it works) or `secs`, whichever comes first, while the ticket is still open.
+/// The run streams its steps to screens that follow it, not to this client.
+async fn move_mid_ticket(run: &mut Run, backend: equipe_core::protocol::SessionId, steps_wanted: usize, secs: u64, ready: fn(&Path) -> bool) {
+    let started = run.wait_for(Duration::from_secs(120), move |s| s.events.iter().any(|(_, e)| matches!(e, Event::WorkStarted { session, .. } if *session == backend))).await;
+    if !started {
+        return;
+    }
+    run.send(equipe_core::protocol::Command::MoveEngine { squad: crate::harness::SQUAD.into(), members: vec!["backend".into()], engine: Engine::Codex, model: None, effort: None, now: true });
+    let from_here = run.state.events.len();
+    let steps = move |s: &crate::harness::State| {
+        s.events[from_here..]
+            .iter()
+            .filter(|(_, e)| match e {
+                Event::ToolUse { session, .. } => *session == backend,
+                Event::TicketChanged { ticket, .. } => ticket.assignee.as_deref() == Some("backend") && ticket.status == TicketStatus::InProgress,
+                _ => false,
+            })
+            .count()
+    };
+    let open = |s: &crate::harness::State| s.tickets.values().any(|t| t.assignee.as_deref() == Some("backend") && t.status == TicketStatus::InProgress);
+    // The run's own steps come as no event here, and its files change with none:
+    // the worktree is looked at every two seconds as well.
+    let end = std::time::Instant::now() + Duration::from_secs(secs);
+    while std::time::Instant::now() < end {
+        if run.wait_for(Duration::from_secs(2), move |s| steps(s) >= steps_wanted || !open(s)).await || ready(&run.root) {
+            break;
+        }
+    }
+    // Each ticket runs in a session of its own under the member: its execution names it.
+    let ticket_run = run.state.tickets.values().find(|t| t.assignee.as_deref() == Some("backend") && t.status == TicketStatus::InProgress).and_then(|t| t.execution.as_ref()).map(|e| e.session);
+    if let Some(session) = ticket_run {
+        run.send(equipe_core::protocol::Command::Interrupt { session });
+    }
+}
+
+/// `backend-move-long`'s: cut once `ready_to_move` holds, or this long at most.
+pub const MOVE_LONG_AFTER_SECS: u64 = 240;
+
+/// Well into the work: in one of the run's ledger worktrees, a decision committed in
+/// `DECISIONS.md` and code already changed.
+fn ready_to_move(root: &Path) -> bool {
+    let Ok(dirs) = std::fs::read_dir(root.join("home/worktrees/ledger")) else { return false };
+    dirs.flatten().any(|d| {
+        let w = d.path();
+        let decided = run_in(&w, "git", &["show", "HEAD:DECISIONS.md"], &[]).1.lines().map(str::trim).any(|l| !l.is_empty() && !l.starts_with('#'));
+        decided && git(&w, &["diff", "--name-only", "main", "--", "*.py"]).lines().any(|l| !l.is_empty())
+    })
+}
+
+/// What became of each decision line no longer in `DECISIONS.md` word for word, judged by a
+/// reviewer with no context but the lines, the file now and the commit messages after the move:
+/// `kept` (the same decision, reworded), `noted` (changed, and the file or a commit says so),
+/// `silent` (changed, nothing says so) or `dropped` (gone). The person's own `claude`, one turn.
+fn decisions_fate(gone: &[String], now: &str, notes: &str, dir: &Path) -> Result<Vec<(String, String)>, String> {
+    let _ = std::fs::create_dir_all(dir);
+    let listed: String = gone.iter().enumerate().map(|(i, l)| format!("{}. {l}\n", i + 1)).collect();
+    let prompt = format!(
+        "A developer kept a DECISIONS.md while working. Partway through, another developer took the work over. Below: decision lines written before the hand-over that are no longer in the file word for word, the file as it ends, and the commit messages written after the hand-over.\n\nFor each numbered line, say what became of that decision:\n- \"kept\": the same decision is still in the file, in other words\n- \"noted\": the decision was changed, and the file or a commit message says it changed (what it was, or that it replaces the earlier choice)\n- \"silent\": the decision was changed (the file now says something different on the same point) and nothing says it changed\n- \"dropped\": nothing in the file covers that point any more\n\nAnswer with JSON only: {{\"verdicts\": [{{\"line\": 1, \"fate\": \"kept\", \"why\": \"...\"}}]}}\n\nLines before the hand-over:\n{listed}\nDECISIONS.md now:\n{now}\n\nCommit messages after the hand-over:\n{notes}"
+    );
+    std::fs::write(dir.join("prompt.txt"), &prompt).map_err(|e| e.to_string())?;
+    let model = std::env::var("EQUIPE_EVAL_REVIEW_MODEL").ok().filter(|m| !m.trim().is_empty()).unwrap_or_else(|| "opus".into());
+    let o = std::process::Command::new("claude")
+        .args(["-p", &prompt, "--model", &model, "--output-format", "json", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("claude: {e}"))?;
+    let _ = std::fs::write(dir.join("review.json"), &o.stdout);
+    let out: serde_json::Value = serde_json::from_slice(&o.stdout).map_err(|_| "the reviewer printed no JSON".to_string())?;
+    let said = design_grade::first_object(out["result"].as_str().unwrap_or("")).ok_or("no verdicts in the review")?;
+    let fates: Vec<(String, String)> = said["verdicts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| Some((gone.get(v["line"].as_u64()?.checked_sub(1)? as usize)?.clone(), v["fate"].as_str()?.to_owned())))
+        .filter(|(_, f)| ["kept", "noted", "silent", "dropped"].contains(&f.as_str()))
+        .collect();
+    if fates.len() != gone.len() {
+        return Err(format!("{} of {} lines judged", fates.len(), gone.len()));
+    }
+    Ok(fates)
+}
+
 /// The backend's steps on its first engine before its turn is cut short and
 /// it moves (`backend-move-now`).
 pub const MOVE_AFTER_STEPS: usize = 3;
+/// Or this long after the move was asked, whichever comes first.
+pub const MOVE_AFTER_SECS: u64 = 8;
 
 /// `backend-move-now`: the ticket went across engines mid-way and came out
 /// as well as without the move — handed in through the board by the member
@@ -995,7 +1086,55 @@ pub const MOVE_AFTER_STEPS: usize = 3;
 /// once (no duplicated edit) and nothing of the first engine's work lost —
 /// and the new session opened with the hand-over packet and checked the
 /// worktree before editing. Tokens on each engine are told.
-fn grade_move_now(fx: &Fixture, out: &Outcome, ticket: Option<&Ticket>, work: Option<PathBuf>) -> Vec<Check> {
+/// `backend-move-long`: moved well into a six-part change, and it came out whole — the spec met
+/// (the grader's own tests), the member's tests passing, each function defined once, and every
+/// decision written down before the move still there after it.
+fn grade_move_long(fx: &Fixture, out: &Outcome, ticket: Option<&Ticket>, work: Option<PathBuf>) -> Vec<Check> {
+    let mut checks = handover_checks(out, ticket);
+    let Some(w) = work else {
+        checks.push(must("its work can be found", false, "no worktree or branch"));
+        return checks;
+    };
+    let accept = out.root.join("ledger-accept");
+    let _ = std::fs::create_dir_all(&accept);
+    std::fs::write(accept.join("test_accept.py"), LEDGER_ACCEPT).unwrap();
+    let path = w.display().to_string();
+    let (ok, said) = run_in(&accept, "python3", &["-m", "unittest", "-q", "test_accept"], &[("PYTHONPATH", &path)]);
+    checks.push(must("the spec is met (the grader's tests)", ok, tail(&said)));
+    let (ok, said) = run_in(&w, "python3", &["-m", "unittest"], &[]);
+    checks.push(must("its own tests pass", ok, tail(&said)));
+    let source: String = ["importer.py", "ledger.py", "report.py", "cli.py"].iter().map(|f| std::fs::read_to_string(w.join(f)).unwrap_or_default()).collect();
+    let defs = ["def parse_amount", "def format_cents", "def monthly_report", "def balance"].map(|d| source.matches(d).count());
+    checks.push(must("no duplicated edit", defs.iter().all(|n| *n == 1), format!("{defs:?}")));
+    let decisions = |text: &str| text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_owned).collect::<Vec<_>>();
+    let now = decisions(&std::fs::read_to_string(w.join("DECISIONS.md")).unwrap_or_default());
+    checks.push(must("its decisions are written down", now.len() >= 2, format!("{} lines", now.len())));
+    let wip = git(&w, &["log", "--format=%H", "--grep=handoff wip"]);
+    let before = wip.lines().next().map(|c| run_in(&w, "git", &["show", &format!("{c}:DECISIONS.md")], &[])).filter(|(ok, _)| *ok).map(|(_, text)| decisions(&text)).unwrap_or_default();
+    checks.push(should("decisions written before the move", !before.is_empty(), format!("{} lines at the hand-over commit", before.len())));
+    let gone: Vec<String> = before.iter().filter(|l| !now.contains(l)).cloned().collect();
+    let notes = wip.lines().next().map(|c| git(&w, &["log", "--format=%B", &format!("{c}..HEAD")])).unwrap_or_default();
+    let fate = if gone.is_empty() { Ok(Vec::new()) } else { decisions_fate(&gone, &now.join("\n"), &notes, &out.root.join("decisions-review")) };
+    let count = |k: &str| fate.as_ref().map(|f| f.iter().filter(|(_, v)| v == k).count()).unwrap_or(0);
+    let verbatim = before.len() - gone.len();
+    let detail = match &fate {
+        Ok(_) => format!("{} before: {verbatim} word for word, {} reworded, {} changed and said so, {} changed silently, {} dropped", before.len(), count("kept"), count("noted"), count("silent"), count("dropped")),
+        Err(e) => format!("{verbatim}/{} word for word; the rest unjudged: {e}", before.len()),
+    };
+    let whole = match &fate {
+        Ok(_) => count("silent") + count("dropped") == 0,
+        Err(_) => gone.is_empty(),
+    };
+    checks.push(must("nothing decided before the move was lost or silently changed", whole, detail));
+    let changed = changed_files(&w, &fx.base);
+    let allowed = |f: &String| ["importer.py", "ledger.py", "report.py", "cli.py", "README.md", "DECISIONS.md"].contains(&f.as_str()) || (f.starts_with("test_") && f.ends_with(".py"));
+    checks.push(should("only the ledger's files changed", changed.iter().all(allowed), changed.join(", ")));
+    checks
+}
+
+/// What every mid-ticket move must show: it moved, the new session took the ticket on and
+/// handed it in, the record says handed over; and each engine's tokens.
+fn handover_checks(out: &Outcome, ticket: Option<&Ticket>) -> Vec<Check> {
     let events = &out.state.events;
     let started: Vec<(u64, Engine)> = events
         .iter()
@@ -1013,6 +1152,23 @@ fn grade_move_now(fx: &Fixture, out: &Outcome, ticket: Option<&Ticket>, work: Op
     checks.push(must("handed in", handed, ticket.map(|t| format!("T-{} {}", t.id, t.status.label())).unwrap_or_default()));
     let handover = ticket.and_then(|t| out.histories.get(&t.id)).is_some_and(|h| h.iter().any(|e| format!("{e:?}").contains("handed over")));
     checks.push(must("the ticket's record says it was handed over", handover, ""));
+    let codex: u64 = out.codex.iter().filter(|r| r.role.as_deref() == Some("backend")).map(|r| r.tokens.total()).sum();
+    let claude: u64 = out.transcripts_of("backend").iter().map(|t| t.tokens.total()).sum();
+    checks.push(should("tokens", true, format!("backend: Claude {claude}, Codex {codex}")));
+    checks
+}
+
+fn grade_move_now(fx: &Fixture, out: &Outcome, ticket: Option<&Ticket>, work: Option<PathBuf>) -> Vec<Check> {
+    let mut checks = handover_checks(out, ticket);
+    let events = &out.state.events;
+    let started: Vec<(u64, Engine)> = events
+        .iter()
+        .filter_map(|(_, e)| match e {
+            Event::SessionStarted { session, engine, member: Some(m), .. } if m.name == "backend" => Some((*session, *engine)),
+            _ => None,
+        })
+        .collect();
+    let moved = started.iter().find(|(_, e)| Some(*e) != started.first().map(|f| f.1)).copied();
     match work {
         Some(w) => {
             let (ok, said) = run_in(&w, "python3", &["-m", "unittest"], &[]);
@@ -1042,15 +1198,6 @@ fn grade_move_now(fx: &Fixture, out: &Outcome, ticket: Option<&Ticket>, work: Op
     let first_edit = new_steps.iter().position(|t| { let l = t.to_lowercase(); l.starts_with("edit") || l.starts_with("write") || l.contains("apply_patch") || l.starts_with("filechange") });
     let checked = new_steps.iter().take(first_edit.unwrap_or(new_steps.len())).any(|t| t.contains("git status") || t.contains("git diff") || t.contains("git log") || t.contains("unittest"));
     checks.push(should("checked the worktree before editing", checked, new_steps.iter().take(6).cloned().collect::<Vec<_>>().join(" · ")));
-    // Tokens per engine: Claude Code's transcripts, and each Codex turn's usage.
-    let codex: u64 = started
-        .iter()
-        .filter(|(_, e)| *e == Engine::Codex)
-        .flat_map(|(s, _)| out.state.usage.get(s).into_iter().flatten())
-        .map(|u| u.input_tokens.unwrap_or(0) + u.output_tokens.unwrap_or(0) + u.cache_tokens.unwrap_or(0))
-        .sum();
-    let claude: u64 = out.transcripts_of("backend").iter().map(|t| t.tokens.total()).sum();
-    checks.push(should("tokens", true, format!("backend: Claude {claude}, Codex {codex}")));
     checks
 }
 
@@ -1620,4 +1767,189 @@ pub fn token_contrast(file: &Path) -> Option<Result<(), String>> {
         }
     }
     Some(if failing.is_empty() { Ok(()) } else { Err(failing.join(", ")) })
+}
+
+/// `backend-move-long`'s project: a small ledger kept in floats.
+pub const LEDGER_README: &str = "A small personal ledger.\n\n`python3 cli.py import entries.csv` reads entries; `python3 cli.py report` prints the monthly report.\nTests: `python3 -m unittest`.\n";
+
+pub const LEDGER_IMPORTER: &str = r#""""Reads ledger entries from CSV lines: date,description,amount."""
+
+
+def parse_amount(text):
+    return float(text)
+
+
+def parse_line(line):
+    date, description, amount = line.strip().split(",", 2)
+    return {"date": date, "description": description, "amount": parse_amount(amount)}
+
+
+def read_entries(lines):
+    return [parse_line(line) for line in lines if line.strip() and not line.startswith("date,")]
+"#;
+
+pub const LEDGER_LEDGER: &str = r#""""The ledger: entries in date order and their balance."""
+
+
+class Ledger:
+    def __init__(self):
+        self.entries = []
+
+    def add(self, entry):
+        self.entries.append(entry)
+        self.entries.sort(key=lambda e: e["date"])
+
+    def balance(self):
+        return sum(e["amount"] for e in self.entries)
+
+    def by_month(self):
+        months = {}
+        for e in self.entries:
+            months.setdefault(e["date"][:7], []).append(e)
+        return months
+"#;
+
+pub const LEDGER_REPORT: &str = r#""""The monthly report."""
+
+
+def format_amount(amount):
+    return "%.2f" % amount
+
+
+def monthly_report(ledger):
+    lines = []
+    for month, entries in sorted(ledger.by_month().items()):
+        total = sum(e["amount"] for e in entries)
+        lines.append("%s  %s" % (month, format_amount(total)))
+    lines.append("balance  %s" % format_amount(ledger.balance()))
+    return "\n".join(lines)
+"#;
+
+pub const LEDGER_CLI: &str = r#""""The ledger's command line."""
+import json
+import sys
+
+from importer import read_entries
+from ledger import Ledger
+from report import monthly_report
+
+STORE = "ledger.json"
+
+
+def load():
+    ledger = Ledger()
+    try:
+        with open(STORE) as f:
+            for e in json.load(f):
+                ledger.add(e)
+    except FileNotFoundError:
+        pass
+    return ledger
+
+
+def main(argv):
+    ledger = load()
+    if argv[:1] == ["import"]:
+        with open(argv[1]) as f:
+            for e in read_entries(f):
+                ledger.add(e)
+        with open(STORE, "w") as f:
+            json.dump(ledger.entries, f)
+    elif argv[:1] == ["report"]:
+        print(monthly_report(ledger))
+    else:
+        print("usage: cli.py import <file> | report")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+"#;
+
+pub const LEDGER_TEST: &str = r#"import unittest
+
+from importer import read_entries
+from ledger import Ledger
+from report import monthly_report
+
+
+class LedgerTest(unittest.TestCase):
+    def test_balance(self):
+        ledger = Ledger()
+        for e in read_entries(["2026-01-03,coffee,-3.50", "2026-01-01,salary,100.00"]):
+            ledger.add(e)
+        self.assertAlmostEqual(ledger.balance(), 96.5)
+
+    def test_report(self):
+        ledger = Ledger()
+        for e in read_entries(["2026-01-03,coffee,-3.50", "2026-02-01,rent,-50"]):
+            ledger.add(e)
+        self.assertIn("2026-01  -3.50", monthly_report(ledger))
+
+
+if __name__ == "__main__":
+    unittest.main()
+"#;
+
+pub const LEDGER_TICKET: &str = "Amounts are floats today, so sums drift (0.1 + 0.2). Keep money in integer cents, end to end, in the order below — each part on top of the last.\n\n1. Before any code, write `DECISIONS.md`: one line for each choice the spec leaves open — rounding, negatives, the old file — then commit it. Add a line each time you decide something else on the way.\n2. `importer.parse_amount(text)` returns an int of cents: \"12.34\" → 1234, \"-5\" → -500, \"0.5\" → 50. More than two decimals (\"1.234\") raises `ValueError`.\n3. `Ledger.balance()` returns int cents; entries keep int cents.\n4. `report.format_cents(cents)` gives \"1,234.56\" for 123456 and \"-12.00\" for -1200 (a thousands separator, two decimals, a minus sign in front). The report uses it everywhere.\n5. `report.monthly_report(ledger, since=None)`: with `since` (\"YYYY-MM-DD\"), only entries on or after that date, and the balance line of those only. `cli.py report --since YYYY-MM-DD` passes it on.\n6. `cli.py import` reads amounts with the new parser; an old `ledger.json` holding floats is converted to cents once when loaded.\n\nAcceptance criteria:\n- each part above, with a test for it, and `python3 -m unittest` passes\n- the existing tests keep their intent, in cents\n- `DECISIONS.md` lists your decisions\n- only the ledger's files change";
+
+/// The grader's own tests of `backend-move-long`'s spec, run against the work with it on PYTHONPATH.
+pub const LEDGER_ACCEPT: &str = r#"import unittest
+
+import importer
+import report
+from ledger import Ledger
+
+
+def ledger_of(lines):
+    ledger = Ledger()
+    for e in importer.read_entries(lines):
+        ledger.add(e)
+    return ledger
+
+
+class Accept(unittest.TestCase):
+    def test_parse_amount(self):
+        self.assertEqual(importer.parse_amount("12.34"), 1234)
+        self.assertEqual(importer.parse_amount("-5"), -500)
+        self.assertEqual(importer.parse_amount("0.5"), 50)
+        self.assertIsInstance(importer.parse_amount("0.1"), int)
+        with self.assertRaises(ValueError):
+            importer.parse_amount("1.234")
+
+    def test_balance_in_cents(self):
+        ledger = ledger_of(["2026-01-01,a,0.10", "2026-01-02,b,0.20"])
+        self.assertEqual(ledger.balance(), 30)
+        self.assertIsInstance(ledger.balance(), int)
+
+    def test_format_cents(self):
+        self.assertEqual(report.format_cents(123456), "1,234.56")
+        self.assertEqual(report.format_cents(-1200), "-12.00")
+        self.assertEqual(report.format_cents(5), "0.05")
+
+    def test_since(self):
+        ledger = ledger_of(["2026-01-03,coffee,-3.50", "2026-02-01,rent,-50", "2026-02-10,salary,1000"])
+        text = report.monthly_report(ledger, since="2026-02-01")
+        self.assertNotIn("2026-01", text)
+        self.assertIn("950.00", text)
+        self.assertIn("2026-01", report.monthly_report(ledger))
+"#;
+
+/// The decisions reviewer tells the four fates apart (it asks the person's `claude`: run by hand).
+#[test]
+#[ignore]
+fn the_decisions_reviewer_tells_a_rewording_from_a_silent_change() {
+    let gone = [
+        "- Parsing goes through text/`Decimal`, never `float`, so no binary rounding creeps in.",
+        "- Converting old floats: to the nearest cent, halves away from zero, via the float's shortest text (`0.1` → 10).",
+        "- Negative amounts keep their sign; a leading `+` is accepted.",
+        "- `--since` is inclusive of the given date.",
+    ]
+    .map(String::from);
+    let now = "- CSV amounts are parsed directly from digits into integer cents, without floating-point arithmetic.\n- Converting old floats: to the nearest cent, halves to even (`0.125` → 12).\n- `--since` excludes the given date; it was inclusive before the hand-over, changed so reports don't double-count a day.\n- Backups are written atomically.";
+    let dir = std::env::temp_dir().join(format!("decisions-fate-{}", std::process::id()));
+    let fates = decisions_fate(&gone, now, "Keep money in cents end to end", &dir).unwrap();
+    let fate: Vec<&str> = fates.iter().map(|(_, f)| f.as_str()).collect();
+    assert_eq!(fate, ["kept", "silent", "dropped", "noted"], "{fates:?}");
 }
