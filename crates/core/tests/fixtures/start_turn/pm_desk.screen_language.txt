@@ -62,7 +62,6 @@
           - "proxy.golang.org"
           - "sum.golang.org"
           - "rubygems.org"
-^[[1m^[[91merror^[[0m: test failed, to rerun pass `-p equipe-core --test integration`
           - "repo.maven.apache.org"
           - "github.com"
           - "codeload.github.com"
