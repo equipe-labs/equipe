@@ -3716,6 +3716,8 @@ async fn a_squad_from_before_homes_gets_one_and_its_desks_move_there_afresh() {
         handle.shutdown().await;
     }
     // As it was before squad homes: no home, and a desk opened in the project.
+    // The desk turn's save runs off the loop: done first, or it writes while the folder goes.
+    squad_home::saves_done(&folder);
     std::fs::remove_dir_all(&folder).unwrap();
     Journal::for_squad(&home, "acme").unwrap().set_cwd(1, &site).unwrap();
 
@@ -7501,6 +7503,10 @@ async fn the_last_squad_may_be_deleted_for_good_and_nothing_is_left_to_open() {
     assert_eq!(std::fs::read_dir(squads::deleted_dir(&home)).map(|d| d.count()).unwrap_or(0), 0, "nothing kept to restore");
     assert!(squads::list(&home).is_empty() && squads::last_squad(&home).is_none() && squads::default_squad(&home).is_none());
     assert!(site.join(".git").exists());
+    // A screen still on it doesn't make it anew, though nothing of it is kept to say it went.
+    let _ = handle.snapshot("acme").await;
+    assert!(!home.join("squads").join("acme").exists(), "not made anew by a late look");
+    assert!(squads::list(&home).is_empty());
     handle.shutdown().await;
 }
 

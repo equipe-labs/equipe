@@ -4584,6 +4584,7 @@ impl Runtime {
         self.asked_in.retain(|lane, _| !of_squad(lane));
         self.browser_back.retain(|(q, _), _| q != squad);
         self.focus.remove(squad);
+        self.aside.remove(squad);
         self.watching.remove(squad);
         self.frame_watchers.remove(squad);
         self.questions.remove(squad);
@@ -4607,7 +4608,11 @@ impl Runtime {
         // Worktrees and folders: off the loop.
         std::thread::spawn(move || {
             let result = crate::squads::delete(&home, &name, now_secs(), purge);
-            crate::squads::mark_going(&home, &name, false);
+            // Deleted for good, nothing is left to say it went: it stays gone in
+            // this process until made again, or a late look would open its
+            // journal and make the squad anew.
+            let purged = result.as_ref().is_ok_and(|d| d.purged);
+            crate::squads::mark_going(&home, &name, purged);
             let _ = internal.send(Internal::SquadDeleted { squad: name, result });
         });
     }
