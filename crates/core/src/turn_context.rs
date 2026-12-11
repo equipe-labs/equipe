@@ -386,33 +386,33 @@ pub fn project_tickets(here: &[&Ticket]) -> String {
 mod tests {
     use super::*;
 
-    /// Team https-stupendous-hal-vhp9, 2026-12-11: a message in Freeish's chat
-    /// was read as about the whole squad, and the PM's answer there reported the
-    /// archived Golden Boot site. A project's chat keeps its own work only; a
+    /// A customer's team, 2026-12-11: a message in one project's chat was read
+    /// as about the whole squad, and the PM's answer there reported an archived
+    /// project. A project's chat keeps its own work only; a
     /// project set aside is nowhere.
     #[test]
     fn a_chat_about_one_project_keeps_its_work_and_a_project_set_aside_is_left_out() {
-        let aside: std::collections::BTreeSet<String> = ["golden-boot-academy".to_owned()].into();
+        let aside: std::collections::BTreeSet<String> = ["lotus-yoga".to_owned()].into();
         let none = std::collections::BTreeSet::new();
-        assert!(keeps(Some("free-football"), Some("free-football"), &aside));
-        assert!(!keeps(Some("wheredadj"), Some("free-football"), &aside), "another project's work is not this chat's");
-        assert!(!keeps(Some("golden-boot-academy"), None, &aside), "set aside: not even in the team chat");
-        assert!(!keeps(Some("golden-boot-academy"), Some("golden-boot-academy"), &aside));
-        assert!(keeps(None, Some("free-football"), &aside), "work of no known project stays");
-        assert!(keeps(Some("wheredadj"), None, &none), "the team chat sees every live project");
+        assert!(keeps(Some("corner-cafe"), Some("corner-cafe"), &aside));
+        assert!(!keeps(Some("trail-maps"), Some("corner-cafe"), &aside), "another project's work is not this chat's");
+        assert!(!keeps(Some("lotus-yoga"), None, &aside), "set aside: not even in the team chat");
+        assert!(!keeps(Some("lotus-yoga"), Some("lotus-yoga"), &aside));
+        assert!(keeps(None, Some("corner-cafe"), &aside), "work of no known project stays");
+        assert!(keeps(Some("trail-maps"), None, &none), "the team chat sees every live project");
         let ticket = |id: u32, status: &str, project: &str, app: &str| -> Ticket {
             let mut t: Ticket = serde_json::from_value(serde_json::json!({ "id": id, "title": format!("Work {id}"), "body": "", "status": status, "depends_on": [], "created_by": "pm" })).unwrap();
             t.project = Some(std::path::PathBuf::from(project));
             t.app = Some(app.into());
             t
         };
-        let t = ticket(80, "review", "/work/gba", "golden-boot-academy");
-        let live = ticket(81, "todo", "/work/site", "free-football");
+        let t = ticket(80, "review", "/work/yoga", "lotus-yoga");
+        let live = ticket(81, "todo", "/work/site", "corner-cafe");
         let all = vec![t, live];
-        assert!(project_aside("gba", std::path::Path::new("/work/gba"), &all, &aside), "every ticket of the folder is set aside");
+        assert!(project_aside("yoga", std::path::Path::new("/work/yoga"), &all, &aside), "every ticket of the folder is set aside");
         assert!(!project_aside("site", std::path::Path::new("/work/site"), &all, &aside));
-        assert!(project_aside("golden-boot-academy", std::path::Path::new("/x"), &all, &aside));
-        assert!(!project_aside("gba", std::path::Path::new("/work/gba"), &all, &none));
+        assert!(project_aside("lotus-yoga", std::path::Path::new("/x"), &all, &aside));
+        assert!(!project_aside("yoga", std::path::Path::new("/work/yoga"), &all, &none));
     }
 
     /// Team Aman, 2026-11-28: equipe's note to the PM quoted one request with
