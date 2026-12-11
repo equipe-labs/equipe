@@ -122,7 +122,9 @@ pub fn person_only(command: &Command) -> bool {
         | C::DesktopAuto { .. }
         | C::DesktopLocked { .. } => true,
         // Projects, HQ and the squad's routines: the shape of the work.
+        // Which projects are set aside (archived or deleted) is the person's too.
         C::AddProject { .. }
+        | C::SetAside { .. }
         | C::RemoveProject { .. }
         | C::SetHq { .. }
         | C::DeleteSquad { .. }

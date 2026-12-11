@@ -1320,6 +1320,13 @@ pub enum Command {
     /// The project the person is looking at, by name — new work goes there
     /// unless they say otherwise; `None`: all of the squad's projects.
     Focus { squad: SquadName, project: Option<String> },
+    /// The squad's projects, by app name, that the person archived or
+    /// deleted: set aside until they are restored. Nothing of theirs reaches
+    /// a member's context (the PM's overview of the projects, what waits on
+    /// the person, the person's requests) and nothing of theirs is told to
+    /// the person as waiting. Replaces the list sent before (empty: none).
+    /// Kept in memory: the host sends it again after a restart.
+    SetAside { squad: SquadName, apps: Vec<String> },
     /// The person opens a new conversation with the squad's PM — its own,
     /// beside the PM's others — about `project` (`None`: the whole squad).
     /// `session` names it, as for [`Command::Start`]. Answered with
@@ -5830,6 +5837,9 @@ mod tests {
     fn tidying_conversations_pins_and_the_switch_are_json_and_older_peers_read_as_on_and_unpinned() {
         let pin = Command::PinConversation { session: 7, pinned: true };
         assert_eq!(serde_json::to_value(&pin).unwrap(), json!({ "type": "pin_conversation", "session": 7, "pinned": true }));
+        let aside = Command::SetAside { squad: "acme".into(), apps: vec!["old-site".into()] };
+        assert_eq!(serde_json::to_value(&aside).unwrap(), json!({ "type": "set_aside", "squad": "acme", "apps": ["old-site"] }));
+        assert_eq!(serde_json::from_value::<Command>(json!({ "type": "set_aside", "squad": "acme", "apps": [] })).unwrap(), Command::SetAside { squad: "acme".into(), apps: vec![] });
         let off = Command::SetAutoPutAway { squad: "acme".into(), on: false };
         assert_eq!(serde_json::to_value(&off).unwrap(), json!({ "type": "set_auto_put_away", "squad": "acme", "on": false }));
         let told = Event::AutoPutAwayChanged { squad: "acme".into(), on: false };

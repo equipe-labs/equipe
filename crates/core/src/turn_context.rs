@@ -330,6 +330,31 @@ const OVERVIEW_TITLE: usize = 50;
 /// and how many are to do or in progress. What each waiting one needs is in
 /// the list of what waits on the person, and the board has every note: not
 /// here again.
+/// Whether a ticket of project `app` (its app name; `None`: not known) is
+/// kept in a context about `about` (`None`: the whole squad) with the
+/// projects `aside` (archived or deleted) left out. A ticket whose project
+/// is not known is kept: nothing says it is another's.
+pub fn keeps(app: Option<&str>, about: Option<&str>, aside: &std::collections::BTreeSet<String>) -> bool {
+    match app.map(str::trim).filter(|a| !a.is_empty()) {
+        None => true,
+        Some(a) if aside.contains(a) => false,
+        Some(a) => about.is_none_or(|p| p == a),
+    }
+}
+
+/// Whether the project folder `path` (named `name`) is set aside: named
+/// like a project in `aside`, or every ticket filed under it is of one.
+pub fn project_aside(name: &str, path: &std::path::Path, tickets: &[Ticket], aside: &std::collections::BTreeSet<String>) -> bool {
+    if aside.is_empty() {
+        return false;
+    }
+    if aside.contains(name) {
+        return true;
+    }
+    let mine: Vec<&Ticket> = tickets.iter().filter(|t| t.project.as_deref() == Some(path)).collect();
+    !mine.is_empty() && mine.iter().all(|t| t.app.as_deref().is_some_and(|a| aside.contains(a)))
+}
+
 pub fn project_tickets(here: &[&Ticket]) -> String {
     let named = |status: TicketStatus| -> Option<String> {
         let of: Vec<&&Ticket> = here.iter().filter(|t| t.status == status).collect();
@@ -360,6 +385,35 @@ pub fn project_tickets(here: &[&Ticket]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Team https-stupendous-hal-vhp9, 2026-12-11: a message in Freeish's chat
+    /// was read as about the whole squad, and the PM's answer there reported the
+    /// archived Golden Boot site. A project's chat keeps its own work only; a
+    /// project set aside is nowhere.
+    #[test]
+    fn a_chat_about_one_project_keeps_its_work_and_a_project_set_aside_is_left_out() {
+        let aside: std::collections::BTreeSet<String> = ["golden-boot-academy".to_owned()].into();
+        let none = std::collections::BTreeSet::new();
+        assert!(keeps(Some("free-football"), Some("free-football"), &aside));
+        assert!(!keeps(Some("wheredadj"), Some("free-football"), &aside), "another project's work is not this chat's");
+        assert!(!keeps(Some("golden-boot-academy"), None, &aside), "set aside: not even in the team chat");
+        assert!(!keeps(Some("golden-boot-academy"), Some("golden-boot-academy"), &aside));
+        assert!(keeps(None, Some("free-football"), &aside), "work of no known project stays");
+        assert!(keeps(Some("wheredadj"), None, &none), "the team chat sees every live project");
+        let ticket = |id: u32, status: &str, project: &str, app: &str| -> Ticket {
+            let mut t: Ticket = serde_json::from_value(serde_json::json!({ "id": id, "title": format!("Work {id}"), "body": "", "status": status, "depends_on": [], "created_by": "pm" })).unwrap();
+            t.project = Some(std::path::PathBuf::from(project));
+            t.app = Some(app.into());
+            t
+        };
+        let t = ticket(80, "review", "/work/gba", "golden-boot-academy");
+        let live = ticket(81, "todo", "/work/site", "free-football");
+        let all = vec![t, live];
+        assert!(project_aside("gba", std::path::Path::new("/work/gba"), &all, &aside), "every ticket of the folder is set aside");
+        assert!(!project_aside("site", std::path::Path::new("/work/site"), &all, &aside));
+        assert!(project_aside("golden-boot-academy", std::path::Path::new("/x"), &all, &aside));
+        assert!(!project_aside("gba", std::path::Path::new("/work/gba"), &all, &none));
+    }
 
     /// Team Aman, 2026-11-28: equipe's note to the PM quoted one request with
     /// the screen's hidden `[equipe: project when2meet-evolved-spec. …]` note
