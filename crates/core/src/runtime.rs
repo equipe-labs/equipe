@@ -7978,9 +7978,12 @@ runbooks and reports live there, and work across the projects or on running them
         // Design QA whose precheck is under way, by the journal too: never a designer's before its result.
         let prechecking = self.prechecks_pending(squad);
         let board = self.tickets(squad);
+        // Nothing starts for a project set aside (archived or deleted): its tickets wait, untouched, for a restore.
+        let aside = self.aside.get(squad).cloned().unwrap_or_default();
         let mut tickets: Vec<Ticket> = board
             .iter()
             .filter(|ticket| !self.held_for_room(ticket.kind) && !self.workspaces.busy(squad, ticket.id) && !prechecking.contains(&ticket.id))
+            .filter(|ticket| turn_context::keeps(ticket.app.as_deref(), None, &aside))
             .map(board::light_copy)
             .collect();
         drop(board);
