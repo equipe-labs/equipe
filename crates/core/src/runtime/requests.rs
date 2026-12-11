@@ -402,6 +402,37 @@ impl Runtime {
         }
     }
 
+    /// [`Self::requests_context`] for a message about project `about` (an
+    /// app name), and with a project set aside left out: a request all of
+    /// whose work is another project's (or set aside) is not that chat's.
+    /// A request with no work yet stays: nothing says whose it is.
+    pub(super) fn requests_context_for(&self, id: SessionId, about: Option<&str>) -> Option<String> {
+        let squad = self.sessions.get(&id)?.squad.clone()?;
+        let none = std::collections::BTreeSet::new();
+        let aside = self.aside.get(&squad).unwrap_or(&none);
+        if about.is_none() && aside.is_empty() {
+            return self.requests_context(id);
+        }
+        let ours = |r: &Request| {
+            let apps: Vec<Option<String>> = r.tickets.iter().map(|l| self.journals.get(&squad).and_then(|j| j.ticket(l.ticket).ok().flatten()).and_then(|t| t.app)).collect();
+            apps.is_empty() || apps.iter().any(|a| turn_context::keeps(a.as_deref(), about, aside))
+        };
+        let pm = self.pm_of(&squad) == Some(self.member_session(id));
+        let elsewhere: Vec<Request> = if pm {
+            let journal = self.journals.get(&squad)?;
+            journal.requests().open().iter().filter(|row| row.session != Some(id)).map(|row| self.request_view(&squad, row)).filter(|r| r.status.uncovered && ours(r)).collect()
+        } else {
+            Vec::new()
+        };
+        let here: Vec<Request> = self.requests_in(&squad, id).into_iter().filter(|r| ours(r)).collect();
+        let context = rules::context(&here, &elsewhere, now_secs());
+        let costs = if pm { self.request_costs(&squad) } else { None };
+        match (context, costs) {
+            (Some(c), Some(k)) => Some(format!("{c}\n{k}")),
+            (c, k) => c.or(k),
+        }
+    }
+
     /// What each of the person's requests listed now has cost so far, in one bracketed line for the PM.
     fn request_costs(&self, squad: &str) -> Option<String> {
         let journal = self.journals.get(squad)?;

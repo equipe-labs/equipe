@@ -1225,7 +1225,8 @@ pub(crate) mod tests {
         assert_eq!(got["rpc"]["result"]["features"], json!([rpc::features::ROLE_INSTRUCTIONS, rpc::features::DEPLOY_QA_EVIDENCE, rpc::features::READ_WHILE_ASKED]));
         // A new daemon feature fails here until it is put in PHONE_FEATURES or left out on purpose.
         let dropped: Vec<&str> = rpc::features::ALL.iter().copied().filter(|name| !PHONE_FEATURES.contains(name)).collect();
-        assert_eq!(dropped, [rpc::features::JOURNAL_RPC]);
+        // set_aside is the host's (the cloud agent sends the archived projects), never a phone's.
+        assert_eq!(dropped, [rpc::features::JOURNAL_RPC, rpc::features::SET_ASIDE]);
     }
 
     #[test]

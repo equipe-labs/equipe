@@ -937,6 +937,7 @@ pub fn start_with(config: Config, seams: Seams) -> (Handle, UnboundedReceiver<Ev
         pending: HashMap::new(),
         next_approval: 1,
         focus: HashMap::new(),
+        aside: HashMap::new(),
         said_about: None,
         system_said: Vec::new(),
         operator_said: HashMap::new(),
@@ -1768,6 +1769,9 @@ struct Runtime {
     next_approval: u64,
     /// The project each squad's person is looking at, by name.
     focus: HashMap<String, String>,
+    /// Each squad's projects (app names) the person archived or deleted
+    /// ([`Command::SetAside`]): left out of every context and waiting list.
+    aside: HashMap<String, std::collections::BTreeSet<String>>,
     /// While a message of the person's is handled: the project the screen
     /// that sent it shows (`Some(None)`: the whole squad) — it, not the
     /// focus another screen set last, says what the message is about.
@@ -3819,6 +3823,14 @@ impl Runtime {
             Command::PinConversation { session, pinned } => self.pin_conversation(session, pinned),
             Command::SetAutoPutAway { squad, on } => self.set_auto_put_away(squad, on),
             Command::ReopenConversation { squad, session } => self.reopen_conversation(&squad, session),
+            Command::SetAside { squad, apps } => {
+                let apps: std::collections::BTreeSet<String> = apps.into_iter().map(|a| a.trim().to_owned()).filter(|a| !a.is_empty()).collect();
+                if apps.is_empty() {
+                    self.aside.remove(&squad);
+                } else {
+                    self.aside.insert(squad, apps);
+                }
+            }
             Command::Focus { squad, project } => match project {
                 Some(name) => {
                     self.focus.insert(squad, name);
@@ -4572,6 +4584,7 @@ impl Runtime {
         self.asked_in.retain(|lane, _| !of_squad(lane));
         self.browser_back.retain(|(q, _), _| q != squad);
         self.focus.remove(squad);
+        self.aside.remove(squad);
         self.watching.remove(squad);
         self.frame_watchers.remove(squad);
         self.questions.remove(squad);
@@ -4595,7 +4608,11 @@ impl Runtime {
         // Worktrees and folders: off the loop.
         std::thread::spawn(move || {
             let result = crate::squads::delete(&home, &name, now_secs(), purge);
-            crate::squads::mark_going(&home, &name, false);
+            // Deleted for good, nothing is left to say it went: it stays gone in
+            // this process until made again, or a late look would open its
+            // journal and make the squad anew.
+            let purged = result.as_ref().is_ok_and(|d| d.purged);
+            crate::squads::mark_going(&home, &name, purged);
             let _ = internal.send(Internal::SquadDeleted { squad: name, result });
         });
     }
@@ -6081,11 +6098,12 @@ runbooks and reports live there, and work across the projects or on running them
             .and_then(|s| s.squad.clone())
             .and_then(|squad| self.squad_overview(&squad));
         // What waits on the person, the most blocking first: the PM reminds them of the right things.
-        let waiting = self.sessions.get(&id).filter(|s| s.is_pm() && s.work.is_none()).and_then(|s| s.squad.clone()).and_then(|squad| self.waiting_note(&squad));
+        // In a project's chat (`about`), only that project's: never another project's asks or work.
+        let waiting = self.sessions.get(&id).filter(|s| s.is_pm() && s.work.is_none()).and_then(|s| s.squad.clone()).and_then(|squad| self.waiting_note_for(&squad, about.as_deref()));
         // Its pages the person has open in a live preview: their servers stay up.
         let previewing = self.preview_note(id);
         // What the person asked for in this conversation, and where each stands.
-        let requests = self.requests_context(id);
+        let requests = self.requests_context_for(id, about.as_deref());
         // The kinds of work the person stopped: nothing of them is filed.
         let stops = self.sessions.get(&id).and_then(|s| s.squad.clone()).and_then(|squad| self.stops_context(&squad));
         // A design session on: each turn is a quick prototype round.
@@ -6155,7 +6173,14 @@ runbooks and reports live there, and work across the projects or on running them
         if projects.len() < 2 {
             return None;
         }
-        let tickets = self.tickets(squad);
+        let aside = self.aside.get(squad).cloned().unwrap_or_default();
+        let all = self.tickets(squad);
+        // A project set aside (archived or deleted) is not listed, nor is its work.
+        let projects: Vec<PathBuf> = projects.into_iter().filter(|p| !turn_context::project_aside(&board::project_name(p), p, &all, &aside)).collect();
+        if projects.len() < 2 {
+            return None;
+        }
+        let tickets: Vec<Ticket> = all.iter().filter(|t| turn_context::keeps(t.app.as_deref(), None, &aside)).cloned().collect();
         let short = |text: &str| {
             let line = text.lines().next().unwrap_or_default().trim();
             let cut: String = line.chars().take(80).collect();
@@ -7963,9 +7988,12 @@ runbooks and reports live there, and work across the projects or on running them
         // Design QA whose precheck is under way, by the journal too: never a designer's before its result.
         let prechecking = self.prechecks_pending(squad);
         let board = self.tickets(squad);
+        // Nothing starts for a project set aside (archived or deleted): its tickets wait, untouched, for a restore.
+        let aside = self.aside.get(squad).cloned().unwrap_or_default();
         let mut tickets: Vec<Ticket> = board
             .iter()
             .filter(|ticket| !self.held_for_room(ticket.kind) && !self.workspaces.busy(squad, ticket.id) && !prechecking.contains(&ticket.id))
+            .filter(|ticket| turn_context::keeps(ticket.app.as_deref(), None, &aside))
             .map(board::light_copy)
             .collect();
         drop(board);

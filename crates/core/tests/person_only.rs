@@ -100,6 +100,7 @@ fn the_persons() -> Vec<Value> {
         json!({ "type": "desktop_locked", "on": true }),
         // Projects, HQ, the squad itself and its routines.
         json!({ "type": "add_project", "squad": "a", "path": "/r" }),
+        json!({ "type": "set_aside", "squad": "a", "apps": ["old-site"] }),
         json!({ "type": "remove_project", "squad": "a", "path": "/r" }),
         json!({ "type": "set_hq", "squad": "a", "path": null }),
         json!({ "type": "delete_squad", "squad": "a" }),

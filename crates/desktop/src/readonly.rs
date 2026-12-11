@@ -144,6 +144,7 @@ pub fn reads(command: &Command) -> bool {
         | C::Refresh { .. }
         // What the person looks at is kept for the squad: new work goes there.
         | C::Focus { .. }
+        | C::SetAside { .. }
         | C::NewConversation { .. }
         | C::MoveConversation { .. }
         | C::RenameConversation { .. }
@@ -609,6 +610,7 @@ mod tests {
             Command::Scale { squad: s(), extra: 1 },
             Command::Refresh { session: 1, summary: true },
             Command::Focus { squad: s(), project: None },
+            Command::SetAside { squad: s(), apps: vec![] },
             Command::NewConversation { squad: s(), session: 1, project: None },
             Command::MoveConversation { session: 1, project: None },
             Command::RenameConversation { squad: s(), session: 1, title: "t".into() },
