@@ -640,6 +640,30 @@ pub fn return_key(kind: &str, by: &str) -> String {
     }
 }
 
+/// The record line that says why a ticket was cancelled ([`crate::protocol::TicketCancel::why`]), written right after
+/// its cancelling line: `by` who, `text` the why. Not shown on screens (the ticket's history leaves it out).
+pub const CANCEL_WHY: &str = "cancel why";
+
+/// What a hand-back that is equipe's own says when its turns kept ending with no hand-in (`runtime::turn_end`
+/// `Reason::NoEnd`): with a cost stop ([`crate::spend::STOP`]), what makes a later cancel `stuck`.
+pub const NO_END_SAID: &str = "its turns kept ending without a hand-in";
+
+/// Why a cancelling line cancelled, when the record says it by itself (see [`crate::protocol::TicketCancel::why`]):
+/// `stuck` when equipe stopped the work for cost or its turns kept ending with no hand-in since it was last cancelled
+/// or restored, unless the person cancelled; `obsolete` when equipe held it as obsolete and it was dropped then.
+pub fn cancel_reason(kind: &str, by: &str, who: &str, stuck: bool, held: bool) -> Option<String> {
+    let why = match (kind, by) {
+        ("set aside", _) => "credits",
+        ("cancelled", "you") => "you",
+        ("revised", _) => "superseded",
+        _ if stuck => "stuck",
+        _ if held => "obsolete",
+        ("cancelled", _) if who == "equipe" => "equipe",
+        _ => return None,
+    };
+    Some(why.to_owned())
+}
+
 /// Who a cancelling line of a ticket's record names, as a short plain token (see [`crate::protocol::TicketCancel`]).
 pub fn cancel_actor(kind: &str, by: &str, text: &str) -> String {
     let plain = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(24).collect::<String>().to_lowercase();
@@ -3613,21 +3637,54 @@ impl Journal {
             return Ok(Vec::new());
         }
         let list = ids.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+        // In the record's order (`seq`: the table has no rowid). Besides the cancelling lines: the line that says why,
+        // what makes a later cancel `stuck` or `obsolete`, and what puts a cancelled ticket back (that clears them).
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT ticket, kind, by, text FROM ticket_events WHERE ticket IN ({list}) AND (kind IN ('cancelled', 'set aside') \
-             OR (kind = 'updated' AND text LIKE '%\"status\":\"cancelled\"%')) ORDER BY ticket, rowid"
+            "SELECT ticket, kind, by, text FROM ticket_events WHERE ticket IN ({list}) AND (kind IN ('cancelled', 'set aside', ?1, ?2, ?3, \
+             'restored', 'resumed', 'reopened') OR (kind = 'handed back' AND text LIKE ?4) \
+             OR (kind = 'updated' AND text LIKE '%\"status\":\"cancelled\"%') OR (kind = 'revised' AND text LIKE '%cancelled%')) ORDER BY ticket, seq"
         ))?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, TicketId>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))?;
+        let rows = stmt.query_map(params![CANCEL_WHY, crate::spend::STOP, crate::obsolete::HELD, format!("%{NO_END_SAID}%")], |r| {
+            Ok((r.get::<_, TicketId>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
+        })?;
         let mut out: Vec<crate::protocol::TicketCancel> = Vec::new();
+        let (mut at, mut stuck, mut held) = (0 as TicketId, false, false);
         for row in rows {
             let (ticket, kind, by, text) = row?;
-            let who = cancel_actor(&kind, &by, &text);
-            match out.last_mut() {
-                Some(c) if c.ticket == ticket => c.by = who,
-                _ => out.push(crate::protocol::TicketCancel { ticket, by: who }),
+            if ticket != at {
+                (at, stuck, held) = (ticket, false, false);
+            }
+            let plain = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(24).collect::<String>().to_lowercase();
+            match kind.as_str() {
+                k if k == crate::spend::STOP || k == "handed back" => stuck = true,
+                k if k == crate::obsolete::HELD => held = true,
+                "restored" | "resumed" | "reopened" => (stuck, held) = (false, false),
+                k if k == CANCEL_WHY => {
+                    if let Some(c) = out.last_mut().filter(|c| c.ticket == ticket) {
+                        let why = plain(text.trim());
+                        c.why = (!why.is_empty()).then_some(why);
+                        if !by.trim().is_empty() {
+                            c.by = plain(by.trim());
+                        }
+                    }
+                }
+                _ => {
+                    let who = cancel_actor(&kind, &by, &text);
+                    let why = cancel_reason(&kind, &by, &who, stuck, held);
+                    (stuck, held) = (false, false);
+                    match out.last_mut() {
+                        Some(c) if c.ticket == ticket => (c.by, c.why) = (who, why),
+                        _ => out.push(crate::protocol::TicketCancel { ticket, by: who, why }),
+                    }
+                }
             }
         }
         Ok(out)
+    }
+
+    /// Why ticket `id` was cancelled, said right after its cancelling line ([`CANCEL_WHY`]).
+    pub fn cancel_why(&self, id: TicketId, by: &str, why: &str) -> Result<()> {
+        self.ticket_event(id, by, CANCEL_WHY, why)
     }
 
     /// Every ticket's record since `since`, oldest first, each with its ticket.
@@ -4384,6 +4441,64 @@ mod tests {
         assert_eq!(super::cancel_actor("set aside", "equipe", "the team's credits ran out"), "credits");
         assert_eq!(super::cancel_actor("updated", "pm", r#"{"status":"cancelled"}"#), "pm");
         assert_eq!(super::cancel_actor("updated", "engineer-2", r#"{"status":"cancelled"}"#), "engineer");
+    }
+
+    #[test]
+    fn who_cancelled_a_ticket_and_why_come_from_its_record_in_order() {
+        use crate::protocol::TicketCancel;
+        let j = Journal::for_squad(&temp_home(), "acme").unwrap();
+        let c = |t: TicketId, by: &str, why: Option<&str>| TicketCancel { ticket: t, by: by.into(), why: why.map(str::to_owned) };
+        // The person's cancel; equipe's credit set-aside; equipe's own check closing it (Command::Cancel by equipe).
+        j.ticket_event(1, "you", "cancelled", "").unwrap();
+        j.ticket_event(2, "equipe", "set aside", "the team's credits ran out").unwrap();
+        j.ticket_event(3, "equipe", "cancelled", "equipe").unwrap();
+        // The PM drops it after equipe stopped it for cost: stuck. After its member's turns kept ending: stuck too.
+        j.ticket_event(4, "equipe", crate::spend::STOP, "too dear").unwrap();
+        j.ticket_event(4, "pm", "updated", r#"{"id":4,"status":"cancelled"}"#).unwrap();
+        j.ticket_event(5, "engineer", "handed back", &format!("{NO_END_SAID}: tried twice")).unwrap();
+        j.ticket_event(5, "pm", "updated", r#"{"id":5,"status":"cancelled"}"#).unwrap();
+        // ...unless the person cancelled it themselves; or it was restored and worked on since.
+        j.ticket_event(6, "equipe", crate::spend::STOP, "too dear").unwrap();
+        j.ticket_event(6, "you", "cancelled", "").unwrap();
+        j.ticket_event(7, "equipe", crate::spend::STOP, "too dear").unwrap();
+        j.ticket_event(7, "you", "restored", "todo").unwrap();
+        j.ticket_event(7, "pm", "updated", r#"{"id":7,"status":"cancelled"}"#).unwrap();
+        // Held as obsolete, then dropped; a member dropping its own after the person's word; the PM with no reason.
+        j.ticket_event(8, "equipe", crate::obsolete::HELD, "T-2 was cancelled").unwrap();
+        j.ticket_event(8, "pm", "updated", r#"{"id":8,"status":"cancelled"}"#).unwrap();
+        j.ticket_event(9, "engineer", "revised", "cancelled: the person changed their mind").unwrap();
+        j.ticket_event(10, "pm", "updated", r#"{"id":10,"status":"cancelled"}"#).unwrap();
+        // The why its canceller said (a member's stop on the person's words, Command::Cancel's why) wins.
+        j.ticket_event(11, "you", "cancelled", "").unwrap();
+        j.cancel_why(11, "", "pm_on_your_words").unwrap();
+        j.ticket_event(12, "equipe", "cancelled", "equipe").unwrap();
+        j.cancel_why(12, "", "stuck").unwrap();
+        // Cancelled, put back, cancelled again by the person: the last cancel and its why only.
+        j.ticket_event(13, "equipe", "cancelled", "equipe").unwrap();
+        j.cancel_why(13, "", "stuck").unwrap();
+        j.ticket_event(13, "you", "restored", "todo").unwrap();
+        j.ticket_event(13, "you", "cancelled", "").unwrap();
+        let got = j.ticket_cancels(&(1..=13).collect::<Vec<_>>()).unwrap();
+        assert_eq!(
+            got,
+            [
+                c(1, "you", Some("you")),
+                c(2, "credits", Some("credits")),
+                c(3, "equipe", Some("equipe")),
+                c(4, "pm", Some("stuck")),
+                c(5, "pm", Some("stuck")),
+                c(6, "you", Some("you")),
+                c(7, "pm", None),
+                c(8, "pm", Some("obsolete")),
+                c(9, "engineer", Some("superseded")),
+                c(10, "pm", None),
+                c(11, "you", Some("pm_on_your_words")),
+                c(12, "equipe", Some("stuck")),
+                c(13, "you", Some("you")),
+            ]
+        );
+        // The why line is the platform's: a screen's history of the ticket leaves it out (runtime::tickets).
+        assert!(j.ticket_entries(11).unwrap().iter().any(|e| e.kind == CANCEL_WHY));
     }
 
     #[test]

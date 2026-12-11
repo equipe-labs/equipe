@@ -475,7 +475,7 @@ impl Runtime {
                 self.dispatch(squad).await;
             }
             board::Move::Accept => self.accept(squad, id, crate::telemetry::Accepter::Person).await,
-            board::Move::Cancel => self.cancel(squad, id, None).await,
+            board::Move::Cancel => self.cancel(squad, id, None, None).await,
             board::Move::Resume => self.resume(squad, id, String::new()).await,
             board::Move::SendBack => self.reopen(squad, id, String::new()).await,
         }
@@ -592,7 +592,8 @@ impl Runtime {
             return;
         };
         // When its member said it would be done is the retro's to read, not a line to show.
-        entries.retain(|e| e.kind != crate::retro::ESTIMATED);
+        // Nor is why it was cancelled: that line is the platform's to read.
+        entries.retain(|e| e.kind != crate::retro::ESTIMATED && e.kind != crate::journal::CANCEL_WHY);
         // The ticket itself first: a screen that missed it (a card in a conversation) mends its list from this read.
         if let Some(ticket) = self.journal(squad).and_then(|j| j.ticket(id).ok().flatten()) {
             self.publish_in(Some(squad), Event::TicketChanged { squad: squad.to_owned(), ticket });

@@ -1070,7 +1070,7 @@ fn fake_requests() -> Vec<equipe_core::protocol::requests::Request> {
     let side = ticket(3591, "in_progress", "web", "frontend", "Make the left menu a sidebar", "", &[3567], None, None);
     let mark = ticket(3654, "review", "web", "frontend", "Put the Claude mark back in the picker", "", &[], None, None);
     let tickets = vec![spec, build, licence, phones, legal, qa1, menu, side, mark];
-    let link = |ticket, parent, link| RequestTicket { ticket, parent, link };
+    let link = |ticket, parent, link| RequestTicket { ticket, parent, link, fixes: None };
     let made = |id, title: &str, member: &str, ago: u64, links: Vec<RequestTicket>| {
         let status = equipe_core::requests::status(&links, &tickets, &[]);
         let done = status.done;

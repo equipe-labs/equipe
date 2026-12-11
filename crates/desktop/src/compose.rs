@@ -1101,7 +1101,7 @@ fn decide(model: &Model, verb: &str, rest: &str) -> Plan {
                     title: t!("compose.cancel_ask", ticket = ticket),
                     body: vec![title, t!("compose.cancel_body").into()],
                     yes: t!("compose.cancel_yes").into(),
-                    then: Then::Send(vec![Command::Cancel { squad, ticket, by: None }]),
+                    then: Then::Send(vec![Command::Cancel { squad, ticket, by: None, why: None }]),
                     option: None,
                 })),
                 ..Plan::default()
@@ -1505,7 +1505,7 @@ mod tests {
         // Dropping a ticket is asked about once.
         let cancel = plan(&model, "/cancel 3");
         assert!(cancel.commands.is_empty());
-        assert_eq!(asked(&cancel).then, Then::Send(vec![Command::Cancel { squad: "acme".into(), ticket: 3, by: None }]));
+        assert_eq!(asked(&cancel).then, Then::Send(vec![Command::Cancel { squad: "acme".into(), ticket: 3, by: None, why: None }]));
         assert_eq!(plan(&model, "/reopen T-3 헤더가 깨짐").commands, vec![Command::Reopen { squad: "acme".into(), ticket: 3, note: "헤더가 깨짐".into() }]);
         assert_eq!(plan(&model, "/resume T-4 토큰 넣음").commands, vec![Command::Resume { squad: "acme".into(), ticket: 4, note: "토큰 넣음".into() }]);
         assert_eq!(plan(&model, "/merge T-3 push").commands, vec![Command::Merge { squad: "acme".into(), ticket: 3, push: true }]);

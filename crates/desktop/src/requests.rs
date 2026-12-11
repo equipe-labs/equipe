@@ -114,7 +114,7 @@ mod tests {
             session: Some(2),
             member: Some("designer".into()),
             asked_at,
-            tickets: steps.iter().map(|s| RequestTicket { ticket: s.ticket, parent: s.parent, link: s.link }).collect(),
+            tickets: steps.iter().map(|s| RequestTicket { ticket: s.ticket, parent: s.parent, link: s.link, fixes: None }).collect(),
             status: Status { steps, ..Status::default() },
             closed_at,
         }
