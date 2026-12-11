@@ -226,7 +226,24 @@ impl Runtime {
         let held = self.held_requests(squad, &tickets, &asks);
         let mut list = importance::waiting_list(&tickets, &asks, pm_accepts);
         importance::hold_requests(&mut list, |t| held.get(&t).cloned());
+        // Nothing of a project set aside (archived or deleted) waits on the person.
+        if let Some(aside) = self.aside.get(squad).filter(|a| !a.is_empty()) {
+            let app = |id: TicketId| tickets.iter().find(|t| t.id == id).and_then(|t| t.app.clone());
+            list.retain(|w| w.ticket.is_none_or(|id| turn_context::keeps(app(id).as_deref(), None, aside)));
+        }
         list
+    }
+
+    /// [`Self::waiting_note`] for a message about project `about` (an app
+    /// name): only what waits for that project's work, and what is about no
+    /// one project. `None`: the whole squad's.
+    pub(super) fn waiting_note_for(&mut self, squad: &str, about: Option<&str>) -> Option<String> {
+        let Some(project) = about else { return self.waiting_note(squad) };
+        let tickets = self.tickets(squad);
+        let app = |id: TicketId| tickets.iter().find(|t| t.id == id).and_then(|t| t.app.clone());
+        let none = std::collections::BTreeSet::new();
+        let list: Vec<_> = self.waiting_now(squad).into_iter().filter(|w| w.ticket.is_none_or(|id| turn_context::keeps(app(id).as_deref(), Some(project), &none))).collect();
+        importance::pm_note(&list, importance::PM_SHOWN, now_secs())
     }
 
     /// The PM's note of everything waiting on the person, most blocking

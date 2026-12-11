@@ -529,8 +529,14 @@ pub mod features {
     /// (an `ask_person` card stays up), never taken as a yes.
     pub const READ_WHILE_ASKED: &str = "read_while_asked";
 
+    /// [`Command::SetAside`](crate::Command::SetAside) is taken: projects the
+    /// person archived or deleted are left out of every member's context, and
+    /// a message about one project (`about`) carries only that project's
+    /// waiting items and requests.
+    pub const SET_ASIDE: &str = "set_aside";
+
     /// Every capability this build's daemon has, for its `hello`.
-    pub const ALL: &[&str] = &[JOURNAL_RPC, ROLE_INSTRUCTIONS, DEPLOY_QA_EVIDENCE, READ_WHILE_ASKED];
+    pub const ALL: &[&str] = &[JOURNAL_RPC, ROLE_INSTRUCTIONS, DEPLOY_QA_EVIDENCE, READ_WHILE_ASKED, SET_ASIDE];
 
     /// [`ALL`], as [`Hello::features`](super::Hello::features) carries it.
     pub fn all() -> Vec<String> {

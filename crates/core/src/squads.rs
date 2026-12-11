@@ -92,6 +92,8 @@ fn start(home: &Path, name: &str, project: Option<&Path>) -> Result<(), String> 
     if dir.join("squad.db").exists() {
         return Err(format!("there is already a squad called {name}"));
     }
+    // One deleted for good earlier in this process is made again: no longer gone.
+    mark_going(home, name, false);
     let new = !dir.exists();
     let made = match project {
         Some(project) => add_project(home, name, project),
@@ -291,8 +293,9 @@ pub fn deleted_dir(home: &Path) -> PathBuf {
     home.join("deleted")
 }
 
-/// Squads being deleted now in this process, by folder: nothing opens their
-/// journal again meanwhile (which would make the squad anew).
+/// Squads being deleted now in this process, or deleted for good and not
+/// made again, by folder: nothing opens their journal again (which would make
+/// the squad anew).
 static GOING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 /// Say that squad `name` is being deleted (`going`), or no longer is.
