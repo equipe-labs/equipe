@@ -59,6 +59,10 @@ pub struct RequestTicket {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<TicketId>,
     pub link: Link,
+    /// The delivered ticket this one fixes again (the PM's `fixes` on
+    /// create_ticket): the same problem, back after it was done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixes: Option<TicketId>,
 }
 
 /// Where one part of a request stands — a ticket asked for, with every

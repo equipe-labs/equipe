@@ -99,8 +99,10 @@ impl Runtime {
         let open: Vec<TicketId> = tickets.iter().filter(|t| !t.status.is_closed()).map(|t| t.id).collect();
         let aside = by == rules::EQUIPE;
         self.setting_aside = aside;
+        // A member's stop is on the person's words: its record says so (the cancel itself reads as the person's).
+        let why = (!aside && by != "you").then(|| "pm_on_your_words".to_owned());
         for t in &open {
-            self.cancel(squad, *t, None).await;
+            self.cancel(squad, *t, None, why.clone()).await;
         }
         self.setting_aside = false;
         stop.cancelled = open;
