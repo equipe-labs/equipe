@@ -253,7 +253,14 @@ impl Runtime {
     /// PM's brief and to the person as news, each once until it changes. An
     /// idle squad wakes its PM: nothing else would read its brief.
     async fn self_watch(&mut self, squad: &str, now: u64) {
-        let found = self.health_of(squad, now);
+        let mut found = self.health_of(squad, now);
+        // Ready work that didn't start is started first, on its owner's lane: a PM's own ticket puts the PM on it,
+        // where its work and its hand-in belong. Woken at its desk instead, the PM did a ticket's work off the ticket
+        // and could not hand it in (a hosted team, 2026-12-11).
+        if found.iter().any(|f| matches!(f, Finding::Idle { ready, .. } if *ready > 0)) {
+            self.dispatch(squad).await;
+            found = self.health_of(squad, now);
+        }
         let Some(journal) = self.journal(squad) else { return };
         let mut told = journal.health_told();
         let before = told.clone();

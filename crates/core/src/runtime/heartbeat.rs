@@ -310,12 +310,13 @@ don't ask them in words meanwhile."
 
     async fn hand_to_pm_now(&mut self, squad: &str, pm: SessionId, text: String) {
         self.pm_woken.insert(pm);
-        let about = self.hq(squad).map(|hq| board::project_name(&hq));
         // About several projects: it, and the PM's answer, go in the team chat.
         let tickets = self.tickets(squad);
-        let text = crate::turn_context::for_its_chat(text, self.projects(squad).len(), |id| {
-            tickets.iter().find(|t| t.id == id).and_then(|t| t.app.clone().or_else(|| t.project.as_deref().map(board::project_name)))
-        });
+        let project_of = |id| tickets.iter().find(|t: &&Ticket| t.id == id).and_then(|t| t.app.clone().or_else(|| t.project.as_deref().map(board::project_name)));
+        // About one project's work (its tickets, or tagged `(project …)`): the turn is that project's, so the note
+        // and the PM's answer go to its chat. Else, as before, the squad's home.
+        let about = crate::turn_context::one_project(&text, project_of).or_else(|| self.hq(squad).map(|hq| board::project_name(&hq)));
+        let text = crate::turn_context::for_its_chat(text, self.projects(squad).len(), project_of);
         self.said_about = Some(about);
         self.hand_as_platform(pm, text).await;
         self.said_about = None;

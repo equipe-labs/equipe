@@ -245,6 +245,13 @@ pub fn projects_named(text: &str, ticket_project: impl Fn(equipe_protocol::Ticke
     out
 }
 
+/// The one project `text` is about ([`projects_named`]): `None` when it
+/// names none, or several.
+pub fn one_project(text: &str, ticket_project: impl Fn(equipe_protocol::TicketId) -> Option<String>) -> Option<String> {
+    let named = projects_named(text, ticket_project);
+    if named.len() == 1 { named.into_iter().next() } else { None }
+}
+
 /// `text`, equipe's own note to the PM of a squad with `projects` projects,
 /// with [`TEAM_CHAT_NOTE`] in front when it is about two of them or more.
 pub fn for_its_chat(text: String, projects: usize, ticket_project: impl Fn(equipe_protocol::TicketId) -> Option<String>) -> String {
@@ -360,6 +367,23 @@ pub fn project_tickets(here: &[&Ticket]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hosted team, 2026-12-11: the self-watch's note that a ticket of one
+    /// product didn't start named no project, so it and the PM's turn went to
+    /// the team chat. A note about one project's work is that project's.
+    #[test]
+    fn a_note_about_one_projects_work_is_about_that_project() {
+        let app = |id: equipe_protocol::TicketId| match id {
+            88 => Some("pricing-app".to_owned()),
+            12 => Some("corner-cafe".to_owned()),
+            _ => None,
+        };
+        let idle = "[equipe self-watch] Nothing has run for 1h while 1 tickets wait to be done. 1 are ready but didn't start (T-88 \"Pricing research\" (project pricing-app)): check their owners and the engines.";
+        assert_eq!(one_project(idle, app).as_deref(), Some("pricing-app"));
+        assert_eq!(one_project("T-88 and T-12 wait", app), None, "two projects: the team chat");
+        assert_eq!(one_project("Nothing has run for 1h.", app), None);
+        assert_eq!(one_project("T-5 waits", app), None, "a ticket of no known project");
+    }
 
     /// Team Aman, 2026-11-28: equipe's note to the PM quoted one request with
     /// the screen's hidden `[equipe: project when2meet-evolved-spec. …]` note

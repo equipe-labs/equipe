@@ -117,6 +117,9 @@ pub struct Snapshot {
     /// The person's waiting list ([`crate::importance::waiting_list`]).
     pub waiting: Vec<Waiting>,
     pub repos: Vec<RepoFacts>,
+    /// Tickets nobody asked for, waiting for the person's yes
+    /// ([`crate::scope_gate`]): nothing starts them, whatever their status.
+    pub unasked: BTreeSet<TicketId>,
 }
 
 impl Snapshot {
@@ -134,7 +137,8 @@ impl Snapshot {
             }
         }
         let waiting = crate::importance::waiting_list(&tickets, asks, journal.pm_accepts());
-        Snapshot { now, tickets, last_turn, squad_last_turn, live, bounces, waiting, repos }
+        let unasked = journal.unrequested().into_iter().collect();
+        Snapshot { now, tickets, last_turn, squad_last_turn, live, bounces, waiting, repos, unasked }
     }
 }
 
@@ -146,6 +150,28 @@ pub struct Holder {
     pub status: TicketStatus,
     /// The tickets to do that wait on it.
     pub holds: usize,
+}
+
+/// A ticket to do that nothing started, named with its project so the
+/// note about it can be filed in that project's chat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Unstarted {
+    pub ticket: TicketId,
+    pub title: String,
+    /// Its product's app name, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// It waits for the person's yes ([`crate::scope_gate`]): nobody's
+    /// request is linked to it, so nothing will start it.
+    pub unasked: bool,
+}
+
+impl Unstarted {
+    /// `T-88 "Pricing research" (project hinge)`.
+    fn named(&self) -> String {
+        let project = self.app.as_deref().map(|a| format!(" {}", crate::turn_context::project_tag(a))).unwrap_or_default();
+        format!("T-{} \"{}\"{project}", self.ticket, self.title)
+    }
 }
 
 /// One thing that waited on the person too long.
@@ -164,7 +190,9 @@ pub struct WaitingItem {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Finding {
     Stalled { ticket: TicketId, title: String, member: Option<String>, quiet_secs: u64 },
-    Idle { quiet_secs: u64, todo: usize, waits_on: Vec<Holder>, ready: usize },
+    /// `ready`: how many tickets to do wait on nothing and didn't start;
+    /// `unstarted` names them, and those waiting for the person's yes.
+    Idle { quiet_secs: u64, todo: usize, waits_on: Vec<Holder>, ready: usize, unstarted: Vec<Unstarted> },
     Unpushed { project: String, commits: u32, secs: u64 },
     NotLive { project: String, commits: u32, secs: u64 },
     Waiting { items: Vec<WaitingItem> },
@@ -188,11 +216,12 @@ impl Finding {
     /// what an idle squad waits on, what waits on the person.
     pub fn signature(&self) -> Vec<String> {
         match self {
-            Finding::Idle { waits_on, ready, .. } => {
+            Finding::Idle { waits_on, ready, unstarted, .. } => {
                 let mut s: Vec<String> = waits_on.iter().map(|h| format!("T-{}", h.ticket)).collect();
                 if *ready > 0 {
                     s.push("ready".to_owned());
                 }
+                s.extend(unstarted.iter().filter(|u| u.unasked).map(|u| format!("unasked:T-{}", u.ticket)));
                 s
             }
             Finding::Waiting { items } => items.iter().map(|i| format!("{:?}:{}:{}", i.kind, i.ticket.unwrap_or(0), i.title)).collect(),
@@ -209,14 +238,24 @@ give it to someone else, or cancel it.",
                 span(*quiet_secs),
                 member.as_deref().map(|m| format!(", and {m} is free")).unwrap_or_default()
             ),
-            Finding::Idle { quiet_secs, todo, waits_on, ready } => {
+            Finding::Idle { quiet_secs, todo, waits_on, ready, unstarted } => {
                 let mut line = format!("Nothing has run for {} while {todo} tickets wait to be done.", span(*quiet_secs));
                 if !waits_on.is_empty() {
                     let named: Vec<String> = waits_on.iter().map(|h| format!("T-{} \"{}\" ({}, holds {})", h.ticket, h.title, status_words(h.status), h.holds)).collect();
                     line.push_str(&format!(" They wait on: {}.", named.join("; ")));
                 }
                 if *ready > 0 {
-                    line.push_str(&format!(" {ready} are ready but didn't start: check their owners and the engines."));
+                    let named: Vec<String> = unstarted.iter().filter(|u| !u.unasked).map(Unstarted::named).collect();
+                    let named = if named.is_empty() { String::new() } else { format!(" ({})", named.join("; ")) };
+                    line.push_str(&format!(" {ready} are ready but didn't start{named}: check their owners and the engines."));
+                }
+                let unasked: Vec<String> = unstarted.iter().filter(|u| u.unasked).map(Unstarted::named).collect();
+                if !unasked.is_empty() {
+                    line.push_str(&format!(
+                        " {} wait for the person's yes: no request of theirs is linked, so nothing starts them. If they asked for it, link \
+their request (`update_ticket` with `request`) and it starts; if not, put it to them.",
+                        unasked.join("; ")
+                    ));
                 }
                 line.push_str(" Unblock what you can — reorder, split or drop what waits — and bring what only the person can do to them first.");
                 line
@@ -245,7 +284,7 @@ reshape it, or put the question to the person."
                 Some(m) => words.fill("health.stalled", &[("id", ticket.to_string()), ("title", title.clone()), ("ago", span(*quiet_secs)), ("name", m.clone())]),
                 None => words.fill("health.stalled_unowned", &[("id", ticket.to_string()), ("title", title.clone()), ("ago", span(*quiet_secs))]),
             },
-            Finding::Idle { quiet_secs, todo, waits_on, ready } => {
+            Finding::Idle { quiet_secs, todo, waits_on, ready, .. } => {
                 let mut parts = vec![words.fill("health.idle", &[("ago", span(*quiet_secs)), ("count", todo.to_string())])];
                 if !waits_on.is_empty() {
                     let named: Vec<String> = waits_on.iter().map(|h| format!("T-{} {}", h.ticket, h.title)).collect();
@@ -367,10 +406,15 @@ pub fn idle(s: &Snapshot) -> Option<Finding> {
     let by_id: HashMap<TicketId, &Ticket> = s.tickets.iter().map(|t| (t.id, t)).collect();
     let mut holders: BTreeMap<TicketId, usize> = BTreeMap::new();
     let mut ready = 0;
+    let mut unstarted = Vec::new();
     for t in &todo {
         let roots = holding(t, &by_id);
-        if roots.is_empty() {
+        let unasked = s.unasked.contains(&t.id);
+        if roots.is_empty() && !unasked {
             ready += 1;
+        }
+        if (roots.is_empty() || unasked) && unstarted.len() < NAMED {
+            unstarted.push(Unstarted { ticket: t.id, title: t.title.clone(), app: t.app.clone(), unasked });
         }
         for r in roots {
             *holders.entry(r).or_default() += 1;
@@ -382,7 +426,7 @@ pub fn idle(s: &Snapshot) -> Option<Finding> {
         .collect();
     waits_on.sort_by(|a, b| b.holds.cmp(&a.holds).then(a.ticket.cmp(&b.ticket)));
     waits_on.truncate(NAMED);
-    Some(Finding::Idle { quiet_secs: quiet, todo: todo.len(), waits_on, ready })
+    Some(Finding::Idle { quiet_secs: quiet, todo: todo.len(), waits_on, ready, unstarted })
 }
 
 /// The open tickets, not to do themselves, that `t` waits on through its
@@ -655,7 +699,7 @@ mod tests {
         // Something running: never idle.
         assert_eq!(idle(&f.snapshot(3 * HOUR, Live { any: true, ..Live::default() }, vec![])), None);
         let found = idle(&f.snapshot(2 * HOUR, Live::default(), vec![])).expect("idle");
-        let Finding::Idle { quiet_secs, todo, waits_on, ready } = &found else { panic!("{found:?}") };
+        let Finding::Idle { quiet_secs, todo, waits_on, ready, .. } = &found else { panic!("{found:?}") };
         assert_eq!((*quiet_secs, *todo, *ready), (2 * HOUR, 4, 0));
         assert_eq!(waits_on.iter().map(|h| (h.ticket, h.holds, h.status)).collect::<Vec<_>>(), vec![(sign_in, 3, TicketStatus::Waiting), (review, 1, TicketStatus::Review)]);
         let line = found.pm_line();
@@ -664,6 +708,36 @@ mod tests {
         f.add(ticket("Fix the footer link", TicketStatus::Todo, "frontend"));
         let Some(Finding::Idle { ready, .. }) = idle(&f.snapshot(2 * HOUR, Live::default(), vec![])) else { panic!() };
         assert_eq!(ready, 1);
+    }
+
+    /// A hosted team, 2026-12-11: the PM's own ticket waited for the person's
+    /// yes (nobody's request linked), and the self-watch told the PM, in the
+    /// team chat, that "1 are ready but didn't start" — naming neither the
+    /// ticket nor its project. It names both now, and says what holds it.
+    #[test]
+    fn work_that_didnt_start_is_named_with_its_project_and_what_holds_it() {
+        let f = Fixture::new();
+        let research = f.add(Ticket { app: Some("pricing-app".into()), kind: TicketKind::Task, ..ticket("Pricing research", TicketStatus::Todo, "pm") });
+        f.journal.set_unrequested(research, true).unwrap();
+        f.turn("pm", None, f.at);
+        let found = idle(&f.snapshot(HOUR, Live::default(), vec![])).expect("idle");
+        let Finding::Idle { ready, unstarted, .. } = &found else { panic!("{found:?}") };
+        assert_eq!(*ready, 0, "waiting for the person's yes is not ready");
+        assert_eq!(unstarted, &vec![Unstarted { ticket: research, title: "Pricing research".into(), app: Some("pricing-app".into()), unasked: true }]);
+        let line = found.pm_line();
+        assert!(line.contains(&format!("T-{research} \"Pricing research\" (project pricing-app) wait for the person's yes")), "{line}");
+        assert!(!line.contains("ready but didn't start"), "{line}");
+        assert_eq!(crate::turn_context::one_project(&line, |_| None).as_deref(), Some("pricing-app"), "filed in its project's chat");
+        // Once linked to a request it is ready like any other, and named so.
+        f.journal.set_unrequested(research, false).unwrap();
+        let found = idle(&f.snapshot(HOUR, Live::default(), vec![])).expect("idle");
+        let line = found.pm_line();
+        assert!(line.contains(&format!("1 are ready but didn't start (T-{research} \"Pricing research\" (project pricing-app))")), "{line}");
+        // News of it again: it is no longer the same.
+        assert_ne!(found.signature(), idle(&{
+            f.journal.set_unrequested(research, true).unwrap();
+            f.snapshot(HOUR, Live::default(), vec![])
+        }).unwrap().signature());
     }
 
     #[test]
@@ -721,6 +795,7 @@ mod tests {
             todo: 4,
             waits_on: on.iter().map(|t| Holder { ticket: *t, title: String::new(), status: TicketStatus::Waiting, holds: 1 }).collect(),
             ready: 0,
+            unstarted: vec![],
         };
         let mut told = Told::default();
         assert_eq!(told.fresh(&[stalled.clone(), idle(&[1])]).len(), 2);
