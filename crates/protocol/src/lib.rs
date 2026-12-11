@@ -1115,6 +1115,12 @@ pub enum Command {
         ticket: TicketId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
+        /// Why, as a short plain token ([`TicketCancel::why`]): `equipe`
+        /// (equipe's own check closed it), `stuck` (the team could not get it
+        /// done). Kept on the ticket's record; the platform reads it to give
+        /// back what failed work cost.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
     },
     /// The person puts a ticket of their own on the board, ready (`todo`).
     /// Answered by [`Event::TicketChanged`]; the PM and its owner are told.
@@ -4449,6 +4455,16 @@ pub struct TicketReturns {
 pub struct TicketCancel {
     pub ticket: TicketId,
     pub by: String,
+    /// Why, when the record says (a short plain token): `you` (the person's
+    /// own cancel or stop), `pm_on_your_words` (a member's stop on the
+    /// person's words), `superseded` (a member dropped its own ticket after
+    /// the person's word), `credits` (set aside while credits ran out),
+    /// `obsolete` (held as obsolete, then dropped), `stuck` (dropped after
+    /// equipe stopped it for cost or its turns kept ending with no hand-in),
+    /// `equipe` (equipe's own cancel). None: not known. The platform gives
+    /// back what work cancelled for equipe's reasons cost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// One independent review of a listed ticket's change: who reviewed it, in

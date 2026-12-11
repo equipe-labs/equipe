@@ -1041,6 +1041,7 @@ pub fn start_with(config: Config, seams: Seams) -> (Handle, UnboundedReceiver<Ev
         closing: HashMap::new(),
         closing_git: HashSet::new(),
         cancel_by: HashMap::new(),
+        cancel_why: HashMap::new(),
         gates: HashMap::new(),
         prechecks: HashMap::new(),
         disk: Default::default(),
@@ -2032,6 +2033,10 @@ struct Runtime {
     /// Tickets being cancelled by someone other than the person
     /// (`Command::Cancel`'s `by`): the closing line names them.
     cancel_by: HashMap<(String, TicketId), String>,
+    /// Why a ticket is being cancelled, when its canceller said
+    /// (`Command::Cancel`'s `why`, a member's stop on the person's words):
+    /// written after its closing line ([`crate::journal::CANCEL_WHY`]).
+    cancel_why: HashMap<(String, TicketId), String>,
     /// Accepted work whose project's checks run on its merge before it lands,
     /// by repository: the first of each runs off the loop, the rest wait
     /// their turn (`gate.rs`).
@@ -3476,7 +3481,7 @@ impl Runtime {
                 self.person_acted(&squad);
                 self.requeue(&squad, ticket, &operation, how).await
             }
-            Command::Cancel { squad, ticket, by } => self.cancel(&squad, ticket, by).await,
+            Command::Cancel { squad, ticket, by, why } => self.cancel(&squad, ticket, by, why).await,
             Command::CreateTicket { squad, draft } => self.person_creates(&squad, draft).await,
             Command::StopWork { squad, request, ticket, words, by } => self.person_stops(&squad, request, ticket, &words, crate::stops::by_equipe(by.as_deref())).await,
             Command::LiftStop { squad, stop, by } => self.lift_stop(&squad, stop, crate::stops::by_equipe(by.as_deref())),
@@ -9042,6 +9047,8 @@ todo); or drop it if it's no longer wanted.]"
             }
         };
         let by = by.to_owned();
+        // Why it was cancelled, when its canceller said: after its closing line.
+        let cancel_why = if event == "cancelled" { self.cancel_why.remove(&(squad.clone(), ticket.id)) } else { None };
         // Passed on by the baton: who has it now, for its record; the next member starts a conversation of its own.
         let baton_to = handed_back.as_ref().filter(|(r, _)| *r == turn_end::Reason::Baton).map(|_| ticket.owner.clone().unwrap_or_default());
         // Its pictures saved in its worktree or a temp folder outlast them:
@@ -9058,9 +9065,16 @@ todo); or drop it if it's no longer wanted.]"
             let _ = journal.set_ticket_work(ticket.id, &saved);
             let text = match &baton_to {
                 Some(to) => format!("{to} · {}", summary.as_deref().unwrap_or("")),
+                // equipe's own hand-back says so first: a later cancel of it is `stuck` (journal::ticket_cancels).
+                None if handed_back.as_ref().is_some_and(|(r, _)| *r == turn_end::Reason::NoEnd) => {
+                    format!("{}: {}", crate::journal::NO_END_SAID, summary.as_deref().unwrap_or(""))
+                }
                 None => summary.clone().unwrap_or_default(),
             };
             let _ = journal.ticket_event(ticket.id, &by, event, &text);
+            if let Some(why) = &cancel_why {
+                let _ = journal.cancel_why(ticket.id, "", why);
+            }
             if work.execution_generation > 0 {
                 let state = if how == WorkEnd::Waiting { ExecutionState::Waiting } else { ExecutionState::Stopped };
                 let reason = match how {
@@ -9418,6 +9432,7 @@ with what else waits.]"
         let aside = self.setting_aside && status != TicketStatus::Done;
         // Cancelled by someone other than the person (`Command::Cancel`'s `by`): named, never "You".
         let by = if status == TicketStatus::Done { None } else { self.cancel_by.remove(&(squad.to_owned(), ticket.id)) };
+        let why = if status == TicketStatus::Done { None } else { self.cancel_why.remove(&(squad.to_owned(), ticket.id)) };
         if let Some(journal) = self.journal(squad) {
             let _ = journal.save_ticket(&ticket);
             let _ = journal.set_ticket_work(ticket.id, &TicketWork { worktree: None, ..saved });
@@ -9428,6 +9443,11 @@ with what else waits.]"
             } else {
                 journal.ticket_event(ticket.id, "you", verb, "")
             };
+            if status != TicketStatus::Done
+                && let Some(why) = why
+            {
+                let _ = journal.cancel_why(ticket.id, "", &why);
+            }
         }
         let in_home = status == TicketStatus::Done && ticket.kind.in_home();
         let landed = if in_home { "; its work is in the squad's folder" } else { "" };
@@ -9988,9 +10008,10 @@ It starts when {owner} is free."
         ticket
     }
 
-    async fn cancel(&mut self, squad: &str, ticket: TicketId, by: Option<String>) {
+    async fn cancel(&mut self, squad: &str, ticket: TicketId, by: Option<String>, why: Option<String>) {
         self.drop_design_qa(squad, ticket);
         let by = by.map(|b| b.trim().chars().take(40).collect::<String>()).filter(|b| !b.is_empty());
+        let why = why.map(|w| w.trim().chars().take(24).collect::<String>()).filter(|w| !w.is_empty());
         let Some(found) = self.find_ticket(squad, ticket) else {
             return;
         };
@@ -10003,6 +10024,9 @@ It starts when {owner} is free."
         }
         if let Some(by) = by {
             self.cancel_by.insert((squad.to_owned(), ticket), by);
+        }
+        if let Some(why) = why {
+            self.cancel_why.insert((squad.to_owned(), ticket), why);
         }
         match self.worker_on(squad, ticket) {
             Some(id) => {
@@ -12061,12 +12085,15 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 self.board_touched(id, new_id);
                 // The person's request it serves: theirs to follow without asking.
                 let serves = if idea { None } else { self.ticket_made(&squad, new_id, serving) };
+                // The done work it fixes again, as the PM says (`RequestTicket::fixes`): kept with its request.
+                let fixes_note = if is_pm && !idea { self.fixes_done(&squad, new_id, board::arg_id(&args, "fixes")) } else { String::new() };
                 // The ticket answering the person drives their request: its driver and checklist (`flow`).
                 let flowing = if idea { None } else { self.start_flow(&squad, id, &made, steps) };
                 let mut reply = format!("Created T-{new_id}.");
                 if kind.in_home() {
                     reply = format!("Created T-{new_id} ({}).", kind.label());
                 }
+                reply.push_str(&fixes_note);
                 if equipe_protocol::title::is_long(title) {
                     reply.push_str(&format!(" The title is longer than reads at a glance: {} characters or {} words is the most — shorten it with update_ticket if you can.", equipe_protocol::title::GOOD_CHARS, equipe_protocol::title::GOOD_WORDS));
                 }

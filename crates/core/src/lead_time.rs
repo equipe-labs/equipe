@@ -781,7 +781,7 @@ mod tests {
         let r = summarize(&read(&db, 0, 5000).unwrap(), 0, 5000);
         assert_eq!((r.source, r.requests, r.to_first_merge.median), ("reconstructed", 1, Some(900)));
         crate::requests::create_table(&conn).unwrap();
-        conn.execute_batch("INSERT INTO requests (id, title, words, asked_at) VALUES (1, 'Input box', 'a new input box', 1000); INSERT INTO request_tickets VALUES (1, 1, NULL, 'asked', 1100);").unwrap();
+        conn.execute_batch("INSERT INTO requests (id, title, words, asked_at) VALUES (1, 'Input box', 'a new input box', 1000); INSERT INTO request_tickets (ticket, request, parent, link, at) VALUES (1, 1, NULL, 'asked', 1100);").unwrap();
         let r = summarize(&read(&db, 0, 5000).unwrap(), 0, 5000);
         assert_eq!((r.source, r.requests, r.to_production.median), ("requests", 1, Some(900)));
         drop(conn);

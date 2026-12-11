@@ -243,6 +243,24 @@ impl Runtime {
         Some(format!(" It serves the person's request R-{request} “{title}”: they hear where it stands without asking."))
     }
 
+    /// Ticket `new` fixes done ticket `fixes` again (create_ticket's `fixes`):
+    /// kept on its link to the person's request ([`RequestTicket::fixes`]), so
+    /// the platform can tell a repeated fix. Only a done ticket, other than
+    /// itself, and only when `new` serves a request. A line for the reply.
+    pub(super) fn fixes_done(&mut self, squad: &str, new: TicketId, fixes: Option<TicketId>) -> String {
+        let Some(fixes) = fixes.filter(|f| *f != new) else { return String::new() };
+        let Some(journal) = self.journal(squad) else { return String::new() };
+        match journal.ticket(fixes).ok().flatten() {
+            Some(t) if t.status == TicketStatus::Done => {}
+            Some(_) => return format!(" T-{fixes} isn't done, so it wasn't noted as fixed again."),
+            None => return format!(" There is no T-{fixes}, so nothing was noted as fixed again."),
+        }
+        match journal.requests().set_fixes(new, fixes) {
+            Ok(true) => format!(" Noted: it fixes T-{fixes} again."),
+            _ => String::new(),
+        }
+    }
+
     /// The person put ticket `id` on the board themselves: a request of its
     /// own, its news told in the PM's conversation, where the ticket is told.
     pub(super) fn person_put_on_board(&mut self, squad: &str, id: TicketId, title: &str, owner: Option<&str>) {

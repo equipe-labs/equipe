@@ -930,6 +930,7 @@ pub fn create_table(conn: &Connection) -> rusqlite::Result<()> {
     for column in ["closed_why TEXT", "said INTEGER NOT NULL DEFAULT 0", "surfaced_at INTEGER", "plan_title TEXT"] {
         let _ = conn.execute(&format!("ALTER TABLE requests ADD COLUMN {column}"), []);
     }
+    let _ = conn.execute("ALTER TABLE request_tickets ADD COLUMN fixes INTEGER", []);
     Ok(())
 }
 
@@ -956,7 +957,9 @@ impl Store<'_> {
     pub fn link(&self, request: RequestId, ticket: TicketId, parent: Option<TicketId>, link: Link, at: u64) -> rusqlite::Result<()> {
         let was = self.of_ticket(ticket);
         self.0.execute(
-            "INSERT OR REPLACE INTO request_tickets (ticket, request, parent, link, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            // An upsert, not a replace: a ticket moved to another request keeps what it fixes.
+            "INSERT INTO request_tickets (ticket, request, parent, link, at) VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT (ticket) DO UPDATE SET request = excluded.request, parent = excluded.parent, link = excluded.link, at = excluded.at",
             params![ticket, request as i64, parent, link.code(), at as i64],
         )?;
         if was.is_some_and(|w| w != request) {
@@ -968,6 +971,12 @@ impl Store<'_> {
             self.reopen(request)?;
         }
         Ok(())
+    }
+
+    /// `ticket` (serving a request) fixes delivered ticket `fixes` again
+    /// ([`RequestTicket::fixes`]). False when `ticket` serves no request.
+    pub fn set_fixes(&self, ticket: TicketId, fixes: TicketId) -> rusqlite::Result<bool> {
+        Ok(self.0.execute("UPDATE request_tickets SET fixes = ?2 WHERE ticket = ?1", params![ticket, fixes])? > 0)
     }
 
     /// `ticket` serves no request now, nor does what came of it.
@@ -1049,9 +1058,9 @@ impl Store<'_> {
     }
 
     fn links(&self, request: RequestId) -> Vec<RequestTicket> {
-        let Ok(mut stmt) = self.0.prepare_cached("SELECT ticket, parent, link FROM request_tickets WHERE request = ?1 ORDER BY at, ticket") else { return Vec::new() };
+        let Ok(mut stmt) = self.0.prepare_cached("SELECT ticket, parent, link, fixes FROM request_tickets WHERE request = ?1 ORDER BY at, ticket") else { return Vec::new() };
         stmt.query_map([request as i64], |r| {
-            Ok(RequestTicket { ticket: r.get(0)?, parent: r.get(1)?, link: Link::parse(&r.get::<_, String>(2)?).unwrap_or(Link::Linked) })
+            Ok(RequestTicket { ticket: r.get(0)?, parent: r.get(1)?, link: Link::parse(&r.get::<_, String>(2)?).unwrap_or(Link::Linked), fixes: r.get(3)? })
         })
         .and_then(|rows| rows.collect())
         .unwrap_or_default()
@@ -1246,8 +1255,24 @@ mod tests {
         t
     }
 
+    #[test]
+    fn a_fix_of_done_work_is_kept_on_its_link_and_survives_a_move_to_another_request() {
+        let conn = Connection::open_in_memory().unwrap();
+        create_table(&conn).unwrap();
+        let store = Store(&conn);
+        let a = store.create("Booking", "booking", None, None, 1, false).unwrap();
+        let b = store.create("Calendar again", "calendar", None, None, 2, false).unwrap();
+        store.link(a, 5, None, Link::Asked, 3).unwrap();
+        assert!(store.set_fixes(5, 2).unwrap());
+        assert!(!store.set_fixes(6, 2).unwrap(), "a ticket serving no request keeps nothing");
+        assert_eq!(store.get(a).unwrap().tickets[0].fixes, Some(2));
+        store.link(b, 5, None, Link::Linked, 4).unwrap();
+        let moved = &store.get(b).unwrap().tickets[0];
+        assert_eq!((moved.link, moved.fixes), (Link::Linked, Some(2)));
+    }
+
     fn link(ticket: TicketId, parent: Option<TicketId>, link: Link) -> RequestTicket {
-        RequestTicket { ticket, parent, link }
+        RequestTicket { ticket, parent, link, fixes: None }
     }
 
     /// The owner's morning: the composer's spec and its build, a licence

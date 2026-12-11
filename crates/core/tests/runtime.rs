@@ -8250,7 +8250,7 @@ async fn a_run_whose_ticket_is_cancelled_by_any_path_is_stopped_and_its_session_
     let run = run_in(&until(&mut events, |e| matches!(e, Event::WorkStarted { .. })).await, 2);
 
     // The person's cancel stops it at once.
-    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1, by: None });
+    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1, by: None, why: None });
     let seen = until(&mut events, |e| matches!(e, Event::SessionClosed { session } if *session == run)).await;
     assert!(seen.iter().any(|e| matches!(e, Event::WorkEnded { ticket: 1, .. })), "{seen:#?}");
 
@@ -8331,7 +8331,7 @@ async fn a_reviews_copy_goes_when_its_review_is_over_and_an_open_reviews_stays()
     assert!(std::fs::symlink_metadata(&leftover).is_err(), "a closed review's copy left on disk goes at start");
 
     // A review cancelled: its copy goes; the other review's stays, and so does a folder equipe didn't make.
-    handle.send(Command::Cancel { squad: "acme".into(), ticket: 2, by: None });
+    handle.send(Command::Cancel { squad: "acme".into(), ticket: 2, by: None, why: None });
     until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 2 && ticket.status == TicketStatus::Cancelled)).await;
     for _ in 0..200 {
         if std::fs::symlink_metadata(&cancelled).is_err() {
@@ -8357,7 +8357,7 @@ async fn a_cancel_by_equipe_is_never_said_as_the_persons() {
     until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
 
     // A host's operator cancels a ticket under way: the line names equipe, never "You".
-    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1, by: Some("equipe".into()) });
+    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1, by: Some("equipe".into()), why: None });
     let seen = until(&mut events, |e| matches!(e, Event::WorkEnded { ticket: 1, .. })).await;
     let seen = [seen, within(&mut events, 300).await].concat();
     let notices: Vec<&String> = seen.iter().filter_map(|e| if let Event::Notice { text, .. } = e { Some(text) } else { None }).collect();
@@ -8365,6 +8365,26 @@ async fn a_cancel_by_equipe_is_never_said_as_the_persons() {
     assert!(!notices.iter().any(|t| t.contains("You cancelled")), "{notices:#?}");
     let journal = Journal::for_squad(&home, "acme").unwrap();
     assert!(journal.ticket_history(1).unwrap().iter().any(|(by, kind, _)| by == "equipe" && kind == "cancelled"), "{:#?}", journal.ticket_history(1).unwrap());
+    // The snapshot says who and why, for the platform (it gives back what work cancelled by equipe cost).
+    let snap = handle.snapshot("acme").await;
+    assert_eq!(snap.cancels, [equipe_core::protocol::TicketCancel { ticket: 1, by: "equipe".into(), why: Some("equipe".into()) }]);
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_cancel_says_why_when_its_canceller_does() {
+    let repo = repo();
+    let home = squad_home(&[&repo]);
+    let (claude, _recorded) = recording_claude(&format!("case \"$*\" in *\"You're on T-\"*) exec sleep 30;; esac\n{}", answering("ok")));
+    let (handle, mut events) = runtime::start(Config { persist: true, ..with_tools(&claude, &home) });
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+    put_on_board(&handle, "Hero", "frontend", &[]).await;
+    until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
+    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1, by: Some("equipe".into()), why: Some("stuck".into()) });
+    until(&mut events, |e| matches!(e, Event::WorkEnded { ticket: 1, .. })).await;
+    let snap = handle.snapshot("acme").await;
+    assert_eq!(snap.cancels, [equipe_core::protocol::TicketCancel { ticket: 1, by: "equipe".into(), why: Some("stuck".into()) }]);
     handle.shutdown().await;
 }
 
