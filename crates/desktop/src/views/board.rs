@@ -831,7 +831,7 @@ impl Shell {
                 let Some(t) = self.model.tickets.iter().find(|t| t.id == id).cloned() else { return };
                 match t.status {
                     TicketStatus::Proposed | TicketStatus::Idea => {
-                        let command = Command::Cancel { squad: self.model.squad.clone(), ticket: id, by: None };
+                        let command = Command::Cancel { squad: self.model.squad.clone(), ticket: id, by: None, why: None };
                         self.hold(id, t!("board.toast_drop", id = id), vec![command], cx);
                     }
                     TicketStatus::Done | TicketStatus::Cancelled => {}
@@ -870,7 +870,7 @@ impl Shell {
         if !self.can_act() {
             return;
         }
-        let command = Command::Cancel { squad: self.model.squad.clone(), ticket: id, by: None };
+        let command = Command::Cancel { squad: self.model.squad.clone(), ticket: id, by: None, why: None };
         self.hold(id, t!("board.toast_cancel", id = id), vec![command], cx);
     }
 
@@ -918,7 +918,7 @@ impl Shell {
                     self.land(&t, way, cx);
                 }
             } else if !t.status.is_closed() {
-                let command = Command::Cancel { squad: self.model.squad.clone(), ticket: id, by: None };
+                let command = Command::Cancel { squad: self.model.squad.clone(), ticket: id, by: None, why: None };
                 self.hold(id, t!("board.toast_cancel", id = id), vec![command], cx);
             }
         }

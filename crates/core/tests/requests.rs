@@ -375,7 +375,7 @@ async fn a_ticket_the_person_puts_on_the_board_is_a_request_told_in_the_pms_conv
     assert_eq!(listed.len(), 1);
     assert_eq!((listed[0].title.as_str(), listed[0].session), ("Fix the footer links", Some(1)));
     // Dropped: all of it is finished, and that is told once.
-    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1, by: None });
+    handle.send(Command::Cancel { squad: "acme".into(), ticket: 1, by: None, why: None });
     until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::Cancelled)).await;
     tokio::time::sleep(Duration::from_millis(1_100)).await;
     drain(&mut events);
@@ -415,6 +415,8 @@ async fn a_stopped_kind_of_work_is_cancelled_and_turned_away_until_the_person_li
     assert_eq!(stops[0].cancelled, [1, 2]);
     let board = handle.snapshot("acme").await;
     assert!(board.tickets.iter().filter(|t| t.id <= 2).all(|t| t.status == TicketStatus::Cancelled), "{:?}", board.tickets);
+    // The person's stop, for the platform: theirs, never given back.
+    assert!(board.cancels.iter().filter(|c| c.ticket <= 2).all(|c| c.by == "you" && c.why.as_deref() == Some("you")), "{:?}", board.cancels);
     // The PM's one-line turn about the stop (its prompt carries the request's words, LONG here) is let go.
     assert!(seen.iter().any(|e| matches!(e, Event::SystemMessage { session: 1, text, .. } if text.starts_with("[Stopped by the person]"))), "{seen:#?}");
     handle.send(Command::Interrupt { session: 1 });
@@ -542,6 +544,8 @@ async fn equipe_setting_work_aside_while_credits_ran_out_is_never_shown_as_the_p
     let board = handle.snapshot("acme").await;
     assert_eq!(board.tickets[0].status, TicketStatus::Cancelled);
     assert_eq!(board.stops[0].by, "equipe");
+    // Set aside for the credits: never a failure, for the platform.
+    assert_eq!(board.cancels.iter().map(|c| (c.ticket, c.by.as_str(), c.why.as_deref())).collect::<Vec<_>>(), [(1, "credits", Some("credits"))]);
     let stop = board.stops[0].id;
 
     // Back when the person writes: equipe's own undo, said as such.
