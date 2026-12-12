@@ -420,6 +420,8 @@ pub(super) struct ToolsFor<'a> {
     pub pm: bool,
     /// QA or security on its review.
     pub reviewer: bool,
+    /// A read-only helper's review run (`crate::helper_agents`): no tool that edits files.
+    pub helper: bool,
     pub equipe_binary: Option<&'a Path>,
 }
 
@@ -492,6 +494,10 @@ pub(super) fn claude_tools(t: ToolsFor) -> ClaudeTools {
         allowed.extend(crate::review_gate::REVIEWER_FETCH.iter().map(|r| (*r).to_owned()));
         blocked.extend(crate::review_gate::reviewer_blocked(MCP_SERVER));
     }
+    // A read-only helper never has a tool that edits: left out of its run altogether, on every launch.
+    if t.helper {
+        blocked.extend(crate::helper_agents::NO_WRITE_TOOLS.iter().map(|t| (*t).to_owned()));
+    }
     // Tools a member never uses are left out of its prompt: every call resends their descriptions.
     if t.member_rules {
         blocked.extend(cost_levers::UNUSED_TOOLS.iter().map(|t| (*t).to_owned()));
@@ -533,6 +539,7 @@ mod tests {
             skill_plugin: None,
             pm: false,
             reviewer: false,
+            helper: false,
             equipe_binary: None,
         }
     }
@@ -822,6 +829,20 @@ mod tests {
         }
         let builder = claude_tools(tools(Mode::Auto));
         assert!(!builder.blocked.iter().any(|b| b == "Bash(git commit:*)"));
+    }
+
+    #[test]
+    fn a_read_only_helper_has_no_tool_that_edits_and_a_member_reviewer_keeps_its_own() {
+        let helper = claude_tools(ToolsFor { reviewer: true, helper: true, ..tools(Mode::Auto) });
+        for tool in ["Edit", "Write", "MultiEdit", "NotebookEdit"] {
+            assert!(helper.blocked.iter().any(|b| b == tool), "{tool}");
+        }
+        for refused in crate::review_gate::reviewer_blocked(MCP_SERVER) {
+            assert!(helper.blocked.contains(&refused), "{refused}");
+        }
+        // With one writing agent off nothing changes: a member reviewer's tools are what they were.
+        let member = claude_tools(ToolsFor { reviewer: true, ..tools(Mode::Auto) });
+        assert!(!member.blocked.iter().any(|b| b == "Edit" || b == "Write" || b == "MultiEdit"), "{:?}", member.blocked);
     }
 
     #[test]

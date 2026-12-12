@@ -35,9 +35,18 @@ pub(super) enum JudgeState {
 }
 
 impl Runtime {
-    /// Whether `squad` has a member reviewing as `reviewer`.
+    /// Whether `squad` has someone to review as `reviewer`: a member in that role — or, with one writing agent on
+    /// (`crate::helper_agents::wanted`), always: the review runs as a read-only helper in its builder's lanes.
     fn has_reviewer(&self, squad: &str, reviewer: Reviewer) -> bool {
-        self.team(squad).iter().any(|(_, _, role)| roles::canonical(role) == reviewer.role())
+        crate::helper_agents::wanted() || self.team(squad).iter().any(|(_, _, role)| roles::canonical(role) == reviewer.role())
+    }
+
+    /// Whether review ticket `review` is a read-only helper's (`crate::helper_agents::is_helper_review`), and which.
+    pub(super) fn helper_review(&self, squad: &str, review: TicketId) -> Option<Reviewer> {
+        let journal = self.journals.get(squad)?;
+        let reviewer = Reviewer::parse(&journal.independent_review(review)?.reviewer)?;
+        let ticket = journal.ticket(review).ok().flatten()?;
+        crate::helper_agents::is_helper_review(&ticket, reviewer).then_some(reviewer)
     }
 
     /// Whether `squad` works with equipe's platform (a cloud team): `qa_check` is there.
@@ -361,9 +370,13 @@ impl Runtime {
         }
     }
 
-    /// Review tickets for `who`, round `round`, on `builder`: `true` when any was made.
+    /// Review tickets for `who`, round `round`, on `builder`: `true` when any was made. With one writing agent on
+    /// (`crate::helper_agents::wanted`) and the builder a member of the squad, each is a read-only helper's: held by
+    /// the builder by name, so it runs as one of its lanes (a fresh conversation, read only), never a QA or security
+    /// member's. Off, each goes to its reviewing role, as it always did.
     fn start_reviews(&mut self, squad: &str, builder: &Ticket, who: &[Reviewer], round: u32) -> bool {
         let engineer = builder.assignee.clone().or_else(|| builder.owner.clone()).unwrap_or_default();
+        let helpers = crate::helper_agents::wanted() && !engineer.is_empty() && self.team(squad).iter().any(|(_, name, _)| *name == engineer);
         let platform = self.on_platform(squad);
         let worktree = builder.worktree.as_ref().map(|w| w.to_string_lossy().into_owned());
         let previous: Vec<String> = self
@@ -401,7 +414,7 @@ impl Runtime {
                 body,
                 status: TicketStatus::Todo,
                 kind: TicketKind::Task,
-                owner: Some(reviewer.role().to_owned()),
+                owner: Some(if helpers { engineer.clone() } else { reviewer.role().to_owned() }),
                 assignee: None,
                 project: builder.project.clone(),
                 depends_on: Vec::new(),
@@ -418,7 +431,7 @@ impl Runtime {
                 created_by: "equipe".to_owned(),
                 note: None,
                 asks: Vec::new(),
-                label: None,
+                label: helpers.then_some(crate::helper_agents::LABEL),
                 remaining: Vec::new(),
                 images: Vec::new(),
                 updated_at: None,
@@ -460,7 +473,8 @@ impl Runtime {
             if let Some(request) = journal.requests().of_ticket(builder.id) {
                 let _ = journal.requests().link(request, id, Some(builder.id), equipe_protocol::requests::Link::Check, now_secs());
             }
-            let _ = journal.ticket_event(id, "equipe", "created", &format!("{} of T-{}, round {round}", reviewer.what(), builder.id));
+            let by = if helpers { " (a read-only helper in its builder's lanes)" } else { "" };
+            let _ = journal.ticket_event(id, "equipe", "created", &format!("{} of T-{}, round {round}{by}", reviewer.what(), builder.id));
             let _ = journal.ticket_event(builder.id, "equipe", "review asked", &format!("{} on T-{id}, round {round}", reviewer.what()));
             let made_ticket = journal.ticket(id).ok().flatten().unwrap_or(Ticket { id, ..review });
             self.publish(Event::TicketChanged { squad: squad.to_owned(), ticket: made_ticket });
@@ -541,6 +555,8 @@ impl Runtime {
         let journal = self.journal(squad)?;
         let row = journal.independent_review(review.id)?;
         let reviewer = Reviewer::parse(&row.reviewer)?;
+        // A helper's verdict is said as the check's, not as its builder's own (the helper runs under its name).
+        let helper = crate::helper_agents::is_helper_review(review, reviewer);
         let word = if verdict.passed { "pass" } else { "changes" };
         let _ = journal.set_independent_verdict(review.id, word, &verdict.findings, by);
         let mut checked = journal.ticket(row.ticket).ok().flatten()?;
@@ -550,7 +566,7 @@ impl Runtime {
         if !verdict.passed && checked.status == TicketStatus::Review {
             checked.owner = checked.assignee.take().or(checked.owner);
             checked.status = TicketStatus::Todo;
-            checked.note = Some(review_gate::sent_back_note(reviewer, by, findings));
+            checked.note = Some(review_gate::sent_back_note(reviewer, if helper { "a read-only helper" } else { by }, findings));
             checked.images.clear();
             let _ = journal.save_ticket(&checked);
             let _ = journal.ticket_event(checked.id, by, "review: changes", findings);
