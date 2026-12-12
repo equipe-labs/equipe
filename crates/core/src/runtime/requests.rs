@@ -69,9 +69,12 @@ impl Runtime {
         }
         let Some(text) = persons_words(text) else { return };
         let now = now_secs();
-        let asks_after = !rules::asked_after(text, &self.requests_in(&squad, session)).is_empty();
+        // Read by their own words only: the hidden note under them (`[equipe: project …]`) shares a term with
+        // nearly any open request, and turned a new question into "asking after" one.
+        let theirs = rules::own_words(text);
+        let asks_after = !rules::asked_after(theirs, &self.requests_in(&squad, session)).is_empty();
         // "ok", "thanks!", an emoji: heard, but nothing to put on the board — no request for the PM to close.
-        if !asks_after && !rules::small_talk(text) {
+        if !asks_after && !rules::small_talk(theirs) {
             self.record_request(&squad, session, text, now);
         }
         let said = self.person_said.entry(session).or_insert_with(|| Said { text: String::new(), at: now, last: (String::new(), now) });
@@ -100,6 +103,44 @@ impl Runtime {
             Err(err) => {
                 crate::daemon_log!("equipe: {squad}: what the person asked {name} wasn't kept as a request: {err}");
                 None
+            }
+        }
+    }
+
+    /// Before a ticket is put on the board from session `id` at its member's
+    /// desk with no request of the person's for it to serve: their latest
+    /// words to that member, heard as asking after an older request
+    /// ([`rules::asked_after`]) and said within [`rules::ASKED_WITHIN`], are
+    /// kept as the request now — work made in answer to them is what they
+    /// asked for. A hosted team, 2026-12-11: "research my questions" shared a
+    /// filler word with a request from hours before, so it was never kept;
+    /// the PM's ticket for it waited as work nobody asked for, and never ran.
+    pub(super) fn hear_unheard_ask(&mut self, squad: &str, id: SessionId) {
+        if self.sessions.get(&id).is_none_or(|s| s.work.is_some() || s.member.is_none()) {
+            return;
+        }
+        let now = now_secs();
+        // One asked lately is what the ticket serves (`serving`): nothing to hear again.
+        if self.answerable(squad, id, now).iter().any(|(_, recent)| *recent) {
+            return;
+        }
+        let member = self.member_session(id);
+        let latest = self
+            .person_said
+            .iter()
+            .filter(|(at, said)| self.member_session(**at) == member && !said.last.0.is_empty() && said.last.0 != said.text)
+            .filter(|(_, said)| now.saturating_sub(said.last.1) <= rules::ASKED_WITHIN)
+            .max_by_key(|(_, said)| said.last.1)
+            .map(|(at, said)| (*at, said.last.clone()));
+        let Some((session, (text, at))) = latest else { return };
+        if rules::small_talk(rules::own_words(&text)) {
+            return;
+        }
+        if self.record_request(squad, session, &text, at).is_some() {
+            crate::daemon_log!("equipe: {squad}: the person's words heard as asking after a request are kept as one: work was made in answer");
+            if let Some(said) = self.person_said.get_mut(&session) {
+                said.text = text;
+                said.at = at;
             }
         }
     }

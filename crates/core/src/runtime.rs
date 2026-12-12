@@ -11892,6 +11892,9 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 // The person's request it serves, when the member names one — and which it serves:
                 // whenever more than one of theirs could be it, the member is asked to name it.
                 let named_request = self.request_arg(&squad, &args)?;
+                if !idea && named_request.is_none() {
+                    self.hear_unheard_ask(&squad, id);
+                }
                 let serving = if idea { None } else { self.serving(&squad, id, named_request)? };
                 // Work that names a ticket of one of the person's requests (its design QA's polish: "the polish from
                 // T-17") is part of that request, not work nobody asked for: at o1path (2026-11-26) three small layout
@@ -12066,6 +12069,13 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                         None => self.app_for(&squad, None, working),
                     },
                 };
+                // A task for one product (made from the team's home, say) is about that product's project when the
+                // squad has one of that name: its run, and what it says, are then that project's, not the home's.
+                if ticket.project.is_none()
+                    && let Some(app) = ticket.app.as_deref()
+                {
+                    ticket.project = board::resolve_project(app, &projects);
+                }
                 let journal = self.journal(&squad).ok_or("The board can't be opened.")?;
                 let new_id = journal.create_ticket(&ticket).map_err(|e| e.to_string())?;
                 let _ = journal.ticket_event(new_id, &member, "created", title);
@@ -12221,7 +12231,19 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 }
                 // Put with one of the person's requests: whatever its status.
                 if let Some(request) = self.request_arg(&squad, &args)? {
+                    // A proposal nobody asked for, now serving the person's request (their yes): taken on, it starts.
+                    let gated = self.journal(&squad).is_some_and(|j| j.unrequested().contains(&ticket_id))
+                        && self.find_ticket(&squad, ticket_id).is_some_and(|t| t.status == TicketStatus::Proposed);
                     self.link_to_request(&squad, ticket_id, request)?;
+                    if gated && request != crate::requests::NO_REQUEST
+                        && let Some(journal) = self.journal(&squad)
+                        && let Some(mut ticket) = journal.ticket(ticket_id).ok().flatten()
+                    {
+                        ticket.status = TicketStatus::Todo;
+                        journal.save_ticket(&ticket).map_err(|e| e.to_string())?;
+                        let _ = journal.set_unrequested(ticket_id, false);
+                        self.publish(Event::TicketChanged { squad: squad.clone(), ticket });
+                    }
                     let other = args.as_object().is_some_and(|o| o.keys().any(|k| k != "id" && k != "request"));
                     if !other {
                         return Ok(format!("T-{ticket_id} now serves the person's request R-{request}."));
@@ -12239,6 +12261,22 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 if !matches!(ticket.status, TicketStatus::Proposed | TicketStatus::Idea | TicketStatus::Todo | TicketStatus::Waiting) {
                     return Err(board::locked_ticket(&ticket, &args));
                 }
+                // Work nobody asked for (`scope_gate`) starts only once it serves one of the person's requests. Set to todo
+                // without one it never started, and the PM was told only "Updated": it promised the person work that
+                // never ran (a hosted team, 2026-12-11). It joins the request its conversation answers, or stays a
+                // proposal and the PM hears why.
+                if board::arg_str(&args, "status") == Some("todo")
+                    && ticket.status == TicketStatus::Proposed
+                    && journal.unrequested().contains(&ticket_id)
+                    && journal.requests().of_ticket(ticket_id).is_none()
+                {
+                    self.hear_unheard_ask(&squad, id);
+                    match self.serving(&squad, id, None)? {
+                        Some((request, _, _)) => self.link_to_request(&squad, ticket_id, request)?,
+                        None => return Err(crate::scope_gate::still_proposed(ticket_id)),
+                    }
+                }
+                let journal = self.journal(&squad).ok_or("The board can't be opened.")?;
                 if let Some(title) = board::arg_str(&args, "title").map(str::trim).filter(|t| *t != ticket.title) {
                     glance::check_title_call(lang, board::UPDATE_TICKET, title, &args)?;
                     // The old one stays in its history.
