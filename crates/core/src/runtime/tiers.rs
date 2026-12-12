@@ -24,7 +24,8 @@ impl Runtime {
         let design_qa = batch.is_some() || self.checked_by(squad, ticket.id).is_some();
         let choice = self.journal(squad).map(Journal::model_choice).unwrap_or_default();
         let (name, mut role, engine) = self.sessions.get(&id).and_then(|s| s.member.as_ref().map(|m| (m.name.clone(), m.role.clone(), s.engine)))?;
-        // A read-only helper's review, picked as its reviewing role's would be, which never edits (`crate::helper_agents`).
+        // A read-only helper's review, picked as a member's review of its role would be: that role, no edits, and not its
+        // check label (a member's review carries none) (`crate::helper_agents`).
         let helper = self.helper_review(squad, ticket.id);
         if let Some(reviewer) = helper {
             role = reviewer.role().to_owned();
@@ -49,7 +50,7 @@ impl Runtime {
         };
         let catalog: Vec<rules::Offer<'_>> = infos.iter().map(|m| rules::Offer { id: &m.id, efforts: &m.efforts, default_effort: m.default_effort.as_deref() }).collect();
         let member = rules::Member { engine: s.engine, model: s.model.as_deref(), effort: effort.as_deref(), catalog: &catalog, person };
-        let work = rules::Work { role: &role, kind: ticket.kind, title: &ticket.title, body: &ticket.body, label: ticket.label, design_qa, qa_tier, edits: s.edits() && helper.is_none(), hosted, direct: hosted && crate::cost_levers::direct(), cheap: hosted && crate::cost_levers::cheap_builder() };
+        let work = rules::Work { role: &role, kind: ticket.kind, title: &ticket.title, body: &ticket.body, label: if helper.is_some() { None } else { ticket.label }, design_qa, qa_tier, edits: s.edits() && helper.is_none(), hosted, direct: hosted && crate::cost_levers::direct(), cheap: hosted && crate::cost_levers::cheap_builder() };
         let rule = rules::rule(&work);
         Some(rules::choose(ticket.model.as_ref(), rule.as_ref(), &member, choice))
     }

@@ -5138,13 +5138,13 @@ runbooks and reports live there, and work across the projects or on running them
             .expect("some name is free")
     }
 
-    /// The members of `squad`, in the order they joined: `(joined, name, role)`.
     /// The check session `id` runs, when it is a read-only helper's review run (`crate::helper_agents`).
     fn helper_of(&self, id: SessionId) -> Option<crate::review_gate::Reviewer> {
         let s = self.sessions.get(&id)?;
         self.helper_review(s.squad.as_deref()?, s.work.as_ref()?.ticket)
     }
 
+    /// The members of `squad`, in the order they joined: `(joined, name, role)`.
     fn team(&self, squad: &str) -> Vec<(u64, String, String)> {
         let mut members: Vec<(u64, String, String)> = self
             .sessions

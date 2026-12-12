@@ -908,6 +908,18 @@ mod tests {
     }
 
     #[test]
+    fn one_writer_is_its_own_switch_tags_its_helpers_and_keeps_explore_and_plan_on_a_builders_lane() {
+        assert_eq!((Lever::OneWriter.code(), Lever::OneWriter.env(), Lever::OneWriter.file()), ("one_writer", "EQUIPE_ONE_WRITER", ".equipe-one-writer"));
+        assert_eq!(helper_header("security"), "x-equipe-helper: security");
+        assert_eq!(helper_header("qa; rm"), "x-equipe-helper: qarm", "a plain token only");
+        let lane = one_writer_lane_env();
+        assert!(!lane.iter().any(|(k, _)| k == NO_EXPLORE_PLAN), "{lane:?}");
+        assert_eq!(lane.len(), direct_lane_env().len() - 1, "everything else of a direct lane stays");
+        assert!(direct_lane_env().iter().any(|(k, _)| k == NO_EXPLORE_PLAN), "off: as it always was");
+        assert_eq!(lever_header(&[Lever::OneWriter]).as_deref(), Some("x-equipe-lever: one_writer"));
+    }
+
+    #[test]
     fn lean_is_its_own_switch_per_role_and_only_the_pm_desk_and_qa_tickets_are_eligible() {
         assert_eq!((Lever::LeanPm.code(), Lever::LeanPm.env(), Lever::LeanPm.file()), ("lean_pm", "EQUIPE_LEAN_PM", ".equipe-lean-pm"));
         assert_eq!((Lever::LeanQa.code(), Lever::LeanQa.env(), Lever::LeanQa.file()), ("lean_qa", "EQUIPE_LEAN_QA", ".equipe-lean-qa"));
