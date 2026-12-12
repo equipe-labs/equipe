@@ -635,9 +635,10 @@ async fn work_nobody_asked_for_is_proposed_with_its_cost_and_starts_only_after_t
     // The designer opens the design setup by itself: proposed with its cost, never started.
     let setup = tool(&handle, "designer", "create_ticket", json!({ "title": "Design setup: brand brief", "body": "-", "owner": "designer", "label": "design" })).await;
     assert!(!setup.is_error && setup.text.contains("Proposed T-1, not started: nobody asked for it") && setup.text.contains("about $"), "{setup:?}");
-    // The PM can't wave it through: set to todo, it still waits for the person.
+    // The PM can't wave it through: set to todo, it stays a proposal and the PM is told why — never "Updated".
     let pushed = tool(&handle, "pm", "update_ticket", json!({ "id": 1, "status": "todo" })).await;
-    assert!(!pushed.is_error, "{pushed:?}");
+    assert!(pushed.is_error && pushed.text.contains("T-1 stays a proposal, not started"), "{pushed:?}");
+    assert_eq!(handle.snapshot("acme").await.tickets.iter().find(|t| t.id == 1).map(|t| t.status), Some(TicketStatus::Proposed));
     tokio::time::sleep(Duration::from_millis(1_200)).await;
     assert!(!drain(&mut events).iter().any(|e| matches!(e, Event::WorkStarted { ticket: 1, .. })), "nothing nobody asked for starts");
 
@@ -1000,5 +1001,54 @@ async fn on_a_squad_running_on_its_own_a_platform_deploy_its_policy_lets_go_ahea
     until(&mut events, |e| matches!(e, Event::AutonomyChanged { state, .. } if state.policy.deploy == Level::Ask)).await;
     assert_eq!(person_asked(&handle, &mut events, deploy).await.err(), Some(Kind::Deploy), "deploys ask the person");
     assert_eq!(person_asked(&handle, &mut events, by_tool).await.err(), Some(Kind::Deploy), "deploys ask the person");
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_pms_own_ticket_for_a_question_heard_as_asking_after_an_old_request_starts_at_once_and_is_handed_in() {
+    // A hosted team, 2026-12-11: in a product's chat the person asked the PM to research two questions. Their words
+    // shared a term with a request from hours before, so they were heard as asking after it and kept as no request;
+    // the PM's own research ticket then served none, waited as work nobody asked for, and the PM's "todo" left it
+    // there while telling it only "Updated". Nothing ran; the self-watch woke the PM an hour later off the ticket,
+    // it did the work at its desk, and its hand-in failed: "You're not on a ticket".
+    // SAFETY: as above.
+    unsafe { std::env::set_var("EQUIPE_REQUEST_SETTLE", "0") };
+    use equipe_core::protocol::autonomy::Autonomy;
+    let repo = repo();
+    let home = scratch("home");
+    squads::create(&home, "acme", &repo).unwrap();
+    // The older request, asked three hours ago in the PM's conversation and covered by its ticket.
+    {
+        let journal = equipe_core::journal::Journal::for_squad(&home, "acme").unwrap();
+        let build: equipe_core::protocol::Ticket = serde_json::from_value(json!({ "id": 0, "title": "Build the booking page", "body": "-", "status": "todo", "depends_on": [], "created_by": "pm", "owner": "frontend" })).unwrap();
+        let build = journal.create_ticket(&build).unwrap();
+        let then = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() - 3 * 3600;
+        let words = "Make the booking page in English";
+        let old = journal.requests().create(words, words, Some(1), Some("pm"), then, true).unwrap();
+        journal.requests().link(old, build, None, Link::Linked, then).unwrap();
+    }
+    let (claude, _calls) = recording_claude();
+    let (handle, mut events) = runtime::start(config(&claude, &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    handle.send(Command::SetAutonomyMode { squad: "acme".into(), mode: Autonomy::Full });
+    until(&mut events, |e| matches!(e, Event::AutonomyChanged { state, .. } if state.mode == Autonomy::Full)).await;
+
+    // The question shares "booking" with the old request: heard as asking after it, so not kept as one yet.
+    handle.send(Command::Submit { session: 1, text: "How would the booking review work? Is $39 a fair price? Research my questions and tell me.\n(LONG)".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::UserMessage { session: 1, .. })).await;
+    assert_eq!(requests(&handle).await.len(), 1, "asking after the old one, by its words alone");
+
+    // The PM puts its own research on the board: work made in answer to their words is what they asked for.
+    let made = tool(&handle, "pm", "create_ticket", json!({ "title": "Research the booking review and its price", "body": "Answer both questions. SLOW", "owner": "pm", "kind": "task" })).await;
+    assert!(!made.is_error && !made.text.contains("Proposed") && made.text.contains("R-2"), "{made:?}");
+    // It starts at once, as a run of the PM's: the PM is on the ticket.
+    let started = until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 2, .. })).await;
+    assert!(!started.is_empty());
+    let snapshot = handle.snapshot("acme").await;
+    assert!(snapshot.sessions.iter().any(|s| s.run.is_some_and(|r| r.ticket == 2)), "a run of the PM's holds T-2");
+    // And the PM finishes it there: its hand-in is taken, and the ticket leaves todo.
+    let handed = tool_on(&handle, "pm", 2, "submit_for_review", json!({ "summary": "Both questions answered with sources.", "changes_screens": false })).await;
+    assert!(!handed.is_error, "{handed:?}");
+    until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 2 && matches!(ticket.status, TicketStatus::Review | TicketStatus::Done))).await;
     handle.shutdown().await;
 }

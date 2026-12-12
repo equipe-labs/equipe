@@ -129,6 +129,16 @@ pub fn gated(a: &Ask<'_>) -> bool {
     !(fix && (broken || a.estimate < TINY_USD))
 }
 
+/// What the PM is told when it sets a proposal nobody asked for to todo and no
+/// request of the person's is there for it to serve: it stays a proposal.
+pub fn still_proposed(id: u32) -> String {
+    format!(
+        "T-{id} stays a proposal, not started: it serves none of the person's requests, so as todo nothing would ever start it. \
+If the person asked for it, set it to todo again with `request` (their R-number) and it starts at once; if not, put it to them in \
+one plain line. Never tell them it has started before it has."
+    )
+}
+
 /// What its member is told.
 pub fn reply(id: u32, usd: f64) -> String {
     format!(

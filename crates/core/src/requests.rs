@@ -119,8 +119,14 @@ pub fn mentioned(text: &str) -> Vec<TicketId> {
 /// to the PM, a project note filed that whole note, and the PM's answer, in
 /// that project's chat (Team Aman, 2026-11-28).
 pub fn words_line(words: &str) -> String {
-    let theirs = words.find("[equipe:").map_or(words, |at| &words[..at]);
+    let theirs = own_words(words);
     cut(&theirs.split_whitespace().collect::<Vec<_>>().join(" "), WORDS_CHARS)
+}
+
+/// The person's own words of `words`: what comes before a hidden note equipe
+/// added under them (`[equipe: project …]`), which is never theirs.
+pub fn own_words(words: &str) -> &str {
+    words.find("[equipe:").map_or(words, |at| &words[..at]).trim_end()
 }
 
 /// `text`, at most `max` characters, `…` where it was cut.
