@@ -140,10 +140,39 @@ platform's report can tell it fired and what those calls cost.
 | Earlier compaction | `early_compact` | `~/.equipe-early-compact` | `EQUIPE_EARLY_COMPACT` | A builder's or reviewer's lane compacts its conversation at 100k tokens (`CLAUDE_CODE_AUTO_COMPACT_WINDOW`) instead of near the model's whole window, so a long lane's later calls re-read less. The designer's lanes, the PM and desks are left as they are. The most likely of the three to cost quality: a compacted lane works from a summary. |
 | Lean PM prompt | `lean_pm` | `~/.equipe-lean-pm` | `EQUIPE_LEAN_PM` | The PM's desk conversation (the person's turns, wakes and platform notes alike; not the PM's own tickets) begins on a short static charter (`roles::lean_charter`, about 3k characters against the full ~45k) with Claude Code's extras off (`cost_levers::direct_lane_env`), and what changes said in its messages. See "Lean prompts" below. |
 | Lean QA prompt | `lean_qa` | `~/.equipe-lean-qa` | `EQUIPE_LEAN_QA` | The same for a QA evaluator's lane on an ordinary ticket (not light design QA, not QA's desk). |
+| One writer | `one_writer` | `~/.equipe-one-writer` | `EQUIPE_ONE_WRITER` | A change's independent reviews run as read-only helpers in its builder's own lanes instead of as the QA and security members' runs, and a builder's lane keeps Claude Code's Explore and Plan agents. See "One writer" below. |
 
 Measurement, not a switch: a PM wake's cause (`x-equipe-wake`) is read from the wake's own words. What equipe gathered
 for the PM since its last turn rides along with whatever woke it, and its hand-ins and landings no longer make a
 routine or a failure count as `hand_in`; a turn that is only that briefing is `briefing`.
+
+### One writer (`one_writer`)
+
+The first step of one writing agent with read-only helpers (`crate::helper_agents`). With the switch on, when a change
+needs its security check or QA's own run, equipe still decides that exactly as before (`review_gate::lean`, the
+platform's review judgment, the cheap builder's floor; the builder has no say), but the review ticket is held by the
+change's builder by name and labelled a check, so it runs as one of the builder's lanes:
+
+- a new conversation that never saw the change being built, on a second round too (a new review ticket);
+- a short charter made from the QA and security roles' review duties, with no name, teammates or PM in it
+  (`helper_agents::charter`), and the reviewing role's tools, skills, model rules and verdict;
+- read only: Claude Code's `Edit`, `Write`, `MultiEdit` and `NotebookEdit` left out of every launch of it
+  (`helper_agents::NO_WRITE_TOOLS`), on top of what a member reviewer is refused (`review_gate::reviewer_blocked`);
+  it builds, tests and runs the product only in its own copy, as a member reviewer does;
+- finished with the same `review_verdict` and the same evidence rule (`review_gate::read`); the change lands only once
+  every check of its round is on record; at most `review_gate::ROUNDS` rounds.
+
+A squad with no QA or security member gets its checks this way too. Its calls carry `x-equipe-helper` (`security` or
+`qa`), `x-equipe-role` of the reviewing role, `x-equipe-member` of the builder and `x-equipe-lever: one_writer`. A
+builder's lane on a team with the switch on keeps Claude Code's read-only Explore and Plan agents (the rest of
+`direct_lane_env` stays) and its calls say `one_writer` too.
+
+The switch is read when a change's reviews start: a review asked while it is off goes to the QA or security member,
+and a helper's review already made finishes as a helper's when it is turned off. Nothing else changes with it off.
+
+A helper is a run of its own, not a custom agent (`--agents`) inside the builder's conversation: its restrictions are
+launch flags given again on every launch, resumed or not, and its verdict is its own tool call, never relayed in the
+builder's words.
 
 ### Lean prompts (`lean_pm`, `lean_qa`)
 

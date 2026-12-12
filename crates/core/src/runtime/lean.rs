@@ -54,6 +54,10 @@ impl Runtime {
     /// Session `id`'s lean role, when lean is wanted for its turn: eligible (`cost_levers::lean_role_for`) and its
     /// switch on. Its member's squad and role id with it.
     fn lean_wanted(&self, id: SessionId) -> Option<LeanRole> {
+        // A read-only helper's review run has a short charter of its own (`crate::helper_agents`), never lean's.
+        if self.helper_of(id).is_some() {
+            return None;
+        }
         let s = self.sessions.get(&id)?;
         let member = s.member.as_ref()?;
         let squad = s.squad.as_deref()?;

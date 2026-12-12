@@ -4995,6 +4995,9 @@ runbooks and reports live there, and work across the projects or on running them
         let id = work.execution_session;
         // The model and effort its ticket's lane was picked to start on, when on this engine.
         let squad = self.sessions.get(&member).and_then(|m| m.squad.clone());
+        // A read-only helper's review (`crate::helper_agents`): its run checks as the reviewing role does — that role's
+        // tools, verdict and model rules — and never edits, under its builder's name.
+        let helper = squad.as_deref().and_then(|s| self.helper_review(s, work.ticket));
         let picked = squad.and_then(|squad| self.journals.get(&squad)).and_then(|j| j.ticket(work.ticket).ok().flatten()).and_then(|t| t.model);
         let mut work = work;
         work.opened_on = picked.clone();
@@ -5013,6 +5016,10 @@ runbooks and reports live there, and work across the projects or on running them
         }
         run.context = None;
         run.desk_context = None;
+        if let (Some(reviewer), Some(m)) = (helper, run.member.as_mut()) {
+            m.role = reviewer.role().to_owned();
+            run.access = Access::ReadOnly;
+        }
         let (ticket, generation) = (work.ticket, work.execution_generation);
         run.work = Some(work);
         let started = Event::SessionStarted {
@@ -5129,6 +5136,12 @@ runbooks and reports live there, and work across the projects or on running them
             .map(|n| if n == 1 { role.to_owned() } else { format!("{role}-{n}") })
             .find(|name| self.member_id(squad, name).is_none())
             .expect("some name is free")
+    }
+
+    /// The check session `id` runs, when it is a read-only helper's review run (`crate::helper_agents`).
+    fn helper_of(&self, id: SessionId) -> Option<crate::review_gate::Reviewer> {
+        let s = self.sessions.get(&id)?;
+        self.helper_review(s.squad.as_deref()?, s.work.as_ref()?.ticket)
     }
 
     /// The members of `squad`, in the order they joined: `(joined, name, role)`.
@@ -6663,13 +6676,19 @@ runbooks and reports live there, and work across the projects or on running them
             _ => None,
         };
         // The cost levers behind a switch that shape this lane, on a hosted team (`cost_levers::Lever`).
-        let lane_levers = match &session.member {
+        let mut lane_levers = match &session.member {
             Some(m) if session.engine == Engine::Claude && cost_levers::credits_profile() => {
                 let kind = cost_levers::TurnKind::of(&m.role, session.work.is_some(), session.work.as_ref().is_some_and(|w| w.lite), false);
                 cost_levers::lane_levers(kind, &m.role, cost_levers::Lever::on)
             }
             _ => Vec::new(),
         };
+        // One writing agent (`cost_levers::Lever::OneWriter`): a helper's review run is its doing whatever the switch says
+        // now (it was asked while it was on); a builder's lane is shaped by it while it is on (Explore and Plan kept).
+        let one_writer_lane = session.engine == Engine::Claude && cost_levers::credits_profile() && direct_builder_lane(session) && cost_levers::Lever::OneWriter.on();
+        if session.engine == Engine::Claude && cost_levers::credits_profile() && (one_writer_lane || self.helper_of(id).is_some()) {
+            lane_levers.push(cost_levers::Lever::OneWriter);
+        }
         let mcp_config = servers.as_ref().map(|servers| {
             // A key no longer goes in a config file: one an earlier equipe wrote goes.
             let _ = std::fs::remove_file(crate::squad_mcp::private_config_path(&self.config.home, id));
@@ -6718,6 +6737,8 @@ runbooks and reports live there, and work across the projects or on running them
             && session.work.as_ref().zip(squad.as_deref()).and_then(|(w, s)| self.journals.get(s)?.independent_review(w.ticket)).is_some();
         let lean_projects: Vec<(String, String)> = projects.iter().map(|p| (board::project_name(p), p.display().to_string())).collect();
         let lean_servers = lean_role.map(|_| turn_plan::with_server_notes(String::new(), &outside, &unavailable, &member_role)).unwrap_or_default();
+        // A read-only helper's review run: its own short charter, never a member's (`crate::helper_agents`).
+        let helper = self.helper_of(id);
         let charter = session.member.as_ref().map(|m| {
             // A light design QA session: a short charter of its own, no skills.
             if lite {
@@ -6774,17 +6795,22 @@ runbooks and reports live there, and work across the projects or on running them
                     crate::daemon_log!("{}'s skills weren't written: the turn begins on the full prompt", m.name);
                     profile = cost_levers::Profile::Full;
                 }
-                return if direct_lane { roles::direct_builder(&m.name, &ctx) } else { roles::charter(role, &m.name, &ctx) };
+                return match helper {
+                    Some(reviewer) => crate::helper_agents::charter(reviewer, language.as_deref()),
+                    None if direct_lane => roles::direct_builder(&m.name, &ctx),
+                    None => roles::charter(role, &m.name, &ctx),
+                };
             };
             let at = dir.to_string_lossy().into_owned();
             let delivery = if session.engine == Engine::Claude { skills::Delivery::Plugin(&at) } else { skills::Delivery::Files(&at) };
-            let charter = match lean_role {
-                Some(lean) => {
+            let charter = match (lean_role, helper) {
+                (Some(lean), _) => {
                     lean_body = Some(roles::lean_context(lean, &m.name, &roles::Context { skills: delivery, ..ctx }, &lean_projects, lean_review, &lean_servers));
                     roles::lean_charter(lean)
                 }
-                None if direct_lane => roles::direct_builder(&m.name, &ctx),
-                None => roles::charter(role, &m.name, &roles::Context { skills: delivery, ..ctx }),
+                (None, Some(reviewer)) => crate::helper_agents::charter(reviewer, language.as_deref()),
+                (None, None) if direct_lane => roles::direct_builder(&m.name, &ctx),
+                (None, None) => roles::charter(role, &m.name, &roles::Context { skills: delivery, ..ctx }),
             };
             skill_plugin = Some((dir, offered));
             charter
@@ -7184,6 +7210,11 @@ runbooks and reports live there, and work across the projects or on running them
                             added.push('\n');
                             added.push_str(&cost_levers::tier_headers(tm));
                         }
+                        // A read-only helper's review run: which check, so the ledger tells its calls from its builder's.
+                        if let Some(reviewer) = helper {
+                            added.push('\n');
+                            added.push_str(&cost_levers::helper_header(crate::helper_agents::code(reviewer)));
+                        }
                         // Why a PM turn nobody spoke for ran: the ledger keeps it, so the next study can count wakes by cause.
                         // Read from the wake's own words, not the briefing that rides along with it.
                         if kind == cost_levers::TurnKind::PmWake {
@@ -7214,7 +7245,9 @@ runbooks and reports live there, and work across the projects or on running them
                         env.push(("ANTHROPIC_CUSTOM_HEADERS".to_owned(), cost_levers::merged(existing.as_deref(), &added)));
                     }
                     env.extend(cost_levers::output_caps());
-                    if direct_builder_lane || matches!(profile, cost_levers::Profile::Lean(_)) {
+                    if one_writer_lane {
+                        env.extend(cost_levers::one_writer_lane_env());
+                    } else if direct_builder_lane || matches!(profile, cost_levers::Profile::Lean(_)) {
                         env.extend(cost_levers::direct_lane_env());
                     }
                     if lane_levers.contains(&cost_levers::Lever::EarlyCompact) {
@@ -7254,6 +7287,7 @@ runbooks and reports live there, and work across the projects or on running them
                     skill_plugin: skill_plugin.as_ref(),
                     pm: session.is_pm(),
                     reviewer,
+                    helper: helper.is_some(),
                     equipe_binary: self.config.equipe_binary.as_deref(),
                 });
                 // Who its engine works for, noted off the loop as it starts (`crate::engine_bind`).
