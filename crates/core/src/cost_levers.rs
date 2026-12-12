@@ -173,10 +173,15 @@ pub enum Lever {
     LeanPm,
     /// A QA evaluator's lane on an ordinary (not light design QA) ticket, the same way.
     LeanQa,
+    /// One writing agent (docs/COST-LEVERS.md "One writer"): a change's independent reviews run as read-only helpers
+    /// in its builder's own lanes ([`crate::helper_agents`]) instead of as the QA and security members' runs, and a
+    /// builder's lane keeps Claude Code's read-only Explore and Plan agents. The review decision, its evidence rule
+    /// and its rounds are the same ([`crate::review_gate`]); a review asked while it is off goes to the members.
+    OneWriter,
 }
 
 impl Lever {
-    pub const ALL: [Lever; 5] = [Lever::PmQuiet, Lever::ToolsLoaded, Lever::EarlyCompact, Lever::LeanPm, Lever::LeanQa];
+    pub const ALL: [Lever; 6] = [Lever::PmQuiet, Lever::ToolsLoaded, Lever::EarlyCompact, Lever::LeanPm, Lever::LeanQa, Lever::OneWriter];
 
     /// Its code in the ledger's `x-equipe-lever` (the gateway keeps only these).
     pub fn code(self) -> &'static str {
@@ -186,6 +191,7 @@ impl Lever {
             Lever::EarlyCompact => "early_compact",
             Lever::LeanPm => "lean_pm",
             Lever::LeanQa => "lean_qa",
+            Lever::OneWriter => "one_writer",
         }
     }
 
@@ -197,6 +203,7 @@ impl Lever {
             Lever::EarlyCompact => "EQUIPE_EARLY_COMPACT",
             Lever::LeanPm => "EQUIPE_LEAN_PM",
             Lever::LeanQa => "EQUIPE_LEAN_QA",
+            Lever::OneWriter => "EQUIPE_ONE_WRITER",
         }
     }
 
@@ -208,6 +215,7 @@ impl Lever {
             Lever::EarlyCompact => ".equipe-early-compact",
             Lever::LeanPm => ".equipe-lean-pm",
             Lever::LeanQa => ".equipe-lean-qa",
+            Lever::OneWriter => ".equipe-one-writer",
         }
     }
 
@@ -327,6 +335,22 @@ pub fn direct_lane_env() -> [(String, String); 5] {
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
     ]
     .map(|k| (k.to_owned(), "1".to_owned()))
+}
+
+/// Claude Code's switch that leaves its built-in Explore and Plan agents out ([`direct_lane_env`]).
+pub const NO_EXPLORE_PLAN: &str = "CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS";
+
+/// [`direct_lane_env`] for a builder's lane under [`Lever::OneWriter`]: the same, except that Claude Code's read-only
+/// Explore and Plan agents stay, so the one agent that writes hands reading and surveying to a fresh read-only context
+/// instead of reading it all into its own.
+pub fn one_writer_lane_env() -> Vec<(String, String)> {
+    direct_lane_env().into_iter().filter(|(k, _)| k != NO_EXPLORE_PLAN).collect()
+}
+
+/// The `x-equipe-helper` header line of a read-only helper's run ([`crate::helper_agents`]): which check it is, as a
+/// short code (`security`, `qa`), so the ledger tells a helper's calls from the builder's own.
+pub fn helper_header(code: &str) -> String {
+    format!("x-equipe-helper: {}", plain(code))
 }
 
 /// The PM's model on a hosted team that builds directly: the standard one, for

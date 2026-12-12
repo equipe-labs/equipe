@@ -42,6 +42,7 @@ pub mod design;
 pub mod group;
 pub mod guard;
 pub mod heartbeat;
+pub mod helper_agents;
 pub mod helpers;
 pub mod desktop;
 pub mod desktop_gate;
