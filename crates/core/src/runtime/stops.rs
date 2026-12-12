@@ -330,12 +330,26 @@ done so far is kept, and they can ask for it again here any time. No tools, no o
             return;
         }
         for t in &gated {
-            if journal.requests().of_ticket(*t).is_some() || journal.ticket(*t).ok().flatten().is_none_or(|x| x.status.is_closed()) {
+            if journal.requests().of_ticket(*t).is_some() || journal.ticket(*t).ok().flatten().is_none_or(|x| x.status.is_closed()) || Self::taken_on_by_person(journal, *t) {
                 let _ = journal.set_unrequested(*t, false);
             }
         }
         let still = journal.unrequested();
         tickets.retain(|t| t.status != TicketStatus::Todo || !still.contains(&t.id));
+    }
+
+    /// Whether the person's last word on proposal `ticket` is that they took it on: their yes, so it no longer waits
+    /// for it (equipe-tj9v, 2026-12-11: a proposal the person took on sat in todo for good, and the request's work that
+    /// depended on it with it). Their later "not for now" (back to a proposal, kept as an idea) is the last word
+    /// instead, so the PM's own move to todo after it still waits. Read from the ticket's record, so a ticket taken on
+    /// before this rule was there is released too.
+    fn taken_on_by_person(journal: &crate::journal::Journal, ticket: TicketId) -> bool {
+        let history = journal.ticket_history(ticket).unwrap_or_default();
+        history
+            .iter()
+            .rev()
+            .find(|(by, kind, _)| by == "you" && matches!(kind.as_str(), "taken on" | "back to proposal" | "kept as an idea"))
+            .is_some_and(|(_, kind, _)| kind == "taken on")
     }
 
     /// What `accept_work` is told for a ticket a pause holds: it isn't landed.
