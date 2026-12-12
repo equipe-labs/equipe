@@ -697,6 +697,39 @@ async fn a_proposal_the_person_takes_on_starts_and_the_work_waiting_on_it_follow
 }
 
 #[tokio::test]
+async fn a_ticket_equipe_puts_on_the_board_with_no_request_is_dispatched_not_held_as_unrequested() {
+    // The cloud's live check (equipe-cloud live-check.mjs) puts one check on the board for the engineer through
+    // `Command::CreateTicket`, with no request link: it must start, not wait for a yes the way the PM's own
+    // unrequested work does in the same squad (that hold is what froze a taken-on proposal on 2026-12-11).
+    use equipe_core::protocol::autonomy::Autonomy;
+    let repo = repo();
+    let home = scratch("home");
+    squads::create(&home, "acme", &repo).unwrap();
+    let (claude, _calls) = recording_claude();
+    let (handle, mut events) = runtime::start(config(&claude, &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+    handle.send(Command::SetAutonomyMode { squad: "acme".into(), mode: Autonomy::Full });
+    until(&mut events, |e| matches!(e, Event::AutonomyChanged { state, .. } if state.mode == Autonomy::Full)).await;
+
+    // In this squad the gate is on: the PM's own work nobody asked for waits.
+    let held = tool(&handle, "pm", "create_ticket", json!({ "title": "Research competitor pricing", "body": "-", "owner": "frontend" })).await;
+    assert!(!held.is_error && held.text.contains("Proposed T-1, not started"), "{held:?}");
+    // equipe's live check, from outside, no request: ready and started.
+    let draft = TicketDraft {
+        title: "Live check: T-1 · stripe on https://acme.example".into(),
+        body: "Check it on the real address with qa_check.".into(),
+        assignee: Some("frontend".into()),
+        kind: Some(equipe_core::protocol::TicketKind::Task),
+        ..Default::default()
+    };
+    handle.send(Command::CreateTicket { squad: "acme".into(), draft });
+    let started = until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 2, .. } | Event::WorkStarted { ticket: 1, .. })).await;
+    assert!(matches!(started.last(), Some(Event::WorkStarted { ticket: 2, .. })), "the check starts, the held proposal does not: {started:#?}");
+    handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn questions_about_a_settled_ticket_are_withdrawn_and_swept_from_before() {
     let repo = repo();
     let home = scratch("home");
