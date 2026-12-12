@@ -659,6 +659,78 @@ async fn work_nobody_asked_for_is_proposed_with_its_cost_and_starts_only_after_t
 }
 
 #[tokio::test]
+async fn a_proposal_the_person_takes_on_starts_and_the_work_waiting_on_it_follows() {
+    // equipe-tj9v (2026-12-11): the PM's own research ticket was proposed (nobody asked for it), the person took it on,
+    // and it sat in todo for good: taking it on never lifted the hold. The request's work that depended on it waited too.
+    // SAFETY: as above.
+    unsafe { std::env::set_var("EQUIPE_REQUEST_SETTLE", "0") };
+    use equipe_core::protocol::autonomy::Autonomy;
+    let repo = repo();
+    let home = scratch("home");
+    squads::create(&home, "acme", &repo).unwrap();
+    let (claude, _calls) = recording_claude();
+    let (handle, mut events) = runtime::start(config(&claude, &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+    handle.send(Command::SetAutonomyMode { squad: "acme".into(), mode: Autonomy::Full });
+    until(&mut events, |e| matches!(e, Event::AutonomyChanged { state, .. } if state.mode == Autonomy::Full)).await;
+
+    let research = tool(&handle, "pm", "create_ticket", json!({ "title": "Research competitor pricing", "body": "-", "owner": "frontend" })).await;
+    assert!(!research.is_error && research.text.contains("Proposed T-1, not started"), "{research:?}");
+    // The person's request, whose work needs the research first.
+    handle.send(Command::Submit { session: 1, text: "Please add a pricing page to the site, priced against the others.\n(LONG)".into(), about: None });
+    until(&mut events, |e| matches!(e, Event::UserMessage { session: 1, .. })).await;
+    let page = tool(&handle, "pm", "create_ticket", json!({ "title": "Pricing page", "body": "SLOW", "owner": "frontend", "request": 1, "depends_on": [1], "depends_why": "Priced against what the research finds." })).await;
+    assert!(!page.is_error && !page.text.contains("not started"), "{page:?}");
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(!drain(&mut events).iter().any(|e| matches!(e, Event::WorkStarted { .. })), "the page waits on the research, the research on the person");
+
+    // The person takes the proposal on, from its card: it starts.
+    handle.send(Command::MoveTicket { squad: "acme".into(), ticket: 1, status: Some(TicketStatus::Todo), before: None });
+    until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 1, .. })).await;
+    // Done, the work waiting on it follows.
+    let handed = tool_on(&handle, "frontend", 1, "submit_for_review", json!({ "summary": "Three competitors' prices, in the ticket.", "changes_screens": false })).await;
+    assert!(!handed.is_error, "{handed:?}");
+    until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.id == 1 && ticket.status == TicketStatus::Review)).await;
+    handle.send(Command::Accept { squad: "acme".into(), ticket: 1 });
+    until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 2, .. })).await;
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_ticket_equipe_puts_on_the_board_with_no_request_is_dispatched_not_held_as_unrequested() {
+    // The cloud's live check (equipe-cloud live-check.mjs) puts one check on the board for the engineer through
+    // `Command::CreateTicket`, with no request link: it must start, not wait for a yes the way the PM's own
+    // unrequested work does in the same squad (that hold is what froze a taken-on proposal on 2026-12-11).
+    use equipe_core::protocol::autonomy::Autonomy;
+    let repo = repo();
+    let home = scratch("home");
+    squads::create(&home, "acme", &repo).unwrap();
+    let (claude, _calls) = recording_claude();
+    let (handle, mut events) = runtime::start(config(&claude, &home));
+    add(&handle, &mut events, 1, member(&repo, "pm")).await;
+    add(&handle, &mut events, 2, member(&repo, "frontend")).await;
+    handle.send(Command::SetAutonomyMode { squad: "acme".into(), mode: Autonomy::Full });
+    until(&mut events, |e| matches!(e, Event::AutonomyChanged { state, .. } if state.mode == Autonomy::Full)).await;
+
+    // In this squad the gate is on: the PM's own work nobody asked for waits.
+    let held = tool(&handle, "pm", "create_ticket", json!({ "title": "Research competitor pricing", "body": "-", "owner": "frontend" })).await;
+    assert!(!held.is_error && held.text.contains("Proposed T-1, not started"), "{held:?}");
+    // equipe's live check, from outside, no request: ready and started.
+    let draft = TicketDraft {
+        title: "Live check: T-1 · stripe on https://acme.example".into(),
+        body: "Check it on the real address with qa_check.".into(),
+        assignee: Some("frontend".into()),
+        kind: Some(equipe_core::protocol::TicketKind::Task),
+        ..Default::default()
+    };
+    handle.send(Command::CreateTicket { squad: "acme".into(), draft });
+    let started = until(&mut events, |e| matches!(e, Event::WorkStarted { ticket: 2, .. } | Event::WorkStarted { ticket: 1, .. })).await;
+    assert!(matches!(started.last(), Some(Event::WorkStarted { ticket: 2, .. })), "the check starts, the held proposal does not: {started:#?}");
+    handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn questions_about_a_settled_ticket_are_withdrawn_and_swept_from_before() {
     let repo = repo();
     let home = scratch("home");
