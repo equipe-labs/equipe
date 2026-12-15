@@ -45,6 +45,11 @@ Contributing section lists what each crate does.
   ```
 
   If you changed the desktop app, run `cargo test -p equipe-desktop` on macOS too.
+
+  Maintainers with push access can run the same on a large CI runner instead of their own
+  machine: commit, then `scripts/ci-remote.sh` (pushes the branch, runs
+  `.github/workflows/ci-luxor.yml`, waits, prints the failing step's log tail;
+  `DESKTOP=1` adds the desktop app on macOS).
 - **Desktop screenshots** for a pull request can be drawn offscreen against the example daemon
   (`EQUIPE_SNAPSHOT_HIDDEN=1`, [`scripts/design-shot.sh`](scripts/design-shot.sh)), so no real
   squad or screen is captured.

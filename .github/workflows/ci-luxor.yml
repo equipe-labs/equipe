@@ -1,0 +1,83 @@
+name: CI (Luxor)
+
+# The Linux half of ci.yml's `test` job (cargo test + clippy, everything but the
+# desktop app) on one large Luxor runner, so contributors and agents get the
+# full Rust suite without building it on their own machine (a debug build of
+# this workspace is many GB of target/). scripts/ci-remote.sh starts it from a
+# branch, waits and prints the failing step's log. ci.yml stays the gate for
+# releases; this is the quick remote run.
+#
+# Size and cost: 16 vCPU / 32 GB, about 10-15 min with a warm cache (Luxor bills
+# $0.002 per vCPU-minute, per second): roughly $0.30-0.50 a run. The macOS
+# desktop job runs only when asked (input `desktop`), on half a Mac ($0.08/min).
+#
+# Self-hosted runners must never run code from a fork's pull request: the jobs
+# below run only for branches of this repository and for manual runs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      desktop:
+        description: Also run the desktop app's tests on a Luxor Mac (about $1-2)
+        type: boolean
+        default: false
+  pull_request:
+    paths-ignore: ['**/*.md', 'docs/**', 'design/**', 'demo/**']
+
+concurrency:
+  group: ci-luxor-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (luxor linux)
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: luxor-ubuntu-large-plus-16c-32g
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          components: clippy
+      # Luxor serves the Actions cache API, so rust-cache keeps the registry and
+      # target/ between runs (entries up to 10 GiB, kept 7 days after last use).
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: luxor
+      # Half the cores for test threads: a few tests time child processes in
+      # hundreds of milliseconds (design::tests::commands_run_some_at_once...,
+      # cli_signin::tests::waiting_too_long_is_expiry) and missed them with 16
+      # threads on this runner.
+      - run: cargo test --workspace --exclude equipe-desktop --locked
+        env:
+          RUST_TEST_THREADS: 8
+      - run: cargo clippy --workspace --exclude equipe-desktop --all-targets --locked -- -D warnings
+
+  desktop:
+    name: desktop app (luxor macos)
+    if: github.event_name == 'workflow_dispatch' && inputs.desktop
+    runs-on: luxor-macos-26-half
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: luxor-desktop
+      - run: cargo test -p equipe-desktop --locked
+      - run: cargo check -p equipe-desktop --features snapshot --bins --examples --locked
