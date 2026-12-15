@@ -55,7 +55,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: luxor
+      # Half the cores for test threads: a few tests time child processes in
+      # hundreds of milliseconds (design::tests::commands_run_some_at_once...,
+      # cli_signin::tests::waiting_too_long_is_expiry) and missed them with 16
+      # threads on this runner.
       - run: cargo test --workspace --exclude equipe-desktop --locked
+        env:
+          RUST_TEST_THREADS: 8
       - run: cargo clippy --workspace --exclude equipe-desktop --all-targets --locked -- -D warnings
 
   desktop:
