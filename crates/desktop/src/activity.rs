@@ -306,10 +306,16 @@ const NEWS: &[(&str, NewsKind)] = &[
 pub fn news_of(text: &str) -> Option<News> {
     let text = text.trim();
     for &(key, kind) in NEWS {
-        for wording in Lang::ALL.into_iter().map(|lang| core(lang).get(key)).chain(equipe_core::i18n::previous(key)) {
+        // A hosted team under one voice words it without its teammate (`<key>_1v`, equipe core's one_voice): read
+        // that way too, and said back the same way.
+        let voiced = equipe_core::one_voice::key(key);
+        let plain = Lang::ALL.into_iter().map(|lang| (core(lang).get(key), false)).chain(equipe_core::i18n::previous(key).into_iter().map(|w| (w, false)));
+        let one = Lang::ALL.into_iter().filter_map(|lang| core(lang).own(&voiced).map(|w| (w, true)));
+        for (wording, is_voiced) in plain.chain(one) {
             let Some(args) = match_template(wording, text) else { continue };
             let base = key.strip_suffix(".one").or_else(|| key.strip_suffix(".other")).unwrap_or(key);
-            let worded = core(crate::i18n::lang()).fill(base, &args.iter().map(|(k, v)| (k.as_str(), v.clone())).collect::<Vec<_>>());
+            let base = if is_voiced { equipe_core::one_voice::key(base) } else { base.to_owned() };
+            let worded = core(crate::i18n::lang()).fill_plain(&base, &args.iter().map(|(k, v)| (k.as_str(), v.clone())).collect::<Vec<_>>());
             return Some(News { kind, text: unmark(&worded).to_owned() });
         }
     }
