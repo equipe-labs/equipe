@@ -22,7 +22,7 @@ project's history on every turn, so in project A it could always recall, mention
 | Compaction, context rotation, a fresh desk | `refresh_desk`, `hygiene::rotation_packet`: the last ~20 lines of the transcript | the whole shared transcript |
 | Engine move, safety-refusal retry, side chat summary, next-message guess | `engines::hand_over`, `refused_handoff`, `side_chat` (`rules::summary`), `suggestion_context` | the whole shared transcript |
 | Held notes (`briefing`) | team news held for the lead's next turn | until #169, all of them, in whatever chat came next |
-| Blocks in front of a message | `turn_context`: overview, waiting, requests, cards, sprint, stops, previewing | overview only for Home; waiting/requests scoped since #161; sprint, stops, previews and cards are squad-wide |
+| Blocks in front of a message | `turn_context`: overview, waiting, requests, cards, sprint, stops, previewing | overview only for Home; waiting scoped since #161; a request with no work yet was listed in every chat (the test caught "R-2 KICKMSG-0" in the other project's turn); sprint, stops, previews and cards are squad-wide |
 | Wake prompts | `set_going`: self-watch, monitors, round-ups | a round-up names several projects and ran in the last chat's turn |
 | System prompt (charter) | `roles::charter`: the squad's project names, its HQ, the squad memory index | every project's name; facts about every project |
 | Engine's own memory | Claude Code `autoMemoryDirectory` = `members/pm/memory` | what the lead noted about any project, loaded every turn |
@@ -49,7 +49,9 @@ other members' ticket runs (they work one ticket, already of one project), the c
    projects (a round-up) runs in Home; one about a single project runs in that project's conversation.
 3. **The engine scopes everything a project's conversation gets** (`Scope`: the project, its tickets, every other
    project's names, tickets and folders, archived ones included):
-   - its blocks in front of a message and its held notes keep only lines that say nothing of another project;
+   - its blocks in front of a message and its held notes keep only lines that say nothing of another project; the
+     person's requests are this project's when their work is, or (no work yet) when they were asked in this
+     conversation's lines; open decision cards only when not on another project's work;
    - its charter names only its own project (and HQ only if that is it); squad memory facts that name another project
      are left out; its engine memory is a folder of its own (`members/pm/memory/projects/<project>`);
    - it reads only its own project's folder (`--add-dir`), and other projects' folders are denied (Claude Code deny
@@ -141,6 +143,9 @@ Before turning it on for a paying team:
   a project write there, and a project's conversation is denied the others (the same deny rule and guard as folders).
 - **Squad memory facts.** Left out when they name another project, kept otherwise. Next: `remember` from a project's
   conversation records the project (`project:` in the fact's frontmatter), and the index is filtered by it.
+- **Sprint and stops.** The sprint block and the stops in force are the squad's; lines naming another project's work
+  or name are left out, the rest stays. Next: a sprint per project. A decision card with no piece of work whose words
+  do not name its project is shown in every project's conversation; next: cards record the thread they were asked in.
 - **Other members' runs.** A builder's ticket run reads the whole board (`board`); its work is one project's, but its
   board view is not scoped yet. Same `Scope`, keyed by the run's ticket project.
 - **Parallel project turns.** A message for B while A's turn runs waits for that turn to end (correct, and no leak,
