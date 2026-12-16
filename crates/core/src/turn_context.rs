@@ -261,6 +261,22 @@ pub fn for_its_chat(text: String, projects: usize, ticket_project: impl Fn(equip
     format!("{TEAM_CHAT_NOTE}\n\n{text}")
 }
 
+/// The lead's held notes (`briefing`) split for a turn about project
+/// `about`: the lines it reads now, and the lines kept for a later turn. A
+/// line about another project's work only (every project it names, by its
+/// pieces of work or its tag, is another) waits: read in this project's turn
+/// it was reported in this project's chat (a customer's team, 2026-12-15: a
+/// card's answer came back as a round-up of three products). A line that
+/// names no project, or this one, is read now. A turn about the whole squad
+/// (`None`) reads them all.
+pub fn briefing_for(lines: Vec<String>, about: Option<&str>, ticket_project: impl Fn(equipe_protocol::TicketId) -> Option<String>) -> (Vec<String>, Vec<String>) {
+    let Some(about) = about.filter(|a| !a.is_empty()) else { return (lines, Vec::new()) };
+    lines.into_iter().partition(|line| {
+        let named = projects_named(line, &ticket_project);
+        named.is_empty() || named.contains(about)
+    })
+}
+
 /// What a member said it expects (`e`), as its part of a project's line in
 /// the PM's overview says it at `now`: `, done in ~12m by its word, the site
 /// live in ~30m`.
@@ -391,6 +407,29 @@ pub fn project_tickets(here: &[&Ticket]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_project_turn_reads_its_own_held_notes_and_keeps_the_others_for_later() {
+        let app = |id: equipe_protocol::TicketId| match id {
+            279 => Some("kick-club".to_owned()),
+            280 => Some("bloom-market".to_owned()),
+            283 => Some("meet-planner".to_owned()),
+            _ => None,
+        };
+        let lines = vec![
+            "qa found something to fix in T-279 and sent it back".to_owned(),
+            "designer passed the screens of T-280".to_owned(),
+            "T-283 is live".to_owned(),
+            "Kept for your next message, no turn of its own: 2 things wait on the person".to_owned(),
+            "T-279 and T-283 both changed".to_owned(),
+            "the site alert (project kick-club) cleared".to_owned(),
+        ];
+        let (now, later) = super::briefing_for(lines.clone(), Some("meet-planner"), app);
+        assert_eq!(now, vec![lines[2].clone(), lines[3].clone(), lines[4].clone()]);
+        assert_eq!(later, vec![lines[0].clone(), lines[1].clone(), lines[5].clone()]);
+        let (all, none) = super::briefing_for(lines.clone(), None, app);
+        assert_eq!((all, none.len()), (lines, 0), "a turn about the whole squad reads every note");
+    }
+
     use super::*;
 
     /// A hosted team, 2026-12-11: the self-watch's note that a ticket of one
