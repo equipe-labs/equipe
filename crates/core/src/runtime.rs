@@ -6128,7 +6128,7 @@ runbooks and reports live there, and work across the projects or on running them
         // In a project's chat, only that project's held notes travel with the message: another project's wait for a
         // later turn (`turn_context::briefing_for`), so they are never reported in this project's chat.
         let ticket_app: std::collections::HashMap<TicketId, String> = match self.sessions.get(&id).filter(|s| s.is_pm() && s.work.is_none() && about.is_some()).and_then(|s| s.squad.clone()) {
-            Some(squad) => self.tickets(&squad).into_iter().filter_map(|t| t.app.clone().map(|a| (t.id, a))).collect(),
+            Some(squad) => self.tickets(&squad).iter().filter_map(|t| t.app.clone().map(|a| (t.id, a))).collect(),
             None => std::collections::HashMap::new(),
         };
         let Some(session) = self.sessions.get_mut(&id) else {
