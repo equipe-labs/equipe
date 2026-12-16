@@ -42,7 +42,11 @@ than guess.
 - **Proof**: only real logos, numbers and quotes the person gave (the floor refuses invented ones). Put each next to
   the claim it backs. No proof yet: say less, show the product more.
 - **Type and space**: display sizes are welcome — 48–80px headlines on desktop, 32–44px on phones; generous section
-  spacing (96–160px desktop, 64–96px phone); body text 16–20px at 45–75 characters a line.
+  spacing (96–160px desktop, 64–96px phone); body text 17–20px at 45–75 characters a line, nothing under 14px;
+  decorative display faces only at display sizes, never for Chinese, Japanese or Korean body text.
+- **Pages fit the content**: a business site's distinct content (menu, prices, team, gallery, events, services) gets
+  its own pages in the header menu; the home stays about 4–5 phone screens with a teaser and a link for each. One long
+  page only when everything fits in a few screens. The business's own photos and logo before anything generated.
 - **Motion budget**: reveals once, 300–600ms, ease-out, staggered by at most 60ms; nothing hides content a reader
   needs until it scrolls into view; no scroll-jacking; looping video muted, pausable, with a still for reduced motion.
 - **Speed**: LCP under 2.5s on a phone at the 75th percentile; the hero image sized and prioritised; at most two
@@ -107,7 +111,7 @@ than guess.
 | First question | What is it, for whom, what next? | Can I do the task fast? | Can I do it with one thumb? |
 | References | Marketing galleries, category sites | Dense tools, design systems | HIG, Material, mobile flows |
 | Primary widths | 1440, 390 | 1280, 1440 | 390, 360 |
-| Body text | 16–20px | 13–14px | 17pt / 14–16sp |
+| Body text | 17–20px | 13–14px | 17pt / 14–16sp |
 | Motion | Reveals up to 600ms | 100–200ms, state only | Platform transitions |
 | Decoration | Welcome when it carries the story | Almost none | The platform's own |
 
