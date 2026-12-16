@@ -390,10 +390,11 @@ impl Runtime {
         let mut made = Vec::new();
         for reviewer in who {
             let change = review_gate::Change { ticket: builder.id, title: &builder.title, body: &builder.body, builder: &engineer, worktree: worktree.as_deref(), branch: builder.branch.as_deref() };
-            let mut body = review_gate::brief(*reviewer, &change, round, platform);
+            let mut body = review_gate::brief(*reviewer, &change, round, platform, review_gate::after_landing());
             // Built from the person's own design: its signature features are checked on the deployed copy.
             if *reviewer == Reviewer::Qa && builder.worktree.as_ref().is_some_and(|w| w.join("design/reference/signature.json").exists()) {
-                body.push_str("\n\nThis product is built from the person's own design: check each signature item in design/reference/signature.json works on the deployed copy; a missing one is S1.");
+                let on = if review_gate::after_landing() { "on the preview or your own copy" } else { "on the deployed copy" };
+                body.push_str(&format!("\n\nThis product is built from the person's own design: check each signature item in design/reference/signature.json works {on}; a missing one is S1."));
             }
             if round > 1 && !previous.is_empty() {
                 body.push_str(&format!("\n\nWhat the last round sent back (check these, and the flows they touch — not everything again):\n{}", previous.join("\n---\n")));
@@ -532,8 +533,15 @@ impl Runtime {
         let screens = changed.iter().any(|f| review_gate::screen_file(f));
         let platform = self.on_platform(squad);
         let work = self.sessions.get(&id).and_then(|s| s.work.as_ref()).ok_or("You're not on a ticket.")?;
-        let verdict = review_gate::read(args, reviewer, shown.len(), screens, platform, work.qa.as_ref())?;
+        let verdict = review_gate::read(args, reviewer, shown.len(), screens, platform, work.qa.as_ref(), review_gate::after_landing())?;
         let passed = verdict.passed;
+        // What QA left for after landing goes on the change's record: the deploy after landing puts it live and checks
+        // the live address serves that build, and its go-live items are ticked only then (`Self::went_live`).
+        if !verdict.after_landing.is_empty()
+            && let Some(journal) = self.journal(squad)
+        {
+            let _ = journal.ticket_event(row.ticket, "equipe", review_gate::AFTER_LANDING_EVENT, &verdict.after_landing.join("; "));
+        }
         let work = self.sessions.get_mut(&id).and_then(|s| s.work.as_mut()).ok_or("You're not on a ticket.")?;
         work.handed_in = Some(verdict.findings.clone());
         work.shown = shown;
