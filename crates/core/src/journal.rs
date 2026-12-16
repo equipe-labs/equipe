@@ -1327,6 +1327,28 @@ impl Journal {
         self.set_meta("not_live_told", &serde_json::to_string(&ids).unwrap_or_default())
     }
 
+    /// Tickets handed in blocked on one setup step (`crate::setup_wait`), kept across restarts.
+    pub fn setup_waits(&self) -> std::collections::HashMap<TicketId, crate::setup_wait::SetupWait> {
+        self.meta("setup_waits").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+    }
+
+    /// Sets (or with `None` clears) ticket `id`'s setup wait.
+    pub fn set_setup_wait(&self, id: TicketId, wait: Option<crate::setup_wait::SetupWait>) -> Result<()> {
+        let mut all = self.setup_waits();
+        match wait {
+            Some(w) => {
+                all.insert(id, w);
+            }
+            None => {
+                if all.remove(&id).is_none() {
+                    return Ok(());
+                }
+            }
+        }
+        let sorted: std::collections::BTreeMap<_, _> = all.into_iter().collect();
+        self.set_meta("setup_waits", &serde_json::to_string(&sorted).unwrap_or_default())
+    }
+
     /// When the squad began: as set ([`Journal::set_born`]), else its first conversation (unix seconds);
     /// `None` for a squad with none yet.
     pub fn born(&self) -> Option<u64> {
@@ -5884,4 +5906,20 @@ mod tests {
         assert_eq!(fold_member_memories(&home, "acme").unwrap(), 0, "once is enough");
         let _ = std::fs::remove_dir_all(&home);
     }
+
+    #[test]
+    fn setup_waits_are_kept_and_cleared_per_ticket() {
+        let home = temp_home();
+        let j = Journal::open(&home.join("squad.db")).unwrap();
+        assert!(j.setup_waits().is_empty());
+        let w = crate::setup_wait::SetupWait { step: "the Google app setup finishes".into(), users_see: "a coming-soon page".into() };
+        j.set_setup_wait(7, Some(w.clone())).unwrap();
+        j.set_setup_wait(9, Some(w.clone())).unwrap();
+        assert_eq!(j.setup_waits().get(&7), Some(&w));
+        j.set_setup_wait(7, None).unwrap();
+        j.set_setup_wait(8, None).unwrap();
+        assert_eq!(j.setup_waits().keys().copied().collect::<Vec<_>>(), vec![9]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
 }

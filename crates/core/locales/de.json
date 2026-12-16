@@ -910,6 +910,8 @@
   "request.why.deploy_blocked": "der Deploy konnte nicht starten",
   "request.why.deploy_invalid": "die Deploy-Datei lässt sich nicht lesen",
   "request.why.deploy_waits": "der Deploy wartet auf dein Ja",
+  "request.why.blocked_on_setup": "es wartet auf einen Einrichtungsschritt",
+  "ticket.setup_wait": "Für die Leute, die es nutzen, noch nicht live: Heute sehen sie {users_see}. Es funktioniert, sobald {step}.",
   "request.phase.done": "{title} — erledigt",
   "request.phase.cancelled": "{title} — verworfen",
   "request.more.one": "+{count} weiteres",

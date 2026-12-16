@@ -910,6 +910,8 @@
   "request.why.deploy_blocked": "son déploiement n'a pas pu démarrer",
   "request.why.deploy_invalid": "son fichier de déploiement est illisible",
   "request.why.deploy_waits": "le déploiement attend votre accord",
+  "request.why.blocked_on_setup": "il attend une étape de configuration",
+  "ticket.setup_wait": "Pas encore en ligne pour les personnes qui l’utilisent : aujourd’hui elles voient {users_see}. Cela fonctionnera une fois que {step}.",
   "request.phase.done": "{title} — terminé",
   "request.phase.cancelled": "{title} — abandonné",
   "request.more.one": "+{count} autre",

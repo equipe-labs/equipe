@@ -360,7 +360,8 @@ the person plainly it is not published yet and what is being fixed, never that i
                 by_deploy.entry(key).or_insert(None);
             }
         }
-        crate::requests::Shipped { live, by_deploy }
+        let blocked = journal.setup_waits().into_keys().collect();
+        crate::requests::Shipped { live, by_deploy, blocked }
     }
 
     /// For a cloud team (a platform key on this machine) whose apps' live

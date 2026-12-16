@@ -164,13 +164,22 @@ pub struct Shipped {
     /// The projects (by path) whose work is live only once a deploy says so,
     /// and, while it can't, why (`deploy_failed`…).
     pub by_deploy: HashMap<String, Option<String>>,
+    /// Tickets on main that can't work for the product's users until one
+    /// setup step is done (`crate::setup_wait`): not live, whatever deploys.
+    pub blocked: HashSet<TicketId>,
 }
 
 impl Shipped {
     /// Work of `t` merged into main but not live yet: `Some(why)`. `None`
     /// when it is live, or isn't on main.
     pub fn not_live(&self, t: &Ticket) -> Option<Option<String>> {
-        if !live(t) || self.live.contains(&t.id) {
+        if !live(t) {
+            return None;
+        }
+        if self.blocked.contains(&t.id) {
+            return Some(Some(crate::setup_wait::WHY.to_owned()));
+        }
+        if self.live.contains(&t.id) {
             return None;
         }
         self.by_deploy.get(t.project.as_deref()?.to_string_lossy().as_ref()).cloned()
@@ -462,6 +471,8 @@ pub fn mark(t: &Ticket, asking: bool, shipped: &Shipped) -> Option<char> {
         TicketStatus::Done if live(t) => match shipped.not_live(t) {
             None => Some('l'),
             Some(None) => Some('m'),
+            // Built, but waiting on a setup step: on main and not live, never "its deploy failed".
+            Some(Some(why)) if why == crate::setup_wait::WHY => Some('m'),
             Some(Some(_)) => Some('x'),
         },
         TicketStatus::Done => Some('d'),
@@ -1497,6 +1508,24 @@ mod tests {
         assert_eq!(news(&told, &links, &tickets, &[], &shipped, &s).map(|(m, _)| m), Some(Milestone::AllDone));
         // A project that doesn't deploy: on main is live, as before.
         let s = shipped_status(&links, &tickets, &[], &Shipped::default());
+        assert_eq!((s.parts[0].phase, s.done), (Phase::Live, true));
+    }
+
+    #[test]
+    fn work_blocked_on_a_setup_step_is_never_live_even_once_deployed() {
+        // A paying team, 2026-12-15: "Meet creation untested, Google app not ready" was reported as live.
+        let links = vec![link(1, None, Link::Asked)];
+        let tickets = vec![merged(ticket(1, "Meet links on bookings", TicketStatus::Done), 50)];
+        let words = core(Lang::En);
+        let mut shipped = Shipped { blocked: HashSet::from([1]), ..Shipped::default() };
+        shipped.live.insert(1);
+        let s = shipped_status(&links, &tickets, &[], &shipped);
+        assert_eq!((s.parts[0].phase, s.parts[0].not_live.as_deref(), s.done), (Phase::OnMain, Some(crate::setup_wait::WHY), false));
+        assert_eq!(line(&s, words, &|_| String::new()), "Meet links on bookings — on main, not live: it waits on one setup step");
+        assert_eq!(mark(&tickets[0], false, &shipped), Some('m'), "on main and not live, never \"its deploy failed\"");
+        // The step is done: live again.
+        shipped.blocked.clear();
+        let s = shipped_status(&links, &tickets, &[], &shipped);
         assert_eq!((s.parts[0].phase, s.done), (Phase::Live, true));
     }
 

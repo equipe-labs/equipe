@@ -905,6 +905,8 @@
   "request.why.deploy_blocked": "部署无法开始",
   "request.why.deploy_invalid": "无法读取部署文件",
   "request.why.deploy_waits": "部署在等你确认",
+  "request.why.blocked_on_setup": "还在等一个设置步骤",
+  "ticket.setup_wait": "对使用它的人来说还没有上线：现在他们看到的是 {users_see}。{step} 后就能用。",
   "request.phase.done": "{title} — 已完成",
   "request.phase.cancelled": "{title} — 已放弃",
   "request.more.other": "另有 {count} 项",

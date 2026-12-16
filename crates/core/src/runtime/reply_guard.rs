@@ -647,6 +647,14 @@ impl Runtime {
                 }
             }
         }
+        // Work handed in blocked on one setup step is not live for the product's users, whatever deploys say.
+        if let Some(journal) = self.journals.get(squad) {
+            let waits = journal.setup_waits();
+            for (id, wait) in &waits {
+                let title = journal.ticket(*id).ok().flatten().map(|t| t.title).unwrap_or_default();
+                not_live.push((title.chars().take(80).collect(), crate::setup_wait::guard_reason(wait)));
+            }
+        }
         let codes_hidden = crate::autonomy::sandbox_machine() || self.autonomy_mode(squad) == equipe_protocol::autonomy::Autonomy::Full;
         Facts { language, waiting, paused, not_live, codes_hidden }
     }

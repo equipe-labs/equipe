@@ -12213,6 +12213,17 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                     return Err("Only the PM changes tickets; propose a new one, or comment.".into());
                 }
                 let ticket_id = board::arg_id(&args, "id").ok_or("Which ticket? Give its id.")?;
+                // The one setup step a hand-in was blocked on is done: its work counts as live again.
+                if args.get(crate::setup_wait::DONE_ARG).and_then(Value::as_bool) == Some(true) {
+                    let journal = self.journals.get(&squad).ok_or("No journal for this squad.")?;
+                    let was = journal.setup_waits().remove(&ticket_id);
+                    let Some(was) = was else { return Err(format!("T-{ticket_id} isn't blocked on a setup step.")) };
+                    journal.set_setup_wait(ticket_id, None).map_err(|e| e.to_string())?;
+                    let _ = journal.ticket_event(ticket_id, &member, crate::setup_wait::EVENT, &format!("done: {}", was.step));
+                    let other = args.as_object().is_some_and(|o| o.keys().any(|k| k != "id" && k != crate::setup_wait::DONE_ARG));
+                    let said = format!("T-{ticket_id} is no longer blocked on \"{}\": it counts as live once it is on main and deployed.", was.step);
+                    return Ok(if other { format!("{said} Only `{}` was applied: change the rest in another call.", crate::setup_wait::DONE_ARG) } else { said });
+                }
                 // Yes to a relay's card: the missing piece made or found, and the ticket waits on it.
                 if let Some(missing) = crate::blocked_on::parse(&args)? {
                     let said = self.pm_blocked_on(&squad, &member, ticket_id, &missing)?;
@@ -12456,6 +12467,24 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 {
                     return Err(format!("Not handed in: `for_person` is read by the person, in {lang}. Write it in {lang} and hand in again.", lang = want.english_name()));
                 }
+                // Built but blocked on one setup step: never reported as live (`crate::setup_wait`). Its words are the person's.
+                let setup_wait = crate::setup_wait::parse(&args)?;
+                if let (Some(w), Some(want)) = (&setup_wait, self.squad_language(&squad))
+                    && (reply_guard::wrong_language(&w.step, want) || reply_guard::wrong_language(&w.users_see, want))
+                {
+                    return Err(format!("Not handed in: `{}` is told to the person, in {lang}. Write it in {lang} and hand in again.", crate::setup_wait::ARG, lang = want.english_name()));
+                }
+                let for_person = match &setup_wait {
+                    Some(w) => {
+                        let lang = self.squad_language(&squad).unwrap_or(self.config.lang);
+                        let line = crate::i18n::core(lang).fill("ticket.setup_wait", &[("users_see", w.users_see.clone()), ("step", w.step.clone())]);
+                        Some(match for_person {
+                            Some(text) => format!("{text}\n\n{line}"),
+                            None => line,
+                        })
+                    }
+                    None => for_person,
+                };
                 // Everything its own checks refuse — pictures, the platform's checklist on deployed work, screen checks — said at once.
                 if let Some(why) = self.hand_in_refusals(&squad, id, &args) {
                     return Err(why);
@@ -12539,6 +12568,15 @@ or as its preview link. The person is told exactly what you write."
                     None => {
                         self.handed_in_left.remove(&(squad.clone(), ticket));
                     }
+                }
+                if let (Some(w), Some(said)) = (&setup_wait, work.handed_in.as_mut()) {
+                    said.push_str(&crate::setup_wait::pm_note(w));
+                }
+                if let Some(journal) = self.journals.get(&squad) {
+                    if let Some(w) = &setup_wait {
+                        let _ = journal.ticket_event(ticket, &member, crate::setup_wait::EVENT, &format!("{} · users see: {}", w.step, w.users_see));
+                    }
+                    let _ = journal.set_setup_wait(ticket, setup_wait.clone());
                 }
                 let red_note = self.handed_in_failing_on_main(&squad, ticket, &member, &failing_on_main);
                 let on = ticket;

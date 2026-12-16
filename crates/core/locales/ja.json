@@ -905,6 +905,8 @@
   "request.why.deploy_blocked": "デプロイを開始できませんでした",
   "request.why.deploy_invalid": "デプロイファイルを読めません",
   "request.why.deploy_waits": "デプロイはあなたの確認待ちです",
+  "request.why.blocked_on_setup": "設定の手順を 1 つ待っています",
+  "ticket.setup_wait": "利用者向けにはまだ公開されていません。今は {users_see} が表示されます。{step} と使えるようになります。",
   "request.phase.done": "{title} — 完了",
   "request.phase.cancelled": "{title} — 取りやめ",
   "request.more.other": "ほか {count} 件",

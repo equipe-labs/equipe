@@ -905,6 +905,8 @@
   "request.why.deploy_blocked": "배포를 시작하지 못함",
   "request.why.deploy_invalid": "배포 파일을 읽을 수 없음",
   "request.why.deploy_waits": "배포가 확인을 기다림",
+  "request.why.blocked_on_setup": "설정 한 단계를 기다리고 있어요",
+  "ticket.setup_wait": "아직 사용하는 사람들에게는 열리지 않았어요. 지금은 {users_see}이(가) 보여요. {step} 다음에 작동해요.",
   "request.phase.done": "{title} — 완료",
   "request.phase.cancelled": "{title} — 취소됨",
   "request.more.other": "외 {count}개",
