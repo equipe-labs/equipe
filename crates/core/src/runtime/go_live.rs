@@ -269,6 +269,25 @@ Find out why and get it fixed (a ticket, if it is the project's code); then {aga
                 lane.stuck = Some("deploy_invalid".into());
                 self.tell_invalid(squad, &name, &err);
             }
+            Outcome::Held { command, sha, held } => {
+                let short = rules::short(&sha).to_owned();
+                let said = held.iter().map(|(app, why)| format!("{app} ({})", why.chars().take(600).collect::<String>())).collect::<Vec<_>>().join("; ");
+                crate::daemon_log!("equipe: {squad}: `{command}` on {short}: held by a publish check: {said}");
+                let lane = self.lanes(squad).entry(key).or_default();
+                lane.finished(Err("held by a publish check"), now);
+                lane.stuck = Some(rules::DEPLOY_HELD.into());
+                let shown = say!(self, "news.deploy_held", project = name);
+                self.brief_pm(
+                    squad,
+                    format!(
+                        "{name} is NOT live: equipe ran `{command}` on {short} {after}, and a publish check held: {said}. Nothing failed, and the \
+live site still shows the previous version. Get what the check asks for fixed (a ticket for the change it names); \
+then {again}. Tell the person plainly it is not live yet and is being fixed before it goes out — never that it \
+is live, done, or that the deploy failed — and never name the check."
+                    ),
+                    Some(shown),
+                );
+            }
             Outcome::NotLive { command, sha, skipped, refused } => {
                 let short = rules::short(&sha).to_owned();
                 let said = |list: &[(String, String)]| list.iter().map(|(app, why)| format!("{app} ({why})")).collect::<Vec<_>>().join(", ");
@@ -367,12 +386,14 @@ the person plainly it is not published yet and what is being fixed, never that i
     /// commits are known: what they carry of its landings on main. `None`
     /// on a desktop squad, or before the platform answered once.
     pub(super) fn cloud_carried(&self, squad: &str) -> Option<crate::cloud_live::Carried> {
-        let commits = crate::sprint::platform::Platform::discover().and_then(|p| crate::sprint::platform::live_commits_cached(&p))?;
+        let commits = crate::sprint::platform::Platform::discover().and_then(|p| crate::sprint::platform::live_app_commits_cached(&p))?;
         if commits.is_empty() {
             return None;
         }
         let journal = self.journals.get(squad)?;
-        Some(crate::cloud_live::carried(&journal.deploys(), &commits))
+        // Each ticket's own app, where it names one: only that app's live commit makes its work live.
+        let apps: std::collections::HashMap<TicketId, String> = journal.tickets().unwrap_or_default().into_iter().filter_map(|t| Some((t.id, t.app?))).collect();
+        Some(crate::cloud_live::carried(&journal.deploys(), &commits, |t| apps.get(&t).cloned()))
     }
 
     /// Each minute, for a cloud team (`crate::cloud_live`): work the

@@ -111,9 +111,9 @@ impl Platform {
     /// From one `/v1/resources` read: whether a product is live for the
     /// sprint loop ([`live_from`]) and the commits its apps are live from
     /// ([`live_commits_from`]).
-    pub async fn resources_state(&self) -> Result<(bool, Vec<String>), String> {
+    pub async fn resources_state(&self) -> Result<(bool, Vec<(String, String)>), String> {
         let v = self.get("/v1/resources").await?;
-        Ok((live_from(&v, now_unix()), live_commits_from(&v)))
+        Ok((live_from(&v, now_unix()), live_app_commits_from(&v)))
     }
 
     /// `POST /v1/review/judge` with `request` (`crate::review_judge::request`): the answer's status and body as they
@@ -246,8 +246,8 @@ struct Live {
     at: std::time::Instant,
     live: bool,
     busy: bool,
-    /// The commits the team's apps are live from; `None` until read once.
-    commits: Option<Vec<String>>,
+    /// Each app and the commit it is live from; `None` until read once.
+    commits: Option<Vec<(String, String)>>,
 }
 
 fn live_cache() -> &'static Mutex<Option<Live>> {
@@ -284,6 +284,16 @@ pub fn live_cached(platform: &Platform) -> bool {
 /// background at most every [`COMMITS_EVERY`]. `None` until the platform
 /// answered once: nothing is known, so nothing is held back.
 pub fn live_commits_cached(platform: &Platform) -> Option<Vec<String>> {
+    live_app_commits_cached(platform).map(|pairs| {
+        let mut out: Vec<String> = pairs.into_iter().map(|(_, c)| c).collect();
+        out.sort();
+        out.dedup();
+        out
+    })
+}
+
+/// [`live_commits_cached`], each with its app: (app, commit).
+pub fn live_app_commits_cached(platform: &Platform) -> Option<Vec<(String, String)>> {
     refresh_cached(platform, COMMITS_EVERY);
     live_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().and_then(|l| l.commits.clone())
 }
@@ -444,6 +454,22 @@ pub fn cloud_facts_cached(platform: &Platform) -> Option<CloudFacts> {
 /// The commits a team's apps are live from, as `/v1/resources` says
 /// (each app's `live_commit.commit`, set by the platform on every live
 /// deploy that named its commit).
+pub fn live_app_commits_from(v: &Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = v
+        .get("resources")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|x| x.get("kind").and_then(Value::as_str) == Some("app"))
+        .filter_map(|x| Some((x.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(), x.get("live_commit")?.get("commit")?.as_str()?.to_owned())))
+        .filter(|(_, c)| c.len() >= 7 && c.chars().all(|ch| ch.is_ascii_hexdigit()))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The commits alone of [`live_app_commits_from`], each once.
 pub fn live_commits_from(v: &Value) -> Vec<String> {
     let mut out: Vec<String> = v
         .get("resources")
