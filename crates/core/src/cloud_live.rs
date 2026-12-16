@@ -36,36 +36,67 @@ pub struct Carried {
     pub waiting: Vec<(TicketId, u64)>,
 }
 
-/// [`carried_by`] with git in each project's folder.
-pub fn carried(deploys: &[Deploy], commits: &[String]) -> Carried {
-    carried_by(deploys, commits, has_commit, contains)
+/// [`carried_by_app`] with git in each project's folder: `commits` are (app, live commit); `app_of`, the app a ticket
+/// is for, when it is known.
+pub fn carried(deploys: &[Deploy], commits: &[(String, String)], app_of: impl Fn(TicketId) -> Option<String>) -> Carried {
+    carried_by_app(deploys, commits, app_of, has_commit, contains)
 }
 
 /// What `commits` (the apps' live commits) carry of `deploys`' landings on
 /// main. `has(path, commit)`: the project's repository has the commit;
-/// `ancestor(path, landed, live)`: `live` contains `landed`.
+/// `ancestor(path, landed, live)`: `live` contains `landed`. Any app's live
+/// commit counts for any ticket: [`carried_by_app`] with no app known.
 pub fn carried_by(deploys: &[Deploy], commits: &[String], has: impl Fn(&Path, &str) -> bool, ancestor: impl Fn(&Path, &str, &str) -> bool) -> Carried {
+    let commits: Vec<(String, String)> = commits.iter().map(|c| (String::new(), c.clone())).collect();
+    carried_by_app(deploys, &commits, |_| None, has, ancestor)
+}
+
+/// [`carried_by`], by app: a ticket for a known app (`app_of`) that has a live
+/// commit in the project's repository is live only once that app's own live
+/// commit contains its landing. Several apps live from one repository: another
+/// app's live commit moving to main (its own deploy, or `deploy_main` carrying
+/// an unchanged app to main) said nothing of this app, whose version a publish
+/// check held — and the person read "live · all done" for work that wasn't
+/// (2026-12-16). A ticket whose app isn't known, or has no live commit here,
+/// goes by any app's, as before.
+pub fn carried_by_app(
+    deploys: &[Deploy],
+    commits: &[(String, String)],
+    app_of: impl Fn(TicketId) -> Option<String>,
+    has: impl Fn(&Path, &str) -> bool,
+    ancestor: impl Fn(&Path, &str, &str) -> bool,
+) -> Carried {
     let mut out = Carried::default();
     if commits.is_empty() {
         return out;
     }
-    let mut lives: HashMap<PathBuf, Vec<&String>> = HashMap::new();
+    let mut lives: HashMap<PathBuf, Vec<&(String, String)>> = HashMap::new();
     for d in deploys.iter().filter(|d| d.source == DeploySource::Main) {
-        lives.entry(d.path.clone()).or_insert_with(|| commits.iter().filter(|c| has(&d.path, c)).collect());
+        lives.entry(d.path.clone()).or_insert_with(|| commits.iter().filter(|(_, c)| has(&d.path, c)).collect());
     }
     for (path, live) in &lives {
         if !live.is_empty() {
             out.by_deploy.insert(path.to_string_lossy().into_owned());
         }
     }
+    let mut apps: HashMap<TicketId, Option<String>> = HashMap::new();
     let mut waiting: Vec<(TicketId, u64)> = Vec::new();
     for d in deploys.iter().filter(|d| d.source == DeploySource::Main && !d.tickets.is_empty()) {
         let Some(live) = lives.get(&d.path).filter(|l| !l.is_empty()) else { continue };
-        if live.iter().any(|c| ancestor(&d.path, &d.to, c)) {
-            out.live.extend(d.tickets.iter().copied());
-        } else {
-            // Only what the person can see waits to go live: the record's items.
-            for t in d.items.iter().flat_map(|i| i.tickets.iter().copied()) {
+        let carries = |t: TicketId, apps: &mut HashMap<TicketId, Option<String>>| {
+            let app = apps.entry(t).or_insert_with(|| app_of(t)).clone();
+            let own: Vec<&&(String, String)> = live.iter().filter(|(a, _)| app.as_deref().is_some_and(|app| a == app)).collect();
+            let from: Vec<&&(String, String)> = if own.is_empty() { live.iter().collect() } else { own };
+            from.iter().any(|(_, c)| ancestor(&d.path, &d.to, c))
+        };
+        for &t in &d.tickets {
+            if carries(t, &mut apps) {
+                out.live.insert(t);
+            }
+        }
+        // Only what the person can see waits to go live: the record's items.
+        for t in d.items.iter().flat_map(|i| i.tickets.iter().copied()) {
+            if !carries(t, &mut apps) {
                 waiting.push((t, d.at));
             }
         }
@@ -227,6 +258,32 @@ mod tests {
         assert!(c.waiting.is_empty());
     }
 
+    /// Two apps live from one repository: T-40 (the logo, app "site") landed at c3 and its deploy was held, while the
+    /// other app, "shop", went live at d4 (it carried main). T-40 is not live, because "site" still runs b2; T-41, for
+    /// "shop", is. A ticket whose app isn't known goes by any app's live commit, as before.
+    #[test]
+    fn another_apps_live_commit_never_makes_a_held_apps_work_live() {
+        let (has, ancestor) = history();
+        let deploys = [landing(1, APP, "c3c3c3c", 200, &[40]), landing(2, APP, "d4d4d4d", 300, &[41, 42])];
+        let commits = [("site".to_owned(), "b2b2b2b".to_owned()), ("shop".to_owned(), "d4d4d4d".to_owned())];
+        let app_of = |t: TicketId| match t {
+            40 => Some("site".to_owned()),
+            41 => Some("shop".to_owned()),
+            _ => None,
+        };
+        let c = carried_by_app(&deploys, &commits, app_of, &has, &ancestor);
+        assert_eq!(c.live, HashSet::from([41, 42]), "{c:?}");
+        assert_eq!(c.waiting, vec![(40, 200)]);
+        // "site" deployed at d4 once its fix passed: live.
+        let commits = [("site".to_owned(), "d4d4d4d".to_owned()), ("shop".to_owned(), "d4d4d4d".to_owned())];
+        assert_eq!(carried_by_app(&deploys, &commits, app_of, &has, &ancestor).live, HashSet::from([40, 41, 42]));
+        // An app with no live commit in this repository (never live, another repository): any app's, as before.
+        let commits = [("shop".to_owned(), "d4d4d4d".to_owned())];
+        assert_eq!(carried_by_app(&deploys, &commits, app_of, &has, &ancestor).live, HashSet::from([40, 41, 42]));
+        // Without apps, the old rule: any live commit.
+        assert_eq!(carried_by(&deploys, &["b2b2b2b".into(), "d4d4d4d".into()], &has, &ancestor).live, HashSet::from([40, 41, 42]));
+    }
+
     /// No live commit known (a desktop squad, the platform not read yet, an
     /// app deployed before commits were recorded): nothing changes.
     #[test]
@@ -272,9 +329,9 @@ mod tests {
         assert!(!has_commit(&dir, "0123456789abcdef0123456789abcdef01234567"));
         assert!(contains(&dir, &one, &two) && !contains(&dir, &two, &one));
         let deploys = [landing(1, &dir.to_string_lossy(), &two, 50, &[7])];
-        let c = carried(&deploys, std::slice::from_ref(&one));
+        let c = carried(&deploys, &[("app".to_owned(), one.clone())], |_| None);
         assert_eq!((c.live.len(), c.waiting.clone()), (0, vec![(7, 50)]));
-        let c = carried(&deploys, std::slice::from_ref(&two));
+        let c = carried(&deploys, &[("app".to_owned(), two.clone())], |_| None);
         assert_eq!((c.live, c.waiting.len()), (HashSet::from([7]), 0));
         let _ = std::fs::remove_dir_all(&dir);
     }

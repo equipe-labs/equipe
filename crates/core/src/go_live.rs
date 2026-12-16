@@ -408,6 +408,9 @@ pub enum Outcome {
     /// app it skipped, and why (`never live`: a first version, which goes out
     /// with its own first deploy), or a refused deploy (`not_published`).
     NotLive { command: String, sha: String, skipped: Vec<(String, String)>, refused: Vec<(String, String)> },
+    /// The platform's `deploy_main` ran on `sha` and a publish check held each app it didn't put live: nothing failed,
+    /// those versions wait for a fix (`held`: each app and what its check said). The live site is unchanged.
+    Held { command: String, sha: String, held: Vec<(String, String)> },
 }
 
 /// What the platform's `deploy_main` answered (`equipe-cloud mcp/deploy-main.mjs`):
@@ -418,7 +421,19 @@ pub struct CloudAnswer {
     pub live: Vec<String>,
     pub skipped: Vec<(String, String)>,
     pub failed: Vec<(String, String)>,
+    /// Of `failed`, those a publish check held (`held` in the answer): the app and the check's code.
+    pub held: Vec<(String, String)>,
 }
+
+impl CloudAnswer {
+    /// Whatever didn't go live was held by a publish check, and something was: nothing failed.
+    pub fn only_held(&self) -> bool {
+        !self.held.is_empty() && self.failed.len() == self.held.len()
+    }
+}
+
+/// Why a project's work on main isn't live while a publish check holds its version (`crate::requests::Shipped`).
+pub const DEPLOY_HELD: &str = "deploy_held";
 
 /// The reason equipe gives an app `deploy_main` skipped because it was never
 /// live: a first version goes out with its own first deploy.
@@ -449,9 +464,10 @@ pub fn cloud_answer(printed: &str) -> Option<CloudAnswer> {
             (named(e), if never { NEVER_LIVE.to_owned() } else { why })
         })
         .collect();
+    let held: Vec<(String, String)> = list("failed").iter().filter_map(|e| Some((named(e), e.get("held")?.as_str()?.to_owned()))).collect();
     let mut failed: Vec<(String, String)> = list("failed").iter().map(|e| (named(e), why(e))).collect();
     failed.extend(list("deployed").iter().filter(|e| e.get("verified").and_then(serde_json::Value::as_bool) == Some(false)).map(|e| (named(e), why(e))));
-    Some(CloudAnswer { live, skipped, failed })
+    Some(CloudAnswer { live, skipped, failed, held })
 }
 
 /// One go at deploying `project`: its command found ([`find`]), run on a
@@ -477,6 +493,15 @@ pub fn go(project: &Path, confirmed: Option<&str>, from: Option<&str>, log: &Pat
         };
         crate::daemon_log!("equipe: deploying {} at {}: `{command}` in {}", project.display(), short(&sha), dir.display());
         let ran = run(&dir, &command, go.timeout, log);
+        // Every app that didn't go live was held by a publish check: not a failed deploy, a version waiting for a fix.
+        // Other apps may have gone live in the same run: what they carry is read from the platform's live commits
+        // (`crate::cloud_live`, by app), so only the held app's work waits. Said as such, so the person hears "not live yet, being fixed" and never "deploy failed" (2026-12-16).
+        if command.trim() == CLOUD_COMMAND
+            && let Some(answer) = std::fs::read_to_string(log).ok().as_deref().and_then(cloud_answer)
+            && answer.only_held()
+        {
+            return Outcome::Held { command, sha, held: answer.failed };
+        }
         if !ran.ok {
             return Outcome::Failed { command, sha, ran, timeout: go.timeout };
         }
@@ -685,6 +710,24 @@ mod tests {
         let a = cloud_answer(notes_only).unwrap();
         assert_eq!(a.live, vec!["free-football".to_owned()]);
         assert_eq!(a.skipped.len(), 1);
+    }
+
+    #[test]
+    fn a_version_a_publish_check_held_is_held_never_failed_or_live() {
+        // A logo change whose version the price check held (2026-12-16): told "deploy failed", while another app's
+        // unchanged build carried main and the request read "live · all done".
+        let held = r#"{"deployed":[],"unchanged":["shop"],"skipped":[],"failed":[{"app":"site","why":"price_missing: not published yet (hold 1 of 2). State the price.","held":"price"}],"live":"not_published"}"#;
+        let a = cloud_answer(held).unwrap();
+        assert_eq!(a.held, vec![("site".to_owned(), "price".to_owned())]);
+        assert!(a.only_held(), "{a:?}");
+        assert_eq!(a.live, vec!["shop".to_owned()], "the other app is live; what it carries is read by app (cloud_live)");
+        // A real failure beside a hold: a failure, as before.
+        let both = r#"{"deployed":[],"skipped":[],"failed":[{"app":"site","why":"price_missing: not published yet (hold 1 of 2).","held":"price"},{"app":"api","why":"the build in api/ failed"}]}"#;
+        assert!(!cloud_answer(both).unwrap().only_held());
+        // An older platform that doesn't say held: a failure, as before.
+        let old = r#"{"deployed":[],"skipped":[],"failed":[{"app":"site","why":"price_missing: not published yet (hold 1 of 2)."}]}"#;
+        assert!(!cloud_answer(old).unwrap().only_held());
+        assert!(!cloud_answer(r#"{"deployed":[],"skipped":[],"failed":[]}"#).unwrap().only_held());
     }
 
     #[test]
