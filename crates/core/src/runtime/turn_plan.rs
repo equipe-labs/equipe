@@ -109,6 +109,8 @@ pub(super) struct Servers<'a> {
     pub phone: bool,
     /// The squad's outside servers for this member, each with who holds its credential.
     pub outside: &'a [(McpServer, Credential)],
+    /// The lead's conversation about one project (`crate::project_sessions`): its board server pins every call to it.
+    pub project: Option<&'a str>,
 }
 
 impl Servers<'_> {
@@ -134,6 +136,9 @@ impl Servers<'_> {
         }
         if let Some(run) = self.run && let Some(args) = servers[MCP_SERVER]["args"].as_array_mut() {
             args.extend([json!("--run"), json!(run)]);
+        }
+        if let Some(project) = self.project && let Some(args) = servers[MCP_SERVER]["args"].as_array_mut() {
+            args.extend([json!("--project"), json!(project)]);
         }
         if let Some(port) = self.browser {
             servers[browser::SERVER] = browser::entry(port);
@@ -191,6 +196,9 @@ impl Servers<'_> {
             }
             if let Some(run) = run {
                 args.extend(["--run".to_owned(), run.to_owned()]);
+            }
+            if let (Some(project), None) = (self.project, server) {
+                args.extend(["--project".to_owned(), project.to_owned()]);
             }
             args
         };
@@ -596,6 +604,7 @@ mod tests {
             design: Some(Path::new("/opt/equipe-design")),
             phone: true,
             outside: &outside,
+            project: None,
         };
         let claude: Value = serde_json::from_str(&servers.claude_config()).unwrap();
         let claude: Vec<&String> = claude["mcpServers"].as_object().unwrap().keys().collect();
@@ -624,6 +633,7 @@ mod tests {
             design: None,
             phone: false,
             outside: &[],
+            project: None,
         };
         let plain: Value = serde_json::from_str(&servers.claude_config()).unwrap();
         let preloaded: Value = serde_json::from_str(&with_preload(&servers.claude_config())).unwrap();
@@ -650,6 +660,7 @@ mod tests {
             design: None,
             phone: false,
             outside: &[],
+            project: None,
         };
         let claude: Value = serde_json::from_str(&servers.claude_config()).unwrap();
         assert_eq!(
@@ -682,6 +693,7 @@ mod tests {
             design: None,
             phone: false,
             outside: &[],
+            project: None,
         };
         let ask = servers(Some(9222)).codex(Mode::Ask, false);
         let auto = servers(Some(9222)).codex(Mode::Auto, false);

@@ -1385,6 +1385,25 @@ impl Journal {
         self.set_meta(&format!("threads:{id}"), &serde_json::json!({ "current": current, "others": others }).to_string())
     }
 
+    /// The squad's own word on one lead conversation per project (`crate::project_sessions`), if it has one: it wins
+    /// over the team machine's switch.
+    pub fn project_sessions(&self) -> Option<String> {
+        self.meta(crate::project_sessions::META).filter(|v| !v.trim().is_empty())
+    }
+
+    pub fn set_project_sessions(&self, on: Option<bool>) -> Result<()> {
+        self.set_meta(crate::project_sessions::META, on.map_or("", |on| if on { "on" } else { "off" }))
+    }
+
+    /// Whether lead session `id`'s shared conversation was retired when one conversation per project began.
+    pub fn project_sessions_split(&self, id: SessionId) -> bool {
+        self.meta(&crate::project_sessions::split_key(id)).is_some_and(|v| v == "1")
+    }
+
+    pub fn set_project_sessions_split(&self, id: SessionId, split: bool) -> Result<()> {
+        self.set_meta(&crate::project_sessions::split_key(id), if split { "1" } else { "" })
+    }
+
     /// How many extra members of a role equipe may bring in when its work
     /// waits; 2 unless the person set it.
     pub fn scale(&self) -> usize {

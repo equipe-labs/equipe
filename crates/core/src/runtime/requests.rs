@@ -454,7 +454,22 @@ impl Runtime {
         if about.is_none() && aside.is_empty() {
             return self.requests_context(id);
         }
+        // One conversation per project (`project_threads`): a request is this conversation's when its work is this
+        // project's, or — with no work yet — when it was asked here; never one asked in another project's chat.
+        let thread = self.desk_thread(id).flatten().and_then(|p| self.project_scope_cached(&squad, &p));
+        let said_here: Vec<String> = match &thread {
+            Some(_) => self.conversation_lines(id).into_iter().filter_map(|e| if let Entry::User { text, .. } = e { Some(text) } else { None }).collect(),
+            None => Vec::new(),
+        };
         let ours = |r: &Request| {
+            if let Some(scope) = &thread {
+                let asked = r.title.trim_end_matches('…').trim();
+                return if r.tickets.is_empty() {
+                    !asked.is_empty() && said_here.iter().any(|t| t.contains(asked))
+                } else {
+                    r.tickets.iter().any(|l| scope.own.contains(&l.ticket))
+                };
+            }
             let apps: Vec<Option<String>> = r.tickets.iter().map(|l| self.journals.get(&squad).and_then(|j| j.ticket(l.ticket).ok().flatten()).and_then(|t| t.app)).collect();
             apps.is_empty() || apps.iter().any(|a| turn_context::keeps(a.as_deref(), about, aside))
         };

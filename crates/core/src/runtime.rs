@@ -152,6 +152,7 @@ mod reply_guard;
 mod review_gate;
 mod self_check;
 mod quick_edit;
+mod project_threads;
 pub use turn_end::turn_ending;
 use turn_end::{RunEnd, TurnEnds, TurnWatch};
 
@@ -938,6 +939,7 @@ pub fn start_with(config: Config, seams: Seams) -> (Handle, UnboundedReceiver<Ev
         next_approval: 1,
         focus: HashMap::new(),
         aside: HashMap::new(),
+        calling_scope: None,
         said_about: None,
         system_said: Vec::new(),
         operator_said: HashMap::new(),
@@ -1226,6 +1228,9 @@ struct DeskThread {
     claude_session: Option<String>,
     history: Vec<responses::Message>,
     desk_context: Option<(u64, u64)>,
+    /// What this conversation was told of the blocks in front of a message (`turn_context::Told`), kept with it while
+    /// another is the current one.
+    told: turn_context::Told,
 }
 
 struct Session {
@@ -1772,6 +1777,9 @@ struct Runtime {
     /// Each squad's projects (app names) the person archived or deleted
     /// ([`Command::SetAside`]): left out of every context and waiting list.
     aside: HashMap<String, std::collections::BTreeSet<String>>,
+    /// The project the tool call being run now is scoped to, when it comes from the lead's conversation about one
+    /// project under `project_sessions` ([`Runtime::scope_call`]): what it reads is that project's only.
+    calling_scope: Option<crate::project_sessions::Scope>,
     /// While a message of the person's is handled: the project the screen
     /// that sent it shows (`Some(None)`: the whole squad) — it, not the
     /// focus another screen set last, says what the message is about.
@@ -5716,7 +5724,21 @@ runbooks and reports live there, and work across the projects or on running them
             // Said while it works: it reads it at its next step and carries on,
             // steered (what is said mid-work is mostly a correction); an engine
             // that can't take it mid-turn gets it as a memo.
-            if let Some(steer) = session.steer.clone() {
+            // With one conversation per project, a message about another project never goes into this one's turn: it
+            // waits as a memo and opens its own project's conversation when this turn ends.
+            let elsewhere = match self.desk_thread(id) {
+                Some(now) => {
+                    let squad = self.sessions.get(&id).and_then(|s| s.squad.clone());
+                    let looking = match (self.looking_at(id), squad) {
+                        (Some(p), Some(q)) => Some(self.thread_key(&q, &p)),
+                        (p, _) => p,
+                    };
+                    looking != now
+                }
+                None => false,
+            };
+            let Some(session) = self.sessions.get_mut(&id) else { return };
+            if let Some(steer) = session.steer.clone().filter(|_| !elsewhere) {
                 // Each steer says which project it is about, as a message does:
                 // several read together at one step may be about different ones.
                 let project = self.looking_at(id);
@@ -6081,6 +6103,8 @@ runbooks and reports live there, and work across the projects or on running them
         {
             self.publish(Event::Thread { session: id, project: about.clone() });
         }
+        // One conversation per project: the one this message is about is the current one from here on.
+        self.enter_desk_thread(id);
         self.publish_said(id, &text, false);
         // What the person writes in is what the squad writes for them: their
         // own words only — never the platform's notes (a monitor's nudge is
@@ -6127,6 +6151,9 @@ runbooks and reports live there, and work across the projects or on running them
         let sprint = self.sessions.get(&id).filter(|s| s.is_pm() && s.work.is_none()).and_then(|s| s.squad.clone()).and_then(|squad| self.sprint_context(&squad));
         // In a project's chat, only that project's held notes travel with the message: another project's wait for a
         // later turn (`turn_context::briefing_for`), so they are never reported in this project's chat.
+        // One conversation per project: its own held notes, none that says anything of another project's.
+        let thread_about = self.desk_thread(id).flatten();
+        let held = self.held_for_thread(id, thread_about.as_deref());
         let ticket_app: std::collections::HashMap<TicketId, String> = match self.sessions.get(&id).filter(|s| s.is_pm() && s.work.is_none() && about.is_some()).and_then(|s| s.squad.clone()) {
             Some(squad) => self.tickets(&squad).iter().filter_map(|t| t.app.clone().map(|a| (t.id, a))).collect(),
             None => std::collections::HashMap::new(),
@@ -6138,8 +6165,14 @@ runbooks and reports live there, and work across the projects or on running them
         // A message sent at once about several projects: each part says its own.
         let text = session.send_now_prompt.take().unwrap_or(text);
         let scoped = if session.is_pm() && session.work.is_none() { about.as_deref() } else { None };
-        let (now, later) = turn_context::briefing_for(std::mem::take(&mut session.briefing), scoped, |t| ticket_app.get(&t).cloned());
-        session.briefing = later;
+        let now = match held {
+            Some(now) => now,
+            None => {
+                let (now, later) = turn_context::briefing_for(std::mem::take(&mut session.briefing), scoped, |t| ticket_app.get(&t).cloned());
+                session.briefing = later;
+                now
+            }
+        };
         // What the PM missed travels with its next message; the person sees only theirs.
         let prompt = match now {
             briefing if briefing.is_empty() => text,
@@ -6154,7 +6187,9 @@ runbooks and reports live there, and work across the projects or on running them
         // after that only as they change (`turn_context`).
         let mut parts: Vec<turn_context::Part> = Vec::new();
         let whole = about.is_none() && overview.is_some();
-        if let Some(project) = &about {
+        if let Some(project) = thread_about.as_ref().filter(|_| about.is_some()) {
+            parts.push(turn_context::Part::every_time("scope", crate::project_sessions::framing(project)));
+        } else if let Some(project) = &about {
             parts.push(turn_context::Part::every_time("scope", format!("[equipe: the person is looking at the project {project} — new work is for it unless they say otherwise. Your answer shows in its chat only: say only its part there — another project's news reaches that project's chat with its work]")));
         } else if whole {
             parts.push(turn_context::Part::every_time("scope", turn_context::WHOLE_SQUAD_FRAMING.to_owned()));
@@ -6271,13 +6306,18 @@ runbooks and reports live there, and work across the projects or on running them
     /// A lane of member `main` for its conversation about `project`, taking
     /// that conversation up where the member left it.
     fn open_lane(&mut self, main: SessionId, project: Option<String>) -> Option<SessionId> {
+        // One conversation per project (`project_threads`): a lane that takes the desk's current conversation is about
+        // that conversation's project, whatever it was asked to be about.
+        let switched = self.sessions.get(&main).and_then(|m| m.squad.clone()).is_some_and(|q| self.project_sessions_on(&q));
         let m = self.sessions.get_mut(&main)?;
+        let project = if switched && m.work.is_some() { m.thread.clone() } else { project };
         // On a ticket, the member's conversation waits in its own place.
         let thread = if m.work.is_some() {
             DeskThread {
                 claude_session: m.claude_session.take(),
                 history: std::mem::take(&mut m.history),
                 desk_context: m.desk_context.take(),
+                told: turn_context::Told::default(),
             }
         } else {
             m.threads.remove(&project).unwrap_or_default()
@@ -6430,19 +6470,27 @@ runbooks and reports live there, and work across the projects or on running them
     /// A lane goes back into its member: its conversation is the member's for
     /// that project again, taken up there next time — its browser closes.
     fn fold_lane(&mut self, lane: SessionId) {
-        let Some((main, project)) = self.sessions.get(&lane).and_then(|s| s.lane.clone()) else {
+        let Some((main, _)) = self.sessions.get(&lane).and_then(|s| s.lane.clone()) else {
             return;
         };
+        let switched = self.sessions.get(&main).and_then(|m| m.squad.clone()).is_some_and(|q| self.project_sessions_on(&q));
         self.publish(Event::SessionClosed { session: lane });
         let Some(s) = self.sessions.remove(&lane) else {
             return;
         };
+        // The project its conversation is about now (a lane's own thread: the one it was opened about, unless one
+        // conversation per project moved it on).
+        let project = s.thread.clone();
         if let Some(m) = self.sessions.get_mut(&main) {
-            let thread = DeskThread { claude_session: s.claude_session, history: s.history, desk_context: s.desk_context };
+            let thread = DeskThread { claude_session: s.claude_session, history: s.history, desk_context: s.desk_context, told: s.told };
             // The conversation taken from it while it was on a ticket: back in
             // place — unless it began another meanwhile.
             if m.claude_session.is_none() && m.history.is_empty() {
                 (m.claude_session, m.history, m.desk_context) = (thread.claude_session, thread.history, thread.desk_context);
+                if switched {
+                    m.thread = project;
+                    m.told = thread.told;
+                }
             } else {
                 m.threads.entry(project).or_insert(thread);
             }
@@ -6462,8 +6510,8 @@ runbooks and reports live there, and work across the projects or on running them
             .filter_map(|(project, t)| Some((project.clone().unwrap_or_default(), t.claude_session.clone()?)))
             .collect();
         for s in self.sessions.values().filter(|s| !s.kept && s.lane.as_ref().is_some_and(|(of, _)| *of == main)) {
-            if let (Some((_, project)), Some(claude)) = (&s.lane, &s.claude_session) {
-                others.insert(project.clone().unwrap_or_default(), claude.clone());
+            if let (Some(_), Some(claude)) = (&s.lane, &s.claude_session) {
+                others.insert(s.thread.clone().unwrap_or_default(), claude.clone());
             }
         }
         let (thread, squad) = (m.thread.clone(), m.squad.clone());
@@ -6485,6 +6533,17 @@ runbooks and reports live there, and work across the projects or on running them
     /// changes ([`turn_context`]) — decided once it is known whether this
     /// turn goes on in the same conversation or a fresh one.
     fn start_turn_with(&mut self, id: SessionId, mut parts: Vec<turn_context::Part>, body: String) {
+        // One conversation per project (`project_threads`): the turn goes on in its project's conversation, and what
+        // equipe puts in front of it says nothing of another project's.
+        self.enter_desk_thread(id);
+        let thread_scope = self.desk_scope(id);
+        if let Some(scope) = &thread_scope {
+            for part in parts.iter_mut() {
+                if let Some(text) = part.body.take() {
+                    part.body = Some(scope.strip(&text)).filter(|t| !t.trim().is_empty());
+                }
+            }
+        }
         // What it was asked while its turns waited on the lean profile goes first (`lean::Runtime::hold_lean`).
         let body = match self.take_lean_held(id).filter(|h| !h.is_empty()) {
             Some(held) if body.trim().is_empty() => held,
@@ -6545,6 +6604,8 @@ runbooks and reports live there, and work across the projects or on running them
         // it only then, once its conversation is kept.
         let handoff = opening.is_none() && lean.opening.is_some();
         let opening = opening.or(lean.opening.take());
+        // A project's conversation begun fresh under one conversation per project: opened with its own earlier lines.
+        let opening = opening.or_else(|| self.thread_seed(id));
         let mut profile = self.turn_profile(id, &lean);
         // Started over just now, either way: its new conversation's cache lifetime goes by that
         // (`cost_levers::Conversation`), as it does by the marker each way leaves in the journal.
@@ -6578,7 +6639,11 @@ runbooks and reports live there, and work across the projects or on running them
         // The squad's memory as its files say now — the person's edits in Finder
         // included, its index brought up to date before their changes are saved.
         watchdog::mark("turn start: squad memory");
-        let facts = self.squad_memory(id);
+        let mut facts = self.squad_memory(id);
+        // A project's conversation reads no fact about another project.
+        if let Some(scope) = &thread_scope {
+            facts.retain(|f| !scope.foreign_in(&format!("{}\n{}\n{}", f.name, f.description, f.body)));
+        }
         watchdog::mark("turn start: person's changes saved");
         let saved_first = self.save_persons_changes(id);
         // A light design QA session: its report's folder, and a review's changes' reports.
@@ -6593,8 +6658,13 @@ runbooks and reports live there, and work across the projects or on running them
             return;
         };
         let squad = session.squad.clone();
-        let projects = squad.as_deref().map(|s| self.projects_cached(s)).unwrap_or_default();
-        let hq = squad.as_deref().and_then(|s| self.journals.get(s)).and_then(Journal::hq).map(|p| board::project_name(&p));
+        let mut projects = squad.as_deref().map(|s| self.projects_cached(s)).unwrap_or_default();
+        let mut hq = squad.as_deref().and_then(|s| self.journals.get(s)).and_then(Journal::hq).map(|p| board::project_name(&p));
+        // A project's conversation knows of its own project only: its charter names no other, it reads no other's folder.
+        if let Some(scope) = &thread_scope {
+            projects.retain(|p| scope.path.as_ref() == Some(p));
+            hq = hq.filter(|h| scope.path.as_ref().is_some_and(|p| board::project_name(p) == *h));
+        }
         let equipe_path = self.config.equipe_binary.as_ref().map(|p| p.to_string_lossy().into_owned());
         let board_tools = session.member.is_some() && has_tools(session) && self.config.equipe_binary.is_some();
         let language = squad.as_deref().and_then(|s| self.journals.get(s)).and_then(Journal::language);
@@ -6681,6 +6751,7 @@ runbooks and reports live there, and work across the projects or on running them
                 design: design.as_deref(),
                 phone,
                 outside: &outside,
+                project: thread_scope.as_ref().map(|s| s.project.as_str()),
             }),
             _ => None,
         };
@@ -6984,7 +7055,11 @@ runbooks and reports live there, and work across the projects or on running them
         // there and ran unfenced anyway (equipereul-eopge-mz02, 2026-11-30); what only touches the machine is allowed
         // by `sandbox_machine_allows`, and the deny rules hold either way.
         let fenced = turn_plan::fenced(member_rules, access, mode, sandbox_machine);
-        let other_homes = squad.as_deref().map(|s| squad_home::others(&self.config.home, s)).unwrap_or_default();
+        let mut other_homes = squad.as_deref().map(|s| squad_home::others(&self.config.home, s)).unwrap_or_default();
+        // A project's conversation never reads another project's folder, as it never reads another squad's.
+        if let Some(scope) = &thread_scope {
+            other_homes.extend(scope.foreign_paths.iter().cloned());
+        }
         let deny = turn_plan::deny_rules(member_rules, guarded, &add_dirs, &instructions, &other_homes);
         let mut hooks = guarded.then(|| self.config.equipe_binary.as_deref().map(|binary| guard::hooks(binary, &cwd, &kept_read_only))).flatten();
         // A screenshot it already looked at isn't read again: it is in its
@@ -7321,7 +7396,15 @@ runbooks and reports live there, and work across the projects or on running them
                     access,
                     resume,
                     charter,
-                    memory: session.memory.clone(),
+                    // A project's conversation keeps its engine's own memory apart, one folder per project.
+                    memory: match (&thread_scope, &session.memory) {
+                        (Some(scope), Some(dir)) => {
+                            let dir = crate::project_sessions::memory_dir(dir, &scope.project);
+                            let _ = std::fs::create_dir_all(&dir);
+                            Some(dir)
+                        }
+                        _ => session.memory.clone(),
+                    },
                     plugin_dirs: skill_plugin.iter().map(|(dir, _)| dir.clone()).collect(),
                     add_dirs,
                     mcp_config,
@@ -7752,7 +7835,7 @@ runbooks and reports live there, and work across the projects or on running them
         if off || !self.config.suggest || session.member.is_none() || session.engine != Engine::Claude || session.is_working() {
             return;
         }
-        let Some(conversation) = suggestion_context(session.name().unwrap_or("agent"), session.transcript.entries()) else {
+        let Some(conversation) = suggestion_context(session.name().unwrap_or("agent"), &self.conversation_lines(id)) else {
             return;
         };
         let binary = self.config.claude_binary.clone();
@@ -10109,6 +10192,36 @@ It starts when {owner} is free."
         } else {
             reply
         };
+        // The lead's conversation about one project (`project_sessions`): a call that names another project's work is
+        // refused, a hand-over is taken, and whatever the call answers says nothing of another project's.
+        let scope = match self.scope_call(&mut call) {
+            Ok(scope) => scope,
+            Err(why) => {
+                let _ = reply.send(ToolResult::error(why));
+                return;
+            }
+        };
+        if call.name == crate::project_sessions::HAND_OVER {
+            let result = self.hand_over_to_project(&call, scope.as_ref());
+            let _ = reply.send(match result {
+                Ok(text) => ToolResult { text, is_error: false, image: None },
+                Err(text) => ToolResult::error(text),
+            });
+            return;
+        }
+        let reply = match scope.clone() {
+            Some(scope) => {
+                let (inner, answered) = oneshot::channel::<ToolResult>();
+                tokio::spawn(async move {
+                    if let Ok(mut result) = answered.await {
+                        result.text = scope.scrub(&result.text);
+                        let _ = reply.send(result);
+                    }
+                });
+                inner
+            }
+            None => reply,
+        };
         // A run that no longer holds its ticket changes nothing: no ticket,
         // no question or permission to the person, no estimate, no hand-in.
         // Reading the board is still fine.
@@ -10356,7 +10469,9 @@ there, end your turn, and carry on when they say they're done."
             return self.start_self_check(call, reply, plan);
         }
         let caller = self.caller_id(&call);
+        self.calling_scope = scope;
         let result = self.run_tool(call);
+        self.calling_scope = None;
         // A hand-in, a wait, a hand-back: the turn only winds down now.
         if let Some(id) = caller {
             self.tell_work_over(id);
@@ -10617,7 +10732,7 @@ there, end your turn, and carry on when they say they're done."
     /// reading another squad's home, and writing where it only reads — the
     /// squad's projects at its desk, the squad's home on a ticket.
     fn off_limits(&mut self, id: SessionId, squad: &str, tool: &str, action: &str, input: &Value) -> Option<&'static str> {
-        let session = self.sessions.get(&id)?;
+        self.sessions.get(&id)?;
         let inside = |dir: &Path| {
             let dir = dir.to_string_lossy();
             action == dir || action.contains(&format!("{dir}/"))
@@ -10625,6 +10740,13 @@ there, end your turn, and carry on when they say they're done."
         if squad_home::others(&self.config.home, squad).iter().any(|d| inside(d)) {
             return Some("Another squad's folder is private.");
         }
+        // The lead's conversation about one project (`project_sessions`): another project's folder is not this chat's.
+        if let Some(scope) = self.desk_scope(id)
+            && scope.foreign_paths.iter().any(|d| inside(d))
+        {
+            return Some("That folder is another project's: this conversation works on its own project only.");
+        }
+        let session = self.sessions.get(&id)?;
         let at_desk = session.work.is_none();
         let in_home = session.work.as_ref().is_some_and(|w| w.kind.in_home());
         let mut read_only: Vec<PathBuf> = if at_desk || in_home { self.projects_cached(squad) } else { Vec::new() };
@@ -11779,18 +11901,37 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
         if let Some(squad) = self.sessions.get(&id).filter(|s| s.is_pm() && s.work.is_none()).and_then(|s| s.squad.clone()) {
             let tickets = self.tickets(&squad);
             let project_of = |t: TicketId| tickets.iter().find(|x| x.id == t).and_then(|x| x.app.clone().or_else(|| x.project.as_deref().map(board::project_name)));
+            let named = turn_context::projects_named(&prompt, project_of);
+            let now = self.sessions.get(&id).and_then(|s| scope::current(s.transcript.entries())).flatten();
             if let Some(about) = turn_context::one_project(&prompt, project_of)
-                && self.sessions.get(&id).is_some_and(|s| scope::current(s.transcript.entries()).flatten().as_deref() != Some(about.as_str()))
+                && now.as_deref() != Some(about.as_str())
             {
                 self.publish(Event::Thread { session: id, project: Some(about) });
+            } else if named.len() > 1 && now.is_some() && self.project_sessions_on(&squad) {
+                // With one conversation per project, a note about several of them is Home's: no project's conversation reads it.
+                self.publish(Event::Thread { session: id, project: None });
             }
         }
+        self.enter_desk_thread(id);
+        // What it missed travels with it, as with the person's own messages — with one conversation per project, its own only.
+        let thread_about = self.desk_thread(id).flatten();
+        let held = self.held_for_thread(id, thread_about.as_deref());
+        let scope = self.desk_scope(id);
         let Some(session) = self.sessions.get_mut(&id) else { return };
-        // What it missed travels with it, as with the person's own messages.
-        let prompt = match std::mem::take(&mut session.briefing) {
+        let briefing = match held {
+            Some(now) => now,
+            None => std::mem::take(&mut session.briefing),
+        };
+        // equipe's own words to a project's conversation say nothing of another project's.
+        let prompt = match &scope {
+            Some(scope) => scope.strip(&prompt),
+            None => prompt,
+        };
+        let prompt = match briefing {
             briefing if briefing.is_empty() => prompt,
             briefing => format!("[equipe: since your last turn —\n{}]\n\n{prompt}", briefing.iter().map(|line| format!("- {line}")).collect::<Vec<_>>().join("\n")),
         };
+        let previewing = previewing.map(|p| scope.as_ref().map_or_else(|| p.clone(), |scope| scope.strip(&p))).filter(|p| !p.trim().is_empty());
         let prompt = match previewing {
             Some(previewing) => format!("[equipe: {previewing}]\n\n{prompt}"),
             None => prompt,
@@ -11908,7 +12049,13 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
                 let page = if is_pm { crate::tool_cap::MAX_TOOL_CHARS } else { crate::tool_cap::MAX_TOOL_CHARS / 3 };
                 let limit = if paged { page } else { usize::MAX };
                 let (status, after) = (board::arg_str(&args, "status"), board::arg_id(&args, "after"));
-                let mut text = board::render_page(&self.tickets(&squad), status, after, limit);
+                // The lead's conversation about one project sees that project's work only.
+                let all = self.tickets(&squad);
+                let shown: Vec<Ticket> = match &self.calling_scope {
+                    Some(scope) => all.iter().filter(|t| scope.own.contains(&t.id)).cloned().collect(),
+                    None => all.to_vec(),
+                };
+                let mut text = board::render_page(&shown, status, after, limit);
                 let resting = self.journal(&squad).map(|j| j.resting()).unwrap_or_default();
                 if let Some(line) = board::resting_line(&resting) {
                     text = format!("{}\n\n{line}", text.trim_end());
@@ -13424,13 +13571,13 @@ works — no private preview first and no yes needed. Hold only a change to a pr
             let trigger = if asked.is_some() { CompactTrigger::Manual } else { CompactTrigger::Auto };
             self.compaction_began(id, compact::By::Equipe, trigger);
         }
+        // Its own lines only: with one conversation per project, those of the project it is about (`project_threads`).
+        let lines = self.conversation_lines(id);
         let session = self.sessions.get_mut(&id)?;
         session.claude_session = None;
         session.desk_context = None;
         session.context = None;
-        let tail: Vec<String> = session
-            .transcript
-            .entries()
+        let tail: Vec<String> = lines
             .iter()
             .filter_map(|e| match e {
                 Entry::User { text, kept } => harness::words(text).map(|text| format!("- the person: {}", clip(&tags::read_back(&text, kept), 600))),
@@ -13476,7 +13623,8 @@ works — no private preview first and no yes needed. Hold only a change to a pr
     /// session kept out of it, the message being answered left to follow.
     fn refused_handoff(&self, id: SessionId) -> String {
         let Some(session) = self.sessions.get(&id) else { return String::new() };
-        let mut entries = session.transcript.entries();
+        let lines = self.conversation_lines(id);
+        let mut entries = lines.as_slice();
         if let Some((Entry::User { .. }, before)) = entries.split_last() {
             entries = before;
         }

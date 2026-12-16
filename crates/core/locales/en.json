@@ -499,6 +499,7 @@
   "notice.taken_back": "Taken back: {what} · you can take this back too",
   "notice.fresh_asked": "── a fresh conversation: asked for one ──",
   "notice.fresh_clean": "── a fresh conversation: asked for a clean start ──",
+  "notice.handed_over": "The other part is in {project}.",
   "notice.context_rotated": "── Context refreshed: continued in a fresh session with a summary ──",
   "notice.lean_held": "{member}'s turn is on hold: {why}",
   "notice.codex_refused_retry": "OpenAI refused this turn as possibly unintended activity — most likely equipe's own notes read as if they were yours. equipe asked again once, in a fresh conversation, with its notes sent as instructions rather than as your words.",

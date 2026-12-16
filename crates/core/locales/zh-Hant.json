@@ -495,6 +495,7 @@
   "notice.taken_back": "已復原：{what} · 這一步也可以復原",
   "notice.fresh_asked": "── 新的對話：應要求 ──",
   "notice.fresh_clean": "── 新的對話：要求從零開始 ──",
+  "notice.handed_over": "另一部分在 {project} 裡。",
   "notice.context_rotated": "── 上下文已重新整理：已在附摘要的新對話中繼續 ──",
   "notice.lean_held": "{member} 的回合已暫緩：{why}",
   "notice.codex_refused_retry": "OpenAI 以可能是非預期操作為由拒絕了這一輪——很可能是 equipe 自己附加的說明被當成了你的話。equipe 已將這些說明作為指令而非你的話傳送，並在新對話中重新請求了一次。",

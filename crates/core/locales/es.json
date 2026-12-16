@@ -499,6 +499,7 @@
   "notice.taken_back": "Deshecho: {what} · también puedes deshacer esto",
   "notice.fresh_asked": "── una conversación nueva: se pidió ──",
   "notice.fresh_clean": "── una conversación nueva: se pidió empezar de cero ──",
+  "notice.handed_over": "La otra parte está en {project}.",
   "notice.context_rotated": "── Contexto renovado: se continúa en una sesión nueva con un resumen ──",
   "notice.lean_held": "El turno de {member} está en espera: {why}",
   "notice.codex_refused_retry": "OpenAI rechazó este turno como posible actividad no intencionada; lo más probable es que las notas de equipe se leyeran como si fueran tuyas. equipe lo pidió de nuevo una vez, en una conversación nueva, enviando sus notas como instrucciones y no como tus palabras.",

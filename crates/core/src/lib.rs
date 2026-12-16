@@ -98,6 +98,7 @@ pub mod phone;
 pub mod plan;
 pub mod plan_use;
 pub mod playground;
+pub mod project_sessions;
 pub mod prototype;
 pub mod quality;
 pub mod quick_edit;

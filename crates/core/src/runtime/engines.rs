@@ -1450,7 +1450,11 @@ impl Runtime {
         let runs: Vec<SessionId> = self.runs_of(id).into_iter().filter(|r| !self.idle_on_person(*r)).collect();
         let Some(s) = self.sessions.get(&id) else { return String::new() };
         let told = runs.first().and_then(|r| self.sessions.get(r)).unwrap_or(s);
-        let entries = told.transcript.entries().to_vec();
+        // Its own lines only: with one conversation per project, those of the project it is about (`project_threads`).
+        let entries = match runs.first() {
+            Some(r) => self.sessions.get(r).map(|r| r.transcript.entries().to_vec()).unwrap_or_default(),
+            None => self.conversation_lines(id),
+        };
         let estimate = told.estimate.as_ref().and_then(|e| e.live_what.clone().or(e.what.clone()));
         let mut works: Vec<(SessionId, Work)> = Vec::new();
         for at in std::iter::once(id).chain(runs.iter().copied()) {

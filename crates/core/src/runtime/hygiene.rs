@@ -163,7 +163,8 @@ impl Runtime {
     pub(super) fn rotation_packet(&mut self, id: SessionId, squad: &str, prompt: &str, used: u64) -> Option<(String, String, Option<TicketId>)> {
         let s = self.sessions.get(&id)?;
         let name = s.name().unwrap_or("you").to_owned();
-        let mut entries = s.transcript.entries().to_vec();
+        // Its own lines only: with one conversation per project, those of the project it is about (`project_threads`).
+        let mut entries = self.conversation_lines(id);
         if matches!(entries.last(), Some(Entry::User { text, .. }) if !text.trim().is_empty() && prompt.contains(text.trim())) {
             entries.pop();
         }

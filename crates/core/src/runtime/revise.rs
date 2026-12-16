@@ -80,6 +80,7 @@ impl Runtime {
     /// member has decision cards open: each card, and that a message which
     /// settles one has it withdrawn or replaced — never answered for them.
     pub(super) fn open_cards_note(&mut self, id: SessionId) -> Option<String> {
+        let scope = self.desk_scope(id);
         let session = self.sessions.get(&id)?;
         let (squad, member) = (session.squad.clone()?, session.name()?.to_owned());
         let open: Vec<(u64, Option<TicketId>, String)> = self
@@ -87,6 +88,8 @@ impl Runtime {
             .iter()
             .filter(|s| s.member == member)
             .map(|s| (s.id, s.ticket, clip(&super::decide::one_line(&s.questions[0].question), QUOTED)))
+            // One conversation per project (`project_threads`): its own cards only — never one on another project's work.
+            .filter(|(_, ticket, question)| scope.as_ref().is_none_or(|sc| ticket.is_none_or(|t| !sc.is_foreign(t)) && !sc.foreign_in(question)))
             .collect();
         cards_note(&open)
     }

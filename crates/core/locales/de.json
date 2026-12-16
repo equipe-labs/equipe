@@ -499,6 +499,7 @@
   "notice.taken_back": "Zurückgenommen: {what} · auch das lässt sich zurücknehmen",
   "notice.fresh_asked": "── ein neues Gespräch: gewünscht ──",
   "notice.fresh_clean": "── ein neues Gespräch: ein leerer Neustart wurde gewünscht ──",
+  "notice.handed_over": "Der andere Teil liegt bei {project}.",
   "notice.context_rotated": "── Kontext aufgefrischt: in einer neuen Sitzung mit Zusammenfassung fortgesetzt ──",
   "notice.lean_held": "Der Zug von {member} wartet: {why}",
   "notice.codex_refused_retry": "OpenAI hat diesen Zug als möglicherweise unbeabsichtigte Aktivität abgelehnt – vermutlich wurden equipes eigene Hinweise so gelesen, als kämen sie von dir. equipe hat einmal erneut gefragt, in einer neuen Unterhaltung, mit seinen Hinweisen als Anweisungen statt als deine Worte.",

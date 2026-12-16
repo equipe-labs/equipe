@@ -170,7 +170,7 @@ impl Runtime {
         let search = chat.search;
         let prompt = if first { rules::first_prompt(&chat.passage, &text, search, None) } else { text.clone() };
         // For an engine that can't fork: the conversation in short.
-        let fresh = rules::first_prompt(&chat.passage, &text, search, Some(&rules::summary(session.transcript.entries())));
+        let fresh = rules::first_prompt(&chat.passage, &text, search, Some(&rules::summary(&self.conversation_lines(id))));
         let cwd = session.work.as_ref().map_or_else(|| session.cwd.clone(), |w| w.cwd.clone());
         let squad = session.squad.clone();
         // It reads what the member reads: the squad's projects and home.

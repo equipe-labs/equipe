@@ -277,6 +277,10 @@ enum Command {
         /// ticket only from the run that holds it now
         #[arg(long, hide = true)]
         run: Option<String>,
+        /// The lead's conversation about one project (`project_sessions`): every call is pinned to it, and it may hand
+        /// another project's part over (`hand_over`)
+        #[arg(long, hide = true)]
+        project: Option<String>,
     },
     /// Sign in to sites in a browser, for the squad to work in as you
     Browser {
@@ -935,9 +939,9 @@ async fn run(cli: Cli) -> ExitCode {
             }
         }
         Command::Mcp { action: Some(action), .. } => mcp_action(action).await,
-        Command::Mcp { action: None, server, squad: Some(squad), member: Some(member), role: Some(role), home: Some(home), helpers, branding, qa_lite, preload, run } => {
+        Command::Mcp { action: None, server, squad: Some(squad), member: Some(member), role: Some(role), home: Some(home), helpers, branding, qa_lite, preload, run, project } => {
             let run = run.as_deref().and_then(protocol::rpc::RunKey::parse);
-            serve_mcp(&server, squad, member, role, home, helpers, branding, qa_lite, preload, run).await
+            serve_mcp(&server, squad, member, role, home, McpFlags { helpers, branding, qa_lite, preload, run, project }).await
         }
         Command::Mcp { .. } => Err(Failure::new(t!("mcp.usage"))),
         // Answered in `main`, before anything starts.
@@ -1046,8 +1050,21 @@ async fn run(cli: Cli) -> ExitCode {
 /// `equipe mcp`: a member's board tools, as a stdio MCP server. Every call goes
 /// to the daemon, which decides; stdout carries only the protocol.
 #[allow(clippy::too_many_arguments)]
-async fn serve_mcp(server: &str, squad: String, member: String, role: String, home: std::path::PathBuf, helpers: bool, branding: bool, qa_lite: bool, preload: bool, run: Option<protocol::rpc::RunKey>) -> CmdResult {
+/// How `equipe mcp` serves the board, as its flags say.
+struct McpFlags {
+    helpers: bool,
+    branding: bool,
+    qa_lite: bool,
+    preload: bool,
+    /// The ticket run it serves.
+    run: Option<protocol::rpc::RunKey>,
+    /// The lead's conversation about one project it serves (`project_sessions`).
+    project: Option<String>,
+}
+
+async fn serve_mcp(server: &str, squad: String, member: String, role: String, home: std::path::PathBuf, flags: McpFlags) -> CmdResult {
     use equipe_core::mcp::{self, Step};
+    let McpFlags { helpers, branding, qa_lite, preload, run, project } = flags;
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
     let socket = equipe_core::gateway::socket_path(&home);
@@ -1066,6 +1083,10 @@ async fn serve_mcp(server: &str, squad: String, member: String, role: String, ho
         }
         if preload {
             equipe_core::cost_levers::mark_preloaded(&role, &mut tools);
+        }
+        // The lead's conversation about one project hands another project's part over, never answers it in place.
+        if project.is_some() {
+            tools.push(equipe_core::project_sessions::hand_over_tool());
         }
         (mcp::BOARD, tools)
     };
@@ -1089,8 +1110,15 @@ async fn serve_mcp(server: &str, squad: String, member: String, role: String, ho
                 let result = design_system::from_board(&socket, &home, &squad, &member, run, &arguments).await;
                 mcp::call_reply(id, &capped(&home, &squad, &name, result))
             }
-            Step::Call { id, name, arguments } => {
+            Step::Call { id, name, mut arguments } => {
                 let tool = name.clone();
+                // A project's conversation: every call says which project, over whatever the call itself said.
+                if let (Some(project), false, false) = (&project, desktop, phone) {
+                    if !arguments.is_object() {
+                        arguments = serde_json::json!({});
+                    }
+                    arguments[equipe_core::project_sessions::PINNED_ARG] = serde_json::Value::String(project.clone());
+                }
                 let call = protocol::rpc::ToolCall { squad: squad.clone(), member: member.clone(), name, arguments, run };
                 let result = if desktop {
                     equipe_core::gateway::call_desktop(&socket, &call).await

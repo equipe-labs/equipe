@@ -495,6 +495,7 @@
   "notice.taken_back": "되돌렸어요: {what} · 이것도 되돌릴 수 있어요",
   "notice.fresh_asked": "── 새 대화: 요청함 ──",
   "notice.fresh_clean": "── 새 대화: 깨끗하게 시작해 달라는 요청 ──",
+  "notice.handed_over": "나머지는 {project}에서 이어집니다.",
   "notice.context_rotated": "── 컨텍스트를 새로 고쳤어요: 요약과 함께 새 세션에서 이어가요 ──",
   "notice.lean_held": "{member}의 턴을 잠시 보류했어요: {why}",
   "notice.codex_refused_retry": "OpenAI가 이 턴을 의도하지 않은 활동일 수 있다며 거절했어요. equipe가 덧붙인 안내가 사용자의 말처럼 읽혔을 가능성이 커요. equipe가 안내를 사용자의 말이 아닌 지시로 보내, 새 대화에서 한 번 다시 요청했어요.",
