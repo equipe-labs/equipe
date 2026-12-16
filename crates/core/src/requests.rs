@@ -370,7 +370,7 @@ pub fn line(status: &Status, words: &Catalog, clock: &dyn Fn(u64) -> String) -> 
         out.push(words.fill("request.closed", &[("why", cut(why, WORDS_CHARS))]));
     }
     if status.uncovered {
-        out.push(words.get("request.uncovered").to_owned());
+        out.push(words.fill("request.uncovered", &[]));
     }
     for part in status.parts.iter().take(PARTS_SHOWN) {
         let title = cut(&part.title, PART_CHARS);

@@ -64,6 +64,7 @@ pub mod next_wake;
 pub mod i18n;
 pub mod escalation;
 pub mod importance;
+pub mod one_voice;
 pub mod journal;
 pub mod journal_read;
 pub mod keychain;

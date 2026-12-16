@@ -456,6 +456,66 @@ pub fn person_line(list: &[Waiting], words: &crate::i18n::Catalog, now: u64) -> 
     Some(words.fill("waiting.headline", &[("count", list.len().to_string()), ("list", items.join(" · "))]))
 }
 
+/// The one project of `apps` (app names, `kick-club`) that `text` names: by
+/// its app name or by its words (`Kick Club`, any case), each as words of
+/// their own. `None` when it names none, or several. A question card names
+/// its project only in its words ("Can you create the Bloom Market app…").
+pub fn project_named(text: &str, apps: &[String]) -> Option<String> {
+    let low = text.to_lowercase();
+    let word_at = |needle: &str| -> bool {
+        if needle.chars().count() < 3 {
+            return false;
+        }
+        low.match_indices(needle).any(|(i, _)| {
+            let before = low[..i].chars().next_back();
+            let after = low[i + needle.len()..].chars().next();
+            !before.is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '.') && !after.is_some_and(|c| c.is_alphanumeric() || c == '-')
+        })
+    };
+    let mut hits = apps.iter().filter(|app| word_at(&app.to_lowercase()) || word_at(&app.to_lowercase().replace('-', " ")));
+    match (hits.next(), hits.next()) {
+        (Some(one), None) => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// What waits on the person, split by the chat each thing is said in (a
+/// customer's team, 2026-12-15: one project's chat showed "Waiting on you"
+/// with another project's question in it; a project's chat says only that
+/// project, Home is the one place across projects). `project_of(w)`: the
+/// project a thing is about (its ticket's, else the one its words name);
+/// `None` is Home's. The groups keep the list's order (the most blocking
+/// first), the first group the one holding its first thing.
+pub fn by_project(list: &[Waiting], project_of: impl Fn(&Waiting) -> Option<String>) -> Vec<(Option<String>, Vec<Waiting>)> {
+    let mut out: Vec<(Option<String>, Vec<Waiting>)> = Vec::new();
+    for w in list {
+        let p = project_of(w);
+        match out.iter_mut().find(|(q, _)| *q == p) {
+            Some((_, items)) => items.push(w.clone()),
+            None => out.push((p, vec![w.clone()])),
+        }
+    }
+    out
+}
+
+/// The "Waiting on you" lines for a squad whose work spans `projects`
+/// projects: `(chat, line)` for each, `chat` the project it is shown in or
+/// `None` for Home. Each project's chat lists only its own things; Home
+/// lists them all, when they cross projects or hold something of no one
+/// project. With fewer than two projects, the one line as before (`None`:
+/// the conversation's own place). Pure.
+pub fn person_lines(groups: &[(Option<String>, Vec<Waiting>)], projects: usize, words: &crate::i18n::Catalog, now: u64) -> Vec<(Option<String>, String)> {
+    let all: Vec<Waiting> = groups.iter().flat_map(|(_, items)| items.iter().cloned()).collect();
+    if projects < 2 {
+        return person_line(&all, words, now).map(|line| (None, line)).into_iter().collect();
+    }
+    let mut out: Vec<(Option<String>, String)> = groups.iter().filter_map(|(p, items)| Some((Some(p.clone()?), person_line(items, words, now)?))).collect();
+    if groups.len() > 1 || groups.first().is_some_and(|(p, _)| p.is_none()) {
+        out.extend(person_line(&all, words, now).map(|line| (None, line)));
+    }
+    out
+}
+
 /// Whether the person is told what waits on them now: something new waits
 /// that wasn't told (by key), and the last time was [`TELL_EVERY`] ago or
 /// more — or never.
@@ -751,6 +811,65 @@ mod tests {
         told.remove("t2");
         assert!(!tell_person(&list, &told, Some(10_000), 10_000 + 60), "not twice within the half hour");
         assert!(tell_person(&list, &told, Some(10_000), 10_000 + TELL_EVERY), "something new, a while after");
+    }
+
+    /// A customer's team, 2026-12-15: the "Waiting on you" line in one
+    /// project's chat listed another project's question. Each project's chat
+    /// gets only its own things; Home gets the whole list.
+    #[test]
+    fn each_project_chat_lists_only_its_own_waits_and_home_lists_them_all() {
+        let en = crate::i18n::core(crate::i18n::Lang::En);
+        let wait = |ticket: Option<TicketId>, title: &str| Waiting {
+            kind: WaitKind::Decision,
+            ticket,
+            status: None,
+            title: title.into(),
+            since: None,
+            impact: Impact::default(),
+            asks: Vec::new(),
+            request: None,
+        };
+        let apps = vec!["kick-club".to_owned(), "bloom-market".to_owned(), "meet-planner".to_owned()];
+        let list = vec![
+            wait(Some(279), "Keep one sign-in page"),
+            wait(None, "Can you create the Bloom Market app in your App Store account?"),
+            wait(Some(283), "Connect Google Calendar"),
+            wait(None, "Log in to the preview"),
+            wait(Some(290), "Pick the hero picture"),
+        ];
+        let ticket_app = |id: TicketId| match id {
+            279 | 290 => Some("kick-club".to_owned()),
+            283 => Some("meet-planner".to_owned()),
+            _ => None,
+        };
+        let groups = by_project(&list, |w| w.ticket.and_then(ticket_app).or_else(|| project_named(&w.title, &apps)));
+        let chats: Vec<Option<&str>> = groups.iter().map(|(p, _)| p.as_deref()).collect();
+        assert_eq!(chats, [Some("kick-club"), Some("bloom-market"), Some("meet-planner"), None]);
+        assert_eq!(groups[0].1.len(), 2, "both of Kick Club's, in the list's order");
+        let lines = person_lines(&groups, 3, en, 0);
+        assert_eq!(lines.len(), 4, "three projects and Home: {lines:#?}");
+        let bloom = &lines.iter().find(|(p, _)| p.as_deref() == Some("bloom-market")).unwrap().1;
+        assert!(bloom.starts_with("Waiting on you (1): Can you create the Bloom Market app"), "{bloom}");
+        let kick = &lines.iter().find(|(p, _)| p.as_deref() == Some("kick-club")).unwrap().1;
+        assert!(kick.contains("Keep one sign-in page") && kick.contains("Pick the hero picture") && !kick.contains("Bloom") && !kick.contains("Calendar"), "{kick}");
+        let home = &lines.iter().find(|(p, _)| p.is_none()).unwrap().1;
+        assert!(home.starts_with("Waiting on you (5): "), "Home has the whole list: {home}");
+        // Nothing is dropped: every thing is in its project's line or in Home's.
+        for w in &list {
+            let own = groups.iter().find(|(_, items)| items.contains(w)).and_then(|(p, _)| p.clone());
+            let said = lines.iter().any(|(p, line)| *p == own && line.contains(&cut(&w.title, 48)));
+            assert!(said || own.is_none(), "{} is in its own chat", w.title);
+        }
+        // One project's things only: its chat, and no list across projects in Home.
+        let one = by_project(&list[..1], |w| w.ticket.and_then(ticket_app));
+        assert_eq!(person_lines(&one, 3, en, 0).iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(), [Some("kick-club".to_owned())]);
+        // A squad of one project: the one line, as before.
+        assert_eq!(person_lines(&groups, 1, en, 0).len(), 1);
+        assert_eq!(person_lines(&groups, 1, en, 0)[0].0, None);
+        // A name inside a longer word is no project's; two projects named are neither's.
+        assert_eq!(project_named("Kick-clubhouse photos", &apps), None);
+        assert_eq!(project_named("Link Kick Club from Meet Planner", &apps), None);
+        assert_eq!(project_named("the kick-club launch", &apps), Some("kick-club".to_owned()));
     }
 
     #[test]

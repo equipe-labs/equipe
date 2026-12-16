@@ -275,7 +275,30 @@ impl Catalog {
 
     /// The word for `key` with each `{name}` filled in. With a `count` among
     /// them, the plural form for it.
+    ///
+    /// Under one voice ([`crate::one_voice`]) a key with a one-voice form
+    /// (`<key>_1v`) says it that way: what happened, with no teammate's name
+    /// or role. The rest say it as they are.
     pub fn fill(&self, key: &str, args: &[(&str, String)]) -> String {
+        if crate::one_voice::on()
+            && let Some(voiced) = self.voiced(key)
+        {
+            return self.fill_plain(&voiced, args);
+        }
+        self.fill_plain(key, args)
+    }
+
+    /// `key`'s one-voice form, when this catalog has one (itself, or its
+    /// plural forms).
+    pub fn voiced(&self, key: &str) -> Option<String> {
+        let v = crate::one_voice::key(key);
+        let has = |k: &str| self.words.contains_key(k) || self.english.contains_key(k);
+        (has(&v) || has(&format!("{v}.other"))).then_some(v)
+    }
+
+    /// [`Catalog::fill`] as the key says it, one voice or not (a screen
+    /// rewording a line it read back by that key's own wording).
+    pub fn fill_plain(&self, key: &str, args: &[(&str, String)]) -> String {
         let count = args.iter().find(|(name, _)| *name == "count").and_then(|(_, v)| v.trim().trim_start_matches('-').parse::<u64>().ok());
         match count {
             Some(n) => fill(self.plural(key, n), args),

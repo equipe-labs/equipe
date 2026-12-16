@@ -273,11 +273,11 @@ impl Runtime {
         let tell = importance::tell_person(&list, &told.keys, told.at, now);
         let stale: Vec<String> = importance::newly_stale(&list, &told.stale_keys(), now).into_iter().map(importance::key).collect();
         let Some(pm) = self.pm_of(squad) else { return self.keep_waiting_told(squad, &before) };
-        if tell && let Some(line) = importance::person_line(&list, crate::i18n::core(self.config.lang), now) {
+        if tell && !list.is_empty() {
             let told = self.waiting_told.entry(squad.to_owned()).or_default();
             told.keys = keys.clone();
             told.at = Some(now);
-            self.publish(Event::Notice { session: pm, text: line, undo: None });
+            self.tell_waiting_in_chats(squad, pm, &list, now);
         }
         if !stale.is_empty() {
             let newly: Vec<&equipe_protocol::importance::Waiting> = list.iter().filter(|w| stale.contains(&importance::key(w))).collect();
@@ -297,6 +297,34 @@ impl Runtime {
             }
         }
         self.keep_waiting_told(squad, &before);
+    }
+
+    /// The "Waiting on you" line, in the chat of each project it is about
+    /// ([`importance::person_lines`]): each project's own things in its chat,
+    /// the whole list in Home. Each line goes between two marks of what the
+    /// conversation is about (`Event::Thread`): its chat's, then back to where
+    /// the conversation was, so the screens file it there and the turn under
+    /// way goes on where it was (as [`Runtime::show_news_about`] does). A
+    /// squad of one project gets the one line, unmarked, as before.
+    fn tell_waiting_in_chats(&mut self, squad: &str, pm: SessionId, list: &[equipe_protocol::importance::Waiting], now: u64) {
+        let tickets = self.tickets(squad);
+        let aside = self.aside.get(squad).cloned().unwrap_or_default();
+        let mut apps: Vec<String> = tickets.iter().filter_map(|t| t.app.clone()).filter(|a| !aside.contains(a)).collect();
+        apps.sort();
+        apps.dedup();
+        let app_of = |id: TicketId| tickets.iter().find(|t| t.id == id).and_then(|t| t.app.clone());
+        let groups = importance::by_project(list, |w| w.ticket.and_then(app_of).or_else(|| importance::project_named(&w.title, &apps)).filter(|a| apps.contains(a)));
+        let lines = importance::person_lines(&groups, apps.len(), crate::i18n::core(self.config.lang), now);
+        let back = self.sessions.get(&pm).and_then(|s| equipe_protocol::transcript::scope::current(s.transcript.entries()).flatten());
+        for (chat, line) in lines {
+            if apps.len() < 2 {
+                self.publish(Event::Notice { session: pm, text: line, undo: None });
+                continue;
+            }
+            self.publish(Event::Thread { session: pm, project: chat });
+            self.publish(Event::Notice { session: pm, text: line, undo: None });
+            self.publish(Event::Thread { session: pm, project: back.clone() });
+        }
     }
 
     /// `squad`'s [`WaitingTold`] into its journal when it changed from `before`

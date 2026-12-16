@@ -66,7 +66,7 @@ const EXECUTION_LEASE_SECS: u64 = 150;
 /// What it tells the models is written out in English instead.
 macro_rules! say {
     ($rt:expr, $key:literal) => {
-        crate::i18n::core($rt.config.lang).get($key).to_owned()
+        crate::i18n::core($rt.config.lang).fill($key, &[])
     };
     ($rt:expr, $key:literal, $($name:ident = $value:expr),+ $(,)?) => {
         crate::i18n::core($rt.config.lang).fill($key, &[$((stringify!($name), ($value).to_string())),+])
