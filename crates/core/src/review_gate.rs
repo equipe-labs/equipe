@@ -606,6 +606,7 @@ flows you clicked through — and a QA pass of a change people see carries your 
                 "criteria": { "type": "array", "items": { "type": "string" }, "description": "QA: each acceptance criterion with pass or fail and what you saw." },
                 "images": { "type": "array", "items": { "type": "string" }, "description": "Pictures you took of what you checked: paths in your folder." },
                 "qa_check_unavailable": { "type": "string", "description": "QA: only when the platform's `qa_check` isn't among your tools or errors before it checks anything — what happened, in a line. The criteria you checked yourself still decide." },
+                "after_landing": { "type": "array", "items": { "type": "string" }, "description": "QA: each criterion that can only hold once the change is live (put it live, check it on the live site), which you checked as far as your copy allows. Never a reason to send it back: equipe puts it live after it lands and checks the live address." },
             },
             "required": ["verdict", "findings", "ran"],
         },
@@ -618,13 +619,15 @@ pub struct Verdict {
     pub passed: bool,
     /// The findings, then what it ran and the criteria it checked.
     pub findings: String,
+    /// QA: the criteria that can only hold once the change is live, left to the deploy after landing ([`after_landing`]).
+    pub after_landing: Vec<String>,
 }
 
 /// What a `review_verdict` call says, refused when its evidence is missing:
 /// a verdict and findings, what was run; for QA's pass of a change people
 /// see, pictures of its own; where the squad has the platform, a `qa_check`
 /// that passed (or could not run) in QA's run.
-pub fn read(args: &Value, reviewer: Reviewer, own_pictures: usize, screens: bool, platform: bool, qa: Option<&QaSeen>) -> Result<Verdict, String> {
+pub fn read(args: &Value, reviewer: Reviewer, own_pictures: usize, screens: bool, platform: bool, qa: Option<&QaSeen>, after_landing: bool) -> Result<Verdict, String> {
     let verdict = board::arg_str(args, "verdict").map(|v| v.trim().to_ascii_lowercase());
     let passed = match verdict.as_deref() {
         Some("pass" | "passed") => true,
@@ -637,6 +640,7 @@ pub fn read(args: &Value, reviewer: Reviewer, own_pictures: usize, screens: bool
         return Err("Give `ran`: what you actually ran or did — the commands and checks with their result, the flows you clicked through. A verdict without it is only a claim.".into());
     }
     let criteria: Vec<String> = board::arg_strs(args, "criteria").into_iter().map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()).collect();
+    let later = if after_landing && reviewer == Reviewer::Qa { read_after_landing(args)? } else { Vec::new() };
     // A check tool that is down is said so, never a deadlock: the review's own criteria and pictures still decide.
     let down = board::arg_str(args, "qa_check_unavailable").map(str::trim).filter(|w| !w.is_empty()).map(|w| QaSeen::Unavailable(w.chars().take(200).collect()));
     let qa = qa.or(down.as_ref());
@@ -669,7 +673,53 @@ If it isn't among your tools or errors before checking anything, say what happen
     if let Some(QaSeen::Unavailable(why)) = qa.filter(|_| reviewer == Reviewer::Qa && platform) {
         text.push_str(&format!("\nqa_check couldn't run: {why}"));
     }
-    Ok(Verdict { passed, findings: text })
+    if !later.is_empty() {
+        text.push_str(&format!("\nAfter landing (checked once it is live): {}", later.join("; ")));
+    }
+    Ok(Verdict { passed, findings: text, after_landing: later })
+}
+
+/// The criteria a QA verdict leaves for after landing (`after_landing`): each must read as one about going
+/// live (`crate::flow::is_live_step`, the same words that keep a checklist item open until the deploy after
+/// landing ticks it). Anything else is checked on the reviewer's copy, never deferred: only "is it live" waits.
+fn read_after_landing(args: &Value) -> Result<Vec<String>, String> {
+    let later: Vec<String> = board::arg_strs(args, "after_landing").into_iter().map(|c| c.trim().chars().take(300).collect::<String>()).filter(|c| !c.is_empty()).collect();
+    if let Some(not_live) = later.iter().find(|c| !crate::flow::is_live_step(c)) {
+        return Err(format!(
+            "`after_landing` is only for criteria about the change being live (put live, checked on the live site). \"{not_live}\" can be \
+checked on your own copy or the preview: check it there and give it in `criteria` with pass or fail."
+        ));
+    }
+    Ok(later)
+}
+
+/// The ticket event that keeps what QA left for after landing on the change's record.
+pub const AFTER_LANDING_EVENT: &str = "after landing";
+
+/// The switch for QA leaving go-live criteria to after landing ([`after_landing`]): `1` or `0`.
+pub const AFTER_LANDING_ENV: &str = "EQUIPE_QA_AFTER_LANDING";
+/// The same switch for one team, in the team machine's home folder (`1` or `0`); it wins over the environment.
+pub const AFTER_LANDING_FILE: &str = ".equipe-qa-after-landing";
+
+/// Whether QA checks a change on the copy that has it (its own copy, the preview) and leaves the criteria that
+/// can only hold once it is live to after landing, instead of failing the change because it isn't live yet. A
+/// change under review is never live: it lands only after its reviews pass, and the deploy after landing puts it
+/// live and checks the live address serves that build (`crate::go_live`; equipe-cloud `mcp/deploy-main.mjs`).
+/// Before this, QA was told to check "the deployed copy" a ticket named and ran `qa_check` on the live copy,
+/// which still runs main: every round failed, on a stronger model, until the work stopped on its cost (a paying
+/// team, 2026-12-16). On unless said off: the team's own file, else the fleet's environment.
+pub fn after_landing() -> bool {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    switch_on(home.and_then(|h| std::fs::read_to_string(h.join(AFTER_LANDING_FILE)).ok()).as_deref(), std::env::var(AFTER_LANDING_ENV).ok().as_deref())
+}
+
+/// A switch that is on unless its file, else its environment, says off.
+fn switch_on(file: Option<&str>, env: Option<&str>) -> bool {
+    let off = |v: &str| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no");
+    match file.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) => !off(v),
+        None => !env.is_some_and(off),
+    }
 }
 
 /// What the reviewer is given to do: the change, where it is, what it must
@@ -684,7 +734,7 @@ pub struct Change<'a> {
     pub branch: Option<&'a str>,
 }
 
-pub fn brief(reviewer: Reviewer, change: &Change<'_>, round: u32, platform: bool) -> String {
+pub fn brief(reviewer: Reviewer, change: &Change<'_>, round: u32, platform: bool, after_landing: bool) -> String {
     let Change { ticket, title, body, builder, worktree, branch } = *change;
     let place = match (worktree, branch) {
         (Some(w), Some(b)) => format!("Its work is on branch `{b}`, checked out at `{w}`: read the diff there (`git -C {w} diff main...HEAD`) and the code around it."),
@@ -701,7 +751,16 @@ the server's environment, and errors leak nothing. Run the project's own linters
 installed (`semgrep --config auto`, `npm audit --omit=dev`); read their findings."
             .to_owned(),
         Reviewer::Qa => {
-            let qa_check = if platform {
+            let qa_check = if platform && after_landing {
+                " Run the platform's `qa_check` on a copy that has this change: `where: \"preview\"` and `dir` your own copy of \
+the change (with `rename_to`/`rename_from` when the work renames it), and carry its result: a failed check is a failure. Never run \
+it on the live copy for this change: the live copy runs main, which won't have this change until it lands, so a check there finds \
+the old version, not a defect. When it answers that there is no preview, say so in `qa_check_unavailable`: your own checks and \
+pictures decide. Drive the flows with the platform's `qa_flow` (on the preview when it has one, else the build from your copy): \
+write each criterion as a scenario (its steps and what must then be true) and run them in one call — it runs each at phone and \
+desktop width and answers with the failed step, console errors, failed requests and pictures — instead of one browser call per \
+click; fix a script that is wrong and run it again. Use the browser tools only for what a script cannot judge."
+            } else if platform {
                 " Run the platform's `qa_check` on the app (with `rename_to`/`rename_from` when the work renames it) and carry its \
 result: a failed check is a failure. Drive the flows with the platform's `qa_flow`: write each criterion as a scenario (its \
 steps and what must then be true) and run them in one call — it runs each at phone and desktop width and answers with the \
@@ -710,10 +769,18 @@ wrong and run it again. Use the browser tools only for what a script cannot judg
             } else {
                 ""
             };
+            let later = if after_landing {
+                "\n\nThis change is not live, and can't be: it lands only after your pass, then equipe puts it live and checks that \
+the live address serves it. So a criterion that can only hold once it is live (\"put it live\", \"check it on the live site\" or \
+\"on the deployed copy\") is not one you pass or fail: check what it asks for on your copy or the preview, and list the criterion \
+in `after_landing`. Never send the work back because it isn't live yet; send it back only for what is wrong in the change itself."
+            } else {
+                ""
+            };
             format!(
                 "Evaluate it as the squad's QA, skeptically: drive the real app in a browser — its preview link in the hand-in, or \
 the build run from its worktree — and check each acceptance criterion below one by one, with good, empty, too long and wrong input, at \
-phone and desktop width. Each is pass or fail with what you saw and a picture; one you couldn't run is said so, never passed.{qa_check}"
+phone and desktop width. Each is pass or fail with what you saw and a picture; one you couldn't run is said so, never passed.{qa_check}{later}"
             )
         }
     };
@@ -1243,19 +1310,19 @@ mod tests {
     #[test]
     fn a_pass_without_evidence_is_refused() {
         let pass = json!({ "verdict": "pass", "findings": "All criteria hold.", "ran": ["booking flow at 390px and 1440px"], "criteria": ["past dates refused: pass"] });
-        assert!(read(&json!({ "verdict": "pass", "findings": "Looks good." }), Reviewer::Security, 0, false, false, None).unwrap_err().contains("`ran`"));
-        assert!(read(&json!({ "verdict": "pass", "findings": "ok", "ran": ["clicked"] }), Reviewer::Qa, 1, true, false, None).unwrap_err().contains("criterion"));
-        assert!(read(&pass, Reviewer::Qa, 0, true, false, None).unwrap_err().contains("pictures"));
-        assert!(read(&pass, Reviewer::Qa, 2, true, true, None).unwrap_err().contains("qa_check_unavailable"));
+        assert!(read(&json!({ "verdict": "pass", "findings": "Looks good." }), Reviewer::Security, 0, false, false, None, true).unwrap_err().contains("`ran`"));
+        assert!(read(&json!({ "verdict": "pass", "findings": "ok", "ran": ["clicked"] }), Reviewer::Qa, 1, true, false, None, true).unwrap_err().contains("criterion"));
+        assert!(read(&pass, Reviewer::Qa, 0, true, false, None, true).unwrap_err().contains("pictures"));
+        assert!(read(&pass, Reviewer::Qa, 2, true, true, None, true).unwrap_err().contains("qa_check_unavailable"));
         // The platform's tools down: said so, and the review's own evidence decides — never a hand-back over it.
         let down = json!({ "verdict": "pass", "findings": "All criteria hold.", "ran": ["booking flow at 390px"], "criteria": ["past dates refused: pass"], "qa_check_unavailable": "equipe-platform isn't running" });
-        let ok = read(&down, Reviewer::Qa, 2, true, true, None).unwrap();
+        let ok = read(&down, Reviewer::Qa, 2, true, true, None, true).unwrap();
         assert!(ok.passed && ok.findings.contains("qa_check couldn't run: equipe-platform isn't running"), "{}", ok.findings);
-        assert!(read(&down, Reviewer::Qa, 2, true, true, Some(&QaSeen::Failed(vec!["legal_pages".into()]))).is_err(), "a check that ran and failed still decides");
-        assert!(read(&pass, Reviewer::Qa, 2, true, true, Some(&QaSeen::Failed(vec!["legal_pages".into()]))).unwrap_err().contains("legal_pages"));
-        let ok = read(&pass, Reviewer::Qa, 2, true, true, Some(&QaSeen::Passed)).unwrap();
+        assert!(read(&down, Reviewer::Qa, 2, true, true, Some(&QaSeen::Failed(vec!["legal_pages".into()])), true).is_err(), "a check that ran and failed still decides");
+        assert!(read(&pass, Reviewer::Qa, 2, true, true, Some(&QaSeen::Failed(vec!["legal_pages".into()])), true).unwrap_err().contains("legal_pages"));
+        let ok = read(&pass, Reviewer::Qa, 2, true, true, Some(&QaSeen::Passed), true).unwrap();
         assert!(ok.passed && ok.findings.contains("Ran: booking flow") && ok.findings.contains("Criteria: past dates refused"));
-        let changes = read(&json!({ "verdict": "changes", "findings": "POST /api/meetings takes a date in the past.", "ran": ["read the diff"] }), Reviewer::Security, 0, false, true, None).unwrap();
+        let changes = read(&json!({ "verdict": "changes", "findings": "POST /api/meetings takes a date in the past.", "ran": ["read the diff"] }), Reviewer::Security, 0, false, true, None, true).unwrap();
         assert!(!changes.passed, "a send-back needs no pictures or checklist");
     }
 
@@ -1271,10 +1338,66 @@ mod tests {
     }
 
     #[test]
+    fn qa_leaves_only_going_live_to_after_landing_and_a_broken_change_still_fails() {
+        let base = json!({ "verdict": "pass", "findings": "The new logo shows in the header.", "ran": ["header at 390px and 1440px on the preview"], "criteria": ["new logo in the header: pass"] });
+        let with = |later: Value| {
+            let mut a = base.clone();
+            a["after_landing"] = later;
+            a
+        };
+        // A criterion about going live waits for the deploy after landing, said on the record; nothing else does.
+        let ok = read(&with(json!(["Put it live and check the logo on the live site"])), Reviewer::Qa, 2, true, true, Some(&QaSeen::Passed), true).unwrap();
+        assert!(ok.passed && ok.after_landing == ["Put it live and check the logo on the live site"], "{ok:?}");
+        assert!(ok.findings.contains("After landing (checked once it is live): Put it live"), "{}", ok.findings);
+        let refused = read(&with(json!(["The logo is centred on phones"])), Reviewer::Qa, 2, true, true, Some(&QaSeen::Passed), true).unwrap_err();
+        assert!(refused.contains("The logo is centred on phones") && refused.contains("your own copy"), "{refused}");
+        // A broken change slips through nowhere: a failed `qa_check`, a missing criterion, missing pictures still refuse a pass.
+        let later = with(json!(["Deploy it to production"]));
+        assert!(read(&later, Reviewer::Qa, 2, true, true, Some(&QaSeen::Failed(vec!["rename: \"Settle\" still shows".into()])), true).unwrap_err().contains("Settle"));
+        assert!(read(&later, Reviewer::Qa, 0, true, true, Some(&QaSeen::Passed), true).unwrap_err().contains("pictures"));
+        let mut no_criteria = later.clone();
+        no_criteria.as_object_mut().unwrap().remove("criteria");
+        assert!(read(&no_criteria, Reviewer::Qa, 2, true, true, Some(&QaSeen::Passed), true).unwrap_err().contains("criterion"));
+        // A send-back with go-live items left for later is still a send-back.
+        let mut back = later.clone();
+        back["verdict"] = json!("changes");
+        assert!(!read(&back, Reviewer::Qa, 0, true, true, None, true).unwrap().passed);
+        // Switched off: the field is ignored, as before.
+        let off = read(&with(json!(["The logo is centred on phones"])), Reviewer::Qa, 2, true, true, Some(&QaSeen::Passed), false).unwrap();
+        assert!(off.after_landing.is_empty() && !off.findings.contains("After landing"));
+        // Only QA leaves anything for later.
+        let sec = json!({ "verdict": "pass", "findings": "ok", "ran": ["semgrep: 0"], "after_landing": ["The logo is centred"] });
+        assert!(read(&sec, Reviewer::Security, 0, false, true, None, true).unwrap().after_landing.is_empty());
+    }
+
+    #[test]
+    fn qa_checks_the_copy_that_has_the_change_never_the_live_one() {
+        let change = Change { ticket: 7, title: "New logo", body: "Put the new logo in the header, deploy and check it on the live site.", builder: "engineer", worktree: Some("/w/t7"), branch: Some("equipe/engineer-t7") };
+        let on = brief(Reviewer::Qa, &change, 1, true, true);
+        assert!(on.contains(r#"`where: "preview"`"#) && on.contains("Never run it on the live copy") && on.contains("`after_landing`") && on.contains("isn't live yet"), "{on}");
+        let off = brief(Reviewer::Qa, &change, 1, true, false);
+        assert!(!off.contains("after_landing") && !off.contains("Never run it on the live copy") && off.contains("qa_check"), "off: as before");
+        // Off the platform the go-live rule still holds; the platform's tools aren't named.
+        let local = brief(Reviewer::Qa, &change, 1, false, true);
+        assert!(local.contains("`after_landing`") && !local.contains("qa_check"));
+        assert!(!brief(Reviewer::Security, &change, 1, true, true).contains("after_landing"));
+    }
+
+    #[test]
+    fn the_after_landing_switch_is_on_unless_said_off_and_a_teams_file_wins() {
+        assert!(switch_on(None, None));
+        assert!(!switch_on(None, Some("0")) && !switch_on(None, Some(" off ")));
+        assert!(switch_on(None, Some("1")));
+        assert!(switch_on(Some("1\n"), Some("0")), "the team's file wins");
+        assert!(!switch_on(Some("0"), Some("1")));
+        assert!(!switch_on(Some(""), Some("no")), "an empty file says nothing");
+    }
+
+    #[test]
     fn the_reviewer_is_told_where_the_change_is_and_that_it_changes_nothing() {
         let change = Change { ticket: 49, title: "First version of Settle", body: "Accept: no past dates.", builder: "engineer", worktree: Some("/w/t49"), branch: Some("equipe/engineer-t49") };
-        let b = brief(Reviewer::Qa, &change, 2, true);
+        let b = brief(Reviewer::Qa, &change, 2, true, true);
         assert!(b.contains("git -C /w/t49 diff main...HEAD") && b.contains("round 2") && b.contains("qa_check") && b.contains("You don't change any file") && b.contains("no past dates"));
-        assert!(!brief(Reviewer::Security, &Change { ticket: 1, title: "t", body: "b", builder: "e", worktree: None, branch: None }, 1, false).contains("qa_check"));
+        assert!(!brief(Reviewer::Security, &Change { ticket: 1, title: "t", body: "b", builder: "e", worktree: None, branch: None }, 1, false, true).contains("qa_check"));
     }
 }

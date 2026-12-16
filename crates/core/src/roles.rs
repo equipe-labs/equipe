@@ -939,7 +939,11 @@ pub fn lean_context(role: crate::cost_levers::LeanRole, name: &str, ctx: &Contex
     }
     if role == LeanRole::Qa {
         lines.push(if independent_review {
-            "- This ticket is an independent review: finish it with `review_verdict` — pass or changes, your findings, and what you ran; for a pass each criterion with what you saw, and your own pictures for a visible change. Say `qa_check_unavailable` only when `qa_check` truly couldn't check.".to_owned()
+            let mut line = "- This ticket is an independent review: finish it with `review_verdict` — pass or changes, your findings, and what you ran; for a pass each criterion with what you saw, and your own pictures for a visible change. Say `qa_check_unavailable` only when `qa_check` truly couldn't check.".to_owned();
+            if crate::review_gate::after_landing() {
+                line.push_str(" The change isn't live until it lands after your pass: a criterion that can only hold once it is live goes in `after_landing`, and never withholds a pass or sends the work back.");
+            }
+            line
         } else {
             "- This is an ordinary ticket, not an independent review: hand it in with `submit_for_review` once it meets its criteria. `review_verdict` isn't this ticket's.".to_owned()
         });
