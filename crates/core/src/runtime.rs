@@ -6125,14 +6125,23 @@ runbooks and reports live there, and work across the projects or on running them
         let cards = self.open_cards_note(id);
         // The squad's sprint, at its desk: the PM plans and reviews by it.
         let sprint = self.sessions.get(&id).filter(|s| s.is_pm() && s.work.is_none()).and_then(|s| s.squad.clone()).and_then(|squad| self.sprint_context(&squad));
+        // In a project's chat, only that project's held notes travel with the message: another project's wait for a
+        // later turn (`turn_context::briefing_for`), so they are never reported in this project's chat.
+        let ticket_app: std::collections::HashMap<TicketId, String> = match self.sessions.get(&id).filter(|s| s.is_pm() && s.work.is_none() && about.is_some()).and_then(|s| s.squad.clone()) {
+            Some(squad) => self.tickets(&squad).iter().filter_map(|t| t.app.clone().map(|a| (t.id, a))).collect(),
+            None => std::collections::HashMap::new(),
+        };
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
         session.prompts.push(text.clone());
         // A message sent at once about several projects: each part says its own.
         let text = session.send_now_prompt.take().unwrap_or(text);
+        let scoped = if session.is_pm() && session.work.is_none() { about.as_deref() } else { None };
+        let (now, later) = turn_context::briefing_for(std::mem::take(&mut session.briefing), scoped, |t| ticket_app.get(&t).cloned());
+        session.briefing = later;
         // What the PM missed travels with its next message; the person sees only theirs.
-        let prompt = match std::mem::take(&mut session.briefing) {
+        let prompt = match now {
             briefing if briefing.is_empty() => text,
             briefing => format!(
                 "[equipe: since your last turn —\n{}]\n\n{text}",
@@ -11762,6 +11771,19 @@ person's sign-ins — open the page you need and take a snapshot. Only if it ask
         let previewing = self.preview_note(id);
         if self.sessions.get(&id).is_some_and(Session::is_pm) {
             self.pm_woken.insert(id);
+        }
+        // A turn equipe opens at the PM's desk about one project's work (a wake about T-280, say) says so first, as a
+        // message does: what follows goes to that project's chat, not the chat of the turn before (a customer's team,
+        // 2026-12-15: two automatic updates about other products showed in the chat the person last wrote in). One
+        // that names no project (a reply guard's ask to say it again) stays where it is.
+        if let Some(squad) = self.sessions.get(&id).filter(|s| s.is_pm() && s.work.is_none()).and_then(|s| s.squad.clone()) {
+            let tickets = self.tickets(&squad);
+            let project_of = |t: TicketId| tickets.iter().find(|x| x.id == t).and_then(|x| x.app.clone().or_else(|| x.project.as_deref().map(board::project_name)));
+            if let Some(about) = turn_context::one_project(&prompt, project_of)
+                && self.sessions.get(&id).is_some_and(|s| scope::current(s.transcript.entries()).flatten().as_deref() != Some(about.as_str()))
+            {
+                self.publish(Event::Thread { session: id, project: Some(about) });
+            }
         }
         let Some(session) = self.sessions.get_mut(&id) else { return };
         // What it missed travels with it, as with the person's own messages.
