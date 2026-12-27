@@ -21,8 +21,8 @@ or "Deep brand system", or its body has a `Design tier:` line.
 **Starter brand** — every new product's default, one ticket, about $1–2 of credits, and it must look professional and
 specific to this business at first sight. The tools do everything with a right answer: in a scaffolded project run
 `starter_brand` (equipe platform tool; no model): it keeps the design direction's palette (or the existing site's), its
-type pairing and `tokens.json` (contrast fixed to AA), runs the gated logo pipeline (`npm run logo`, Recraft vectors
-first, capped), makes one photograph in the direction's picture style, writes a short `brand.md`, `guidelines.md` and
+type pairing and `tokens.json` (contrast fixed to AA), runs the gated logo pipeline (`npm run logo`, traced to clean
+SVG, capped), makes one photograph in the direction's picture style, writes a short `brand.md`, `guidelines.md` and
 `brand.json`, and draws the brand sheet: a homepage hero built with the product's own header, buttons and cards, and the
 key components, which the Brand page shows. Elsewhere: `equipe design init`, the tokens from the direction or `equipe
 design audit <site>`, `equipe design specimen --png`, and your `brand-kit` skill's gated logo step. Then your one
