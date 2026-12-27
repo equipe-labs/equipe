@@ -2721,7 +2721,12 @@ impl Runtime {
                 Internal::DesignRefs(event) => self.publish(*event),
                 Internal::DesignRestore { squad, project, commit, version } => self.on_design_restore(squad, project, commit, version).await,
                 Internal::Reviewed { squad, ticket, member, result } => self.on_reviewed(&squad, ticket, member, result),
-                Internal::Judged { squad, ticket, asked, judgment } => self.on_judged(&squad, ticket, asked, *judgment),
+                Internal::Judged { squad, ticket, asked, judgment } => {
+                    self.on_judged(&squad, ticket, asked, *judgment);
+                    // The reviews it asked for start now: the builder's turn is over, so on a quiet squad nothing else
+                    // hands them out until the self-watch finds it idle, 30 to 40 minutes later.
+                    Box::pin(self.dispatch(&squad)).await;
+                }
                 Internal::Prechecked { squad, qa, result, secs, loaded } => Box::pin(self.on_prechecked(&squad, qa, result, secs, loaded)).await,
                 Internal::SelfChecked(done) => Box::pin(self.on_self_checked(*done)).await,
                 Internal::ReviewPrechecked { squad, review, heads, secs } => Box::pin(self.on_review_prechecked(&squad, review, heads, secs)).await,

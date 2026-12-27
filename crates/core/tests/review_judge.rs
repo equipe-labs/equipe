@@ -6,7 +6,8 @@
 //! it meanwhile, an error adds the security check, a judgment of no risk
 //! leaves it out (in place of the ticket's words), and a judgment lost to a
 //! restart, even mid-way through deciding, makes what is missing of the reviews
-//! an error would have (security and QA) when the PM tries to accept. The switches are read from the process's environment, so this
+//! an error would have (security and QA) when the PM tries to accept; and the
+//! reviews a judgment asks for start as soon as it comes, on an idle squad. The switches are read from the process's environment, so this
 //! binary holds this one test.
 
 #![cfg(unix)]
@@ -183,15 +184,15 @@ async fn tool(handle: &Handle, member: &str, name: &str, arguments: Value) -> To
     handle.tool(ToolCall { run: None, squad: "acme".into(), member: member.into(), name: name.into(), arguments }).await
 }
 
-/// A PM, an engineer, a security reviewer and QA, both resting so their reviews wait on the board.
-async fn squad(bin: &Path, repo: &Path, home: &Path) -> (Handle, UnboundedReceiver<Event>) {
+/// A PM, an engineer, a security reviewer and QA; with `resting`, both reviewers rest so their reviews wait on the board.
+async fn squad(bin: &Path, repo: &Path, home: &Path, resting: bool) -> (Handle, UnboundedReceiver<Event>) {
     let (handle, mut events) = runtime::start(config(bin, home));
     for (id, role) in (1..).zip(["pm", "engineer", "security", "qa"]) {
         handle.send(Command::Start { session: id, spec: member(repo, role) });
         until(&mut events, |e| matches!(e, Event::SessionStarted { session, .. } if *session == id)).await;
     }
-    for resting in ["security", "qa"] {
-        handle.send(Command::SetResting { squad: "acme".into(), member: resting.into(), resting: true, stop: false, why: None });
+    for reviewer in ["security", "qa"].into_iter().filter(|_| resting) {
+        handle.send(Command::SetResting { squad: "acme".into(), member: reviewer.into(), resting: true, stop: false, why: None });
     }
     handle.send(Command::SetSelfLand { squad: "acme".into(), on: false });
     (handle, events)
@@ -246,9 +247,9 @@ async fn a_change_waits_for_its_review_judgment_and_only_a_judgment_of_no_risk_l
         std::env::set_var("EQUIPE_LOGIN_SESSION", "inside");
         std::env::set_var("EQUIPE_KEYCHAIN", "unlocked");
     }
-    let (repo, home, bin) = (repo(), scratch("home"), claude());
+    let (untouched, repo, home, bin) = (repo(), repo(), scratch("home"), claude());
     squads::create(&home, "acme", &repo).unwrap();
-    let (handle, mut events) = squad(&bin, &repo, &home).await;
+    let (handle, mut events) = squad(&bin, &repo, &home, true).await;
 
     // Off: nothing is asked; the server change gets its security check as before.
     handed_in(&handle, &mut events, "Bookings A").await;
@@ -311,6 +312,22 @@ async fn a_change_waits_for_its_review_judgment_and_only_a_judgment_of_no_risk_l
     let again = tool(&handle, "pm", "accept_work", json!({ "tickets": [d], "checked": "Diff read." })).await;
     assert!(again.text.contains("independent review is still running"), "{again:?}");
     assert_eq!(reviews_of(&handle, "Bookings D").await, with_error, "made once");
+    handle.shutdown().await;
+
+    // Reviewers free, nobody else at work: the reviews start on the judgment itself. No turn's end follows it to hand
+    // them out, so they sat on the board until the self-watch found an idle squad, 30 to 40 minutes later.
+    // A project of its own: C's landing put the same file on the other's main, so the change would be none there.
+    let home = scratch("home-free");
+    squads::create(&home, "acme", &untouched).unwrap();
+    let (handle, mut events) = squad(&bin, &untouched, &home, false).await;
+    handed_in(&handle, &mut events, "Bookings E").await;
+    eventually("E's judgment asked", || asked.lock().unwrap().len() == 4).await;
+    // The first answer goes to D's ask, still open at the stand-in platform; the second is E's.
+    answer.send((500, "{}".into())).unwrap();
+    answer.send((500, "{}".into())).unwrap();
+    until(&mut events, |e| matches!(e, Event::TicketChanged { ticket, .. } if ticket.title == "Security check: Bookings E")).await;
+    let security = handle.snapshot("acme").await.tickets.iter().find(|t| t.title == "Security check: Bookings E").map(|t| t.id).expect("on the board");
+    until(&mut events, |e| matches!(e, Event::WorkStarted { ticket, .. } if *ticket == security)).await;
     drop(answer);
     handle.shutdown().await;
 }
